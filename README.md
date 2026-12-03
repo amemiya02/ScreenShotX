@@ -55,6 +55,7 @@ Press a hotkey and the screen freezes. Drag out a region, or click the window un
 **Everything else**
 
 - Lives in the menu bar (macOS) or the tray (Windows). No main window, no dock icon.
+- Interface in English and Simplified Chinese; it follows the system by default and can be switched without a restart.
 - Configurable global hotkeys, a command line for scripting, and a JSON settings file that can be edited by hand.
 - A whiteboard to draw on, and hot corners that run a command.
 - Text recognition in a region, done on the device; on macOS also QR codes and barcodes.
@@ -105,10 +106,10 @@ Later versions install themselves: the menu's **Check for Updates…** offers "I
 ### Download (Windows)
 
 1. Download `ScreenShotX-<version>-windows-x64.zip` from the [latest release](https://github.com/amemiya02/ScreenShotX/releases/latest) and unzip it anywhere. It needs Windows 10 2004 or later, x64, and no installer.
-2. Run `ScreenShotX.exe`; an icon appears in the tray. The file is not signed, so Windows SmartScreen may warn on the first start: choose **More info**, then **Run anyway**.
+2. Run `ScreenShotX.exe` from that folder (keep the files next to it together); an icon appears in the tray. The file is not signed, so Windows SmartScreen may warn on the first start: choose **More info**, then **Run anyway**.
 3. Press `F1` to capture. If another program already holds `F1` or `F3`, the app says so; pick other keys under Preferences → Hotkeys.
 
-Later versions install themselves: when the update check finds a newer release, the app offers to install it and restart. It downloads the new version, checks its SHA-256 digest against the one the release lists and its version number, puts it in place of `ScreenShotX.exe` and starts it; if anything fails, the running version stays as it was. A copy that cannot replace itself, for example one that runs as administrator, opens the download page instead. Version 0.1.0 came before this, so a copy of 0.1.0 is updated by replacing the file by hand.
+Later versions install themselves: when the update check finds a newer release, the app offers to install it and restart. It downloads the new version, checks its SHA-256 digest against the one the release lists and its version number, puts its files in place of the program's and starts it; if anything fails, the running version stays as it was. A copy that cannot replace itself, for example one that runs as administrator, opens the download page instead. Version 0.1.0 came before this, so a copy of 0.1.0 is updated by replacing the file by hand.
 
 ### Build on macOS
 
