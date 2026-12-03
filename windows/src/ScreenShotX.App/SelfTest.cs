@@ -23,6 +23,8 @@ internal static unsafe partial class SelfTest
         Directory.CreateDirectory(directory);
         var report = new StringBuilder();
         bool passed = true;
+        // Pictures taken right after a change must show it finished, not half faded in.
+        Capture.Theme.MotionSuppressed = true;
 
         void Check(string name, bool ok, string detail = "")
         {
@@ -103,9 +105,10 @@ internal static unsafe partial class SelfTest
             // The handles straddle the border, so stay clear of them.
             Check("selection interior is undimmed",
                 RegionEquals(withOverlay, original, bounds, Inset(selection, 8)));
+            // Top left: clear of the key hints, whose card is light in light mode.
             Check("outside the selection is dimmed",
-                MeanLuma(withOverlay, bounds, new RectI(primary.X + 10, primary.Bottom - 60, 200, 40)) <
-                MeanLuma(original, bounds, new RectI(primary.X + 10, primary.Bottom - 60, 200, 40)) * 0.8 + 1);
+                MeanLuma(withOverlay, bounds, new RectI(primary.X + 10, primary.Y + 40, 200, 40)) <
+                MeanLuma(original, bounds, new RectI(primary.X + 10, primary.Y + 40, 200, 40)) * 0.8 + 1);
 
             // 3. Copy.
             if (testClipboard)
@@ -149,7 +152,7 @@ internal static unsafe partial class SelfTest
             {
                 SaveScreen(Path.Combine(directory, "pin.png"), bounds, out byte[] withPin);
                 Check("pin shows the selection at its original position",
-                    RegionEquals(withPin, pinSource, bounds, selection));
+                    RegionEquals(withPin, pinSource, bounds, selection), FirstDifference(withPin, pinSource, bounds, selection));
 
                 var style = (WINDOW_EX_STYLE)PInvoke.GetWindowLong(pin.Handle, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE);
                 Check("pin is topmost", style.HasFlag(WINDOW_EX_STYLE.WS_EX_TOPMOST));
@@ -640,6 +643,22 @@ internal static unsafe partial class SelfTest
     }
 
     private static RectI Inset(RectI r, int by) => new(r.X + by, r.Y + by, r.Width - by * 2, r.Height - by * 2);
+
+    /// <summary>Where two pictures first differ inside region, and how, for a failure's detail.</summary>
+    private static string FirstDifference(byte[] a, byte[] b, RectI bounds, RectI region)
+    {
+        string first = "";
+        int count = 0, left = int.MaxValue, top = int.MaxValue, right = int.MinValue, bottom = int.MinValue;
+        for (int y = region.Top; y < region.Bottom; y++)
+        for (int x = region.Left; x < region.Right; x++)
+        {
+            int i = ((y - bounds.Top) * bounds.Width + (x - bounds.Left)) * 4;
+            if (a[i] == b[i] && a[i + 1] == b[i + 1] && a[i + 2] == b[i + 2]) continue;
+            if (count++ == 0) first = $"first difference at ({x}, {y}): {a[i + 2]:X2}{a[i + 1]:X2}{a[i]:X2} for {b[i + 2]:X2}{b[i + 1]:X2}{b[i]:X2}";
+            left = Math.Min(left, x); top = Math.Min(top, y); right = Math.Max(right, x); bottom = Math.Max(bottom, y);
+        }
+        return count == 0 ? "" : $"{first}; {count} pixels differ, within ({left}, {top})–({right}, {bottom})";
+    }
 
     private static bool RegionEquals(byte[] a, byte[] b, RectI bounds, RectI region)
     {

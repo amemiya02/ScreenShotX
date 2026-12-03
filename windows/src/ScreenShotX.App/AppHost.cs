@@ -195,6 +195,14 @@ internal sealed unsafe class AppHost : Win32Window
             case PInvoke.WM_SETTINGCHANGE:
                 // Covers scale-factor changes, which do not always raise WM_DISPLAYCHANGE.
                 if (!_session.IsActive) _session.Prepare();
+                // Light or dark mode, high contrast and animation effects arrive this way too.
+                ApplyTheme();
+                break;
+
+            case PInvoke.WM_DWMCOLORIZATIONCOLORCHANGED:
+            case PInvoke.WM_SYSCOLORCHANGE:
+            case PInvoke.WM_THEMECHANGED:
+                ApplyTheme();
                 break;
 
             case PInvoke.WM_DESTROY:
@@ -562,6 +570,14 @@ internal sealed unsafe class AppHost : Win32Window
     private void ReportUnreadableSettings()
     {
         if (AppSettings.Unreadable) Notify(Strings.SettingsUnreadableTitle, Strings.SettingsUnreadable, warning: true);
+    }
+
+    /// <summary>Reads the system's look again and, if it changed, redraws what the app draws itself (Theme).</summary>
+    private void ApplyTheme()
+    {
+        if (!Capture.Theme.Refresh()) return;
+        Pin.PinWindow.ApplyTheme();
+        if (_session.IsActive) _session.InvalidateAll();
     }
 
     // ---- Tray ----

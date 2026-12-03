@@ -25,8 +25,8 @@ enum CaptureError: Error, CustomStringConvertible {
 
     var description: String {
         switch self {
-        case .permissionDenied: return "Screen recording permission has not been granted."
-        case .noDisplays: return "No display is available for capture."
+        case .permissionDenied: return L("Screen recording permission has not been granted.")
+        case .noDisplays: return L("No display is available for capture.")
         case .failed(let reason): return reason
         }
     }
@@ -126,7 +126,7 @@ final class ScreenCapturer {
         }
         guard !shots.isEmpty else {
             content = nil
-            throw CaptureError.failed("No display could be captured.")
+            throw CaptureError.failed(L("No display could be captured."))
         }
         return shots
     }

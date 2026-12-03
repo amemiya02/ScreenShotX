@@ -35,8 +35,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(receiveCommand(_:)), name: AppInfo.commandNotification, object: nil,
             suspensionBehavior: .deliverImmediately)
+        Localization.shared.apply(setting: InterfaceLanguage.systemSetting)
         do {
             settings = try settingsStore.load()
+            Localization.shared.apply(setting: settings.language)
             settingsModified = modificationDate(of: AppInfo.settingsURL)
         } catch {
             // Run on defaults, and copy the unreadable file aside so that a
@@ -49,10 +51,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } catch {
                 settingsWritable = false
             }
-            let kept = settingsWritable ? "A copy was kept as \(backup.lastPathComponent)." : "Changes will not be saved until the file is fixed."
+            let kept =
+                settingsWritable
+                ? L("A copy was kept as %@.", backup.lastPathComponent)
+                : L("Changes will not be saved until the file is fixed.")
             notifyUser(
-                title: "Settings could not be read",
-                text: "ScreenShotX is using default settings. \(kept)\n\(AppInfo.settingsURL.path)")
+                title: L("Settings could not be read"),
+                text: L("ScreenShotX is using default settings.") + " \(kept)\n\(AppInfo.settingsURL.path)")
         }
         Output.onExtensionChosen = { [weak self] chosen in
             self?.changeSettings { $0.lastExtension = chosen }
@@ -70,6 +75,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         Notifier.shared.start()
         buildMainMenu()
+        NotificationCenter.default.addObserver(
+            forName: Localization.didChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            // Menus and the status item tooltip are built from text once;
+            // everything else looks its text up when it is drawn or opened.
+            MainActor.assumeIsolated {
+                self?.buildMainMenu()
+                self?.refreshStatusItem()
+            }
+        }
 
         pins = PinManager(settings: settings)
         pins.onChange = { [weak self] in self?.refreshStatusItem() }
@@ -158,7 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.regionHistory = RegionHistory(limit: settings.maxHistoryAreas)
             state.save()
             history.clear()
-            Toast.show("Capture history cleared")
+            Toast.show(L("Capture history cleared"))
         case .setHotkeysEnabled(let enabled):
             changeSettings { $0.hotkeysEnabled = enabled ?? !$0.hotkeysEnabled }
             registerHotkeys()
@@ -233,7 +248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 explainScreenRecordingPermission()
             } catch {
                 Log.error("Capture failed: \(error)")
-                notifyUser(title: "The screen could not be captured", text: String(describing: error))
+                notifyUser(title: L("The screen could not be captured"), text: String(describing: error))
             }
         }
     }
@@ -264,12 +279,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func explainAccessibilityPermission() {
         ElementDetector.requestTrust()
         let alert = NSAlert()
-        alert.messageText = "Detecting interface elements needs the Accessibility permission"
-        alert.informativeText =
+        alert.messageText = L("Detecting interface elements needs the Accessibility permission")
+        alert.informativeText = L(
             "Open System Settings → Privacy & Security → Accessibility and turn on ScreenShotX. "
-            + "Then start a capture and press Tab again. Everything else works without it."
-        alert.addButton(withTitle: "Open System Settings")
-        alert.addButton(withTitle: "Not Now")
+                + "Then start a capture and press Tab again. Everything else works without it.")
+        alert.addButton(withTitle: L("Open System Settings"))
+        alert.addButton(withTitle: L("Not Now"))
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn,
             let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
@@ -294,13 +309,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // first time.
         CGRequestScreenCaptureAccess()
         let alert = NSAlert()
-        alert.messageText = "ScreenShotX needs permission to record the screen"
-        alert.informativeText =
+        alert.messageText = L("ScreenShotX needs permission to record the screen")
+        alert.informativeText = L(
             "Without it, a capture would show only the desktop picture and none of your windows.\n\n"
-            + "Open System Settings → Privacy & Security → Screen & System Audio Recording, turn on ScreenShotX, "
-            + "then quit and reopen ScreenShotX."
-        alert.addButton(withTitle: "Open System Settings")
-        alert.addButton(withTitle: "Not Now")
+                + "Open System Settings → Privacy & Security → Screen & System Audio Recording, turn on ScreenShotX, "
+                + "then quit and reopen ScreenShotX.")
+        alert.addButton(withTitle: L("Open System Settings"))
+        alert.addButton(withTitle: L("Not Now"))
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn,
             let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
@@ -382,12 +397,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshStatusItem() {
         guard let statusItem, let pins else { return }
         func shortcut(_ action: HotkeyAction) -> String {
-            guard settings.hotkeysEnabled, let combo = settings.hotkey(for: action) else { return "none" }
-            return failedHotkeys.contains(action) ? "\(combo.displayString) (unavailable)" : combo.displayString
+            guard settings.hotkeysEnabled, let combo = settings.hotkey(for: action) else { return L("none") }
+            return failedHotkeys.contains(action)
+                ? L("%@ (unavailable)", combo.displayString) : combo.displayString
         }
         statusItem.button?.toolTip =
-            "\(AppInfo.name) \(AppInfo.version)\nCapture: \(shortcut(.capture))\nPin: \(shortcut(.pin))\n"
-            + "Pins: \(pins.visibleCount) [\(pins.currentGroup)]\(pins.allHidden ? " (hidden)" : "")"
+            "\(AppInfo.name) \(AppInfo.version)\n"
+            + L("Capture: %@", shortcut(.capture)) + "\n" + L("Pin: %@", shortcut(.pin)) + "\n"
+            + L("Pins: %d [%@]", pins.visibleCount, pins.currentGroup) + (pins.allHidden ? L(" (hidden)") : "")
     }
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
@@ -413,35 +430,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showMenu() {
         reloadSettingsIfEdited()
         let menu = NSMenu()
-        func add(_ title: String, _ action: HotkeyAction? = nil, checked: Bool = false, _ handler: @escaping () -> Void) {
-            let item = ClosureMenuItem(title: title, handler: handler)
+        func add(
+            _ title: String, _ action: HotkeyAction? = nil, symbol: String? = nil, checked: Bool = false,
+            _ handler: @escaping () -> Void
+        ) {
+            let item = ClosureMenuItem(title: L(title), handler: handler)
             item.state = checked ? .on : .off
+            if let symbol { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
             if let action, settings.hotkeysEnabled, let combo = settings.hotkey(for: action),
                 !failedHotkeys.contains(action)
             {
                 // Shown as text; the real binding is the global hotkey.
-                item.title = "\(title)    \(combo.displayString)"
+                item.title = "\(L(title))    \(combo.displayString)"
             }
             menu.addItem(item)
         }
-        add("Capture", .capture) { [weak self] in self?.perform(.capture(CaptureRequest())) }
-        add("Capture and Copy", .captureAndCopy) { [weak self] in
+        add("Capture", .capture, symbol: "viewfinder") { [weak self] in self?.perform(.capture(CaptureRequest())) }
+        add("Capture and Copy", .captureAndCopy, symbol: "doc.on.doc") { [weak self] in
             self?.perform(.capture(CaptureRequest(outputs: [.clipboard])))
         }
-        add("Custom Capture…", .customCapture) { [weak self] in self?.perform(.customCapture) }
-        add("Whiteboard") { [weak self] in self?.perform(.whiteboard) }
-        add("Pin (from Clipboard)", .pin) { [weak self] in self?.perform(.pin(PinRequest())) }
-        add(pins.allHidden ? "Show All Pins" : "Hide All Pins", .togglePins) { [weak self] in
+        add("Custom Capture…", .customCapture, symbol: "slider.horizontal.3") { [weak self] in self?.perform(.customCapture) }
+        add("Whiteboard", symbol: "rectangle.and.pencil.and.ellipsis") { [weak self] in self?.perform(.whiteboard) }
+        add("Pin (from Clipboard)", .pin, symbol: "pin") { [weak self] in self?.perform(.pin(PinRequest())) }
+        add(pins.allHidden ? "Show All Pins" : "Hide All Pins", .togglePins, symbol: pins.allHidden ? "eye" : "eye.slash") { [weak self] in
             self?.perform(.togglePins)
         }
-        add("Switch to Another Pin Group", .switchGroup) { [weak self] in self?.perform(.group(.next)) }
+        add("Switch to Another Pin Group", .switchGroup, symbol: "square.stack.3d.up") { [weak self] in self?.perform(.group(.next)) }
         if pins.hasClickThroughPins {
-            add("Turn Off Click-Through for All Pins") { [weak self] in self?.perform(.clickThrough(false)) }
+            add("Turn Off Click-Through for All Pins", symbol: "cursorarrow.click") { [weak self] in self?.perform(.clickThrough(false)) }
         }
-        add("Restore Off-Screen Pins") { [weak self] in self?.perform(.restoreOffscreenPins) }
-        add("Clear Capture History") { [weak self] in self?.perform(.clearHistory) }
+        add("Restore Off-Screen Pins", symbol: "arrow.down.forward.and.arrow.up.backward") { [weak self] in self?.perform(.restoreOffscreenPins) }
+        add("Clear Capture History", symbol: "clock.arrow.circlepath") { [weak self] in self?.perform(.clearHistory) }
         menu.addItem(.separator())
-        add("Disable Hotkeys", checked: !settings.hotkeysEnabled) { [weak self] in
+        add("Disable Hotkeys", symbol: "keyboard", checked: !settings.hotkeysEnabled) { [weak self] in
             self?.perform(.setHotkeysEnabled(nil))
         }
         menu.addItem(.separator())
@@ -456,29 +477,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             groupMenu.addItem(item)
         }
         groupMenu.addItem(.separator())
-        groupMenu.addItem(ClosureMenuItem(title: "Create New Group…") { [weak self] in self?.promptNewGroup() })
-        groupMenu.addItem(ClosureMenuItem(title: "Rename “\(pins.currentGroup)”…") { [weak self] in self?.promptRenameGroup() })
-        let closeItem = ClosureMenuItem(title: "Close “\(pins.currentGroup)”…") { [weak self] in self?.confirmCloseGroup() }
+        groupMenu.addItem(ClosureMenuItem(title: L("Create New Group…")) { [weak self] in self?.promptNewGroup() })
+        groupMenu.addItem(ClosureMenuItem(title: L("Rename “%@”…", pins.currentGroup)) { [weak self] in self?.promptRenameGroup() })
+        let closeItem = ClosureMenuItem(title: L("Close “%@”…", pins.currentGroup)) { [weak self] in self?.confirmCloseGroup() }
         closeItem.isEnabled = pins.groups.count > 1
         groupMenu.addItem(closeItem)
-        groupMenu.addItem(ClosureMenuItem(title: "Destroy All Pins in This Group") { [weak self] in self?.confirmClearGroup() })
+        groupMenu.addItem(ClosureMenuItem(title: L("Destroy All Pins in This Group")) { [weak self] in self?.confirmClearGroup() })
         groupMenu.autoenablesItems = false
-        let groupItem = NSMenuItem(title: "Pin Groups", action: nil, keyEquivalent: "")
+        let groupItem = NSMenuItem(title: L("Pin Groups"), action: nil, keyEquivalent: "")
+        groupItem.image = NSImage(systemSymbolName: "square.stack", accessibilityDescription: nil)
         groupItem.submenu = groupMenu
         menu.addItem(groupItem)
         menu.addItem(.separator())
 
-        add("Settings…") { [weak self] in self?.openSettings() }
-        add("Shortcuts") { [weak self] in self?.shortcutList.show() }
-        add("Open Settings File") { [weak self] in self?.openSettingsFile() }
-        add("Open Log") { NSWorkspace.shared.open(AppInfo.logURL) }
-        add("Help") { if let url = URL(string: AppInfo.helpPage) { NSWorkspace.shared.open(url) } }
+        add("Settings…", symbol: "gearshape") { [weak self] in self?.openSettings() }
+        add("Shortcuts", symbol: "command") { [weak self] in self?.shortcutList.show() }
+        add("Open Settings File", symbol: "doc.text") { [weak self] in self?.openSettingsFile() }
+        add("Open Log", symbol: "list.bullet.rectangle") { NSWorkspace.shared.open(AppInfo.logURL) }
+        add("Help", symbol: "questionmark.circle") { if let url = URL(string: AppInfo.helpPage) { NSWorkspace.shared.open(url) } }
         if let update = availableUpdate {
-            add("Install Version \(update.version)…") { [weak self] in self?.offerUpdate(update) }
+            add(L("Install Version %@…", update.version), symbol: "arrow.down.circle") { [weak self] in self?.offerUpdate(update) }
         }
-        add("Check for Updates…") { [weak self] in self?.perform(.checkForUpdates) }
+        add("Check for Updates…", symbol: "arrow.triangle.2.circlepath") { [weak self] in self?.perform(.checkForUpdates) }
         menu.addItem(.separator())
-        add("Quit ScreenShotX") { NSApp.terminate(nil) }
+        add("Quit ScreenShotX", symbol: "power") { NSApp.terminate(nil) }
 
         statusItem.menu = menu
         statusItem.button?.performClick(nil)
@@ -490,10 +512,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard pins.visibleCount > 0 else { return }
         if pins.visibleCount > 1 {
             let alert = NSAlert()
-            alert.messageText = "Destroy all \(pins.visibleCount) pins?"
-            alert.informativeText = "Destroyed pins cannot be brought back."
-            alert.addButton(withTitle: "Destroy")
-            alert.addButton(withTitle: "Cancel")
+            alert.messageText = L("Destroy all %d pins?", pins.visibleCount)
+            alert.informativeText = L("Destroyed pins cannot be brought back.")
+            alert.addButton(withTitle: L("Destroy"))
+            alert.addButton(withTitle: L("Cancel"))
             NSApp.activate(ignoringOtherApps: true)
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
@@ -510,7 +532,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         field.frame = NSRect(x: 0, y: 0, width: 240, height: 24)
         alert.accessoryView = field
         alert.addButton(withTitle: button)
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: L("Cancel"))
         alert.window.initialFirstResponder = field
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
@@ -521,20 +543,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func promptNewGroup() {
         guard
             let name = askForName(
-                title: "New pin group", text: "Only the pins of the current group are shown.",
-                initial: "Group \(pins.groups.count + 1)", button: "Create")
+                title: L("New pin group"), text: L("Only the pins of the current group are shown."),
+                initial: L("Group %d", pins.groups.count + 1), button: L("Create"))
         else { return }
         if !pins.createGroup(name) {
-            notifyUser(title: "The group was not created", text: "A group named “\(name)” already exists.")
+            notifyUser(title: L("The group was not created"), text: L("A group named “%@” already exists.", name))
         }
     }
 
     private func promptRenameGroup() {
         let old = pins.currentGroup
-        guard let name = askForName(title: "Rename “\(old)”", text: "", initial: old, button: "Rename"), name != old
+        guard let name = askForName(title: L("Rename “%@”", old), text: "", initial: old, button: L("Rename")), name != old
         else { return }
         if !pins.renameGroup(old, to: name) {
-            notifyUser(title: "The group was not renamed", text: "A group named “\(name)” already exists.")
+            notifyUser(title: L("The group was not renamed"), text: L("A group named “%@” already exists.", name))
         }
     }
 
@@ -543,10 +565,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let count = pins.count(inGroup: name)
         if count > 0 {
             let alert = NSAlert()
-            alert.messageText = "Close “\(name)” and destroy its \(count) pin\(count == 1 ? "" : "s")?"
-            alert.informativeText = "Destroyed pins cannot be brought back."
-            alert.addButton(withTitle: "Close Group")
-            alert.addButton(withTitle: "Cancel")
+            alert.messageText = count == 1 ? L("Close “%@” and destroy its pin?", name) : L("Close “%@” and destroy its %d pins?", name, count)
+            alert.informativeText = L("Destroyed pins cannot be brought back.")
+            alert.addButton(withTitle: L("Close Group"))
+            alert.addButton(withTitle: L("Cancel"))
             NSApp.activate(ignoringOtherApps: true)
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
@@ -578,8 +600,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if silent {
                     let canInstall = Updater.obstacle(for: release) == nil
                     Notifier.shared.post(
-                        title: "ScreenShotX \(release.version) is available",
-                        body: "You have \(AppInfo.version). Click to \(canInstall ? "install it" : "open the download page").",
+                        title: L("ScreenShotX %@ is available", release.version),
+                        body: canInstall
+                            ? L("You have %@. Click to install it.", AppInfo.version)
+                            : L("You have %@. Click to open the download page.", AppInfo.version),
                         action: "update")
                 } else {
                     self.offerUpdate(release)
@@ -587,11 +611,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .upToDate:
                 self.availableUpdate = nil
                 if !silent {
-                    self.notifyUser(title: "ScreenShotX is up to date", text: "Version \(AppInfo.version) is the newest release.")
+                    self.notifyUser(
+                        title: L("ScreenShotX is up to date"), text: L("Version %@ is the newest release.", AppInfo.version))
                 }
             case .failed(let reason):
                 Log.warning("Update check failed: \(reason)")
-                if !silent { self.notifyUser(title: "The update check did not finish", text: reason) }
+                if !silent { self.notifyUser(title: L("The update check did not finish"), text: reason) }
             }
         }
     }
@@ -603,13 +628,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let page = release.htmlURL.flatMap { URL(string: $0) } ?? URL(string: AppInfo.releasesPage)
         let obstacle = Updater.obstacle(for: release)
         let alert = NSAlert()
-        alert.messageText = "ScreenShotX \(release.version) is available"
+        alert.messageText = L("ScreenShotX %@ is available", release.version)
         alert.informativeText =
-            obstacle.map { "You have \(AppInfo.version). It cannot be installed from here: \($0)" }
-            ?? "You have \(AppInfo.version). ScreenShotX will download the new version, check it and start again. Your pins are kept."
-        if obstacle == nil { alert.addButton(withTitle: "Install and Restart") }
-        alert.addButton(withTitle: obstacle == nil ? "Release Notes" : "Open Download Page")
-        alert.addButton(withTitle: "Later")
+            obstacle.map { L("You have %@. It cannot be installed from here: %@", AppInfo.version, $0) }
+            ?? L(
+                "You have %@. ScreenShotX will download the new version, check it and start again. Your pins are kept.",
+                AppInfo.version)
+        if obstacle == nil { alert.addButton(withTitle: L("Install and Restart")) }
+        alert.addButton(withTitle: obstacle == nil ? L("Release Notes") : L("Open Download Page"))
+        alert.addButton(withTitle: L("Later"))
         NSApp.activate(ignoringOtherApps: true)
         let answer = alert.runModal()
         let pageButton: NSApplication.ModalResponse = obstacle == nil ? .alertSecondButtonReturn : .alertFirstButtonReturn
@@ -623,11 +650,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func installUpdate(_ release: ReleaseInfo) {
         guard !installingUpdate else { return }
         guard session == nil else {
-            notifyUser(title: "Finish the capture first", text: "The update can be installed once the capture is closed.")
+            notifyUser(
+                title: L("Finish the capture first"), text: L("The update can be installed once the capture is closed."))
             return
         }
         installingUpdate = true
-        Toast.show("Downloading ScreenShotX \(release.version)…", seconds: 4)
+        Toast.show(L("Downloading ScreenShotX %@…", release.version), seconds: 4)
         Updater.install(release) { [weak self] result in
             guard let self else { return }
             self.installingUpdate = false
@@ -637,7 +665,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Updater.relaunch()
             case .failure(let failure):
                 Log.warning("Update failed: \(failure.message)")
-                self.notifyUser(title: "The update was not installed", text: failure.message)
+                self.notifyUser(title: L("The update was not installed"), text: failure.message)
             }
         }
     }
@@ -648,21 +676,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// find Cut, Copy, Paste and Undo through the main menu's key equivalents.
     private func buildMainMenu() {
         let main = NSMenu()
-        let edit = NSMenu(title: "Edit")
-        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-        let redo = edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        let edit = NSMenu(title: L("Edit"))
+        edit.addItem(withTitle: L("Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: L("Redo"), action: Selector(("redo:")), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         edit.addItem(.separator())
-        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        edit.addItem(withTitle: L("Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: L("Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: L("Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: L("Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let editItem = NSMenuItem(title: L("Edit"), action: nil, keyEquivalent: "")
         editItem.submenu = edit
         main.addItem(editItem)
-        let window = NSMenu(title: "Window")
-        window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
+        let window = NSMenu(title: L("Window"))
+        window.addItem(withTitle: L("Close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let windowItem = NSMenuItem(title: L("Window"), action: nil, keyEquivalent: "")
         windowItem.submenu = window
         main.addItem(windowItem)
         NSApp.mainMenu = main
@@ -684,6 +712,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         settings = edited
         settingsModified = onDisk
+        Localization.shared.apply(setting: edited.language)
         state.regionHistory.limit = edited.maxHistoryAreas
         pins?.settings = edited
         hotCorners.configure(edited.hotCorners, enabled: edited.hotCornersEnabled)
@@ -707,7 +736,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settingsModified = modificationDate(of: AppInfo.settingsURL)
         } catch {
             Log.error("Settings could not be saved: \(error)")
-            notifyUser(title: "Settings could not be saved", text: String(describing: error))
+            notifyUser(title: L("Settings could not be saved"), text: String(describing: error))
         }
         pins?.settings = settings
     }
@@ -723,6 +752,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 updated.hotCorners != self.settings.hotCorners
                 || updated.hotCornersEnabled != self.settings.hotCornersEnabled
             self.settings = updated
+            Localization.shared.apply(setting: updated.language)
             self.state.regionHistory.limit = updated.maxHistoryAreas
             self.saveSettings()
             if cornersChanged { self.hotCorners.configure(updated.hotCorners, enabled: updated.hotCornersEnabled) }
