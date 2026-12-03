@@ -453,7 +453,7 @@ private struct ShortcutListView: View {
                     copied = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
                 } label: {
-                    Label(copied ? "Copied" : "Copy as Text", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    Label(L(copied ? "Copied" : "Copy as Text"), systemImage: copied ? "checkmark" : "doc.on.doc")
                         .contentTransition(.symbolEffect(.replace))
                 }
                 .help(L("Copy the whole list as plain text"))

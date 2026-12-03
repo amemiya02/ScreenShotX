@@ -8,17 +8,18 @@ The app builds, is signed with a development identity, and runs as a menu-bar ap
 
 | Area | State |
 |---|---|
-| Core logic (`ScreenShotXCore`) | Selection geometry, capture state machine, color formats, file name templates, command parser, hotkey model, settings, pin model and groups, snapping, clipboard classification, annotation model, capture history records, version comparison, hot corners. Covered by 372 unit tests |
+| Core logic (`ScreenShotXCore`) | Selection geometry, capture state machine, color formats, file name templates, command parser, hotkey model, settings, pin model and groups, snapping, clipboard classification, annotation model, capture history records, version comparison, hot corners. interface language. Covered by 382 unit tests |
 | App shell | Menu-bar status item, single instance with command forwarding, global hotkeys, hot corners, start at login, update check with install and restart, log file, application icon |
 | Capture | Freezes every display with ScreenCaptureKit; window and UI element detection; selection with handles, keyboard nudging, region history; magnifier and color picking; captured pointer as a layer; capture history replay; whiteboard; copy, pin, save, quick save, auto save, print, text recognition; preset regions, the custom capture dialog and silent captures from the command line |
 | Annotation | Rectangle, ellipse, line, arrow, pencil, marker, mosaic, blur, text, step number, eraser; undo and redo; color presets; sizes by wheel, keys or buttons; styles remembered per tool. The same toolbar and editor serve the capture screen and pins |
 | Pins | From captures, clipboard images, image files, text, HTML and color values; move (with snapping), zoom (wheel, keys, pinch), opacity, rotate, flip, thumbnail mode, click-through, annotation, drag and drop; close / hide all / destroy with the recoverable-close stack; groups; context menu; backup and restore across launches, including stacking order |
-| Settings | A settings window with general, capture, pin, output and hotkey pages; hotkeys can be re-recorded. The JSON file stays editable by hand and edits are picked up |
+| Settings | A settings window with a sidebar (general, capture, pin, output and hotkey pages); hotkeys can be re-recorded. The JSON file stays editable by hand and edits are picked up |
+| Look and language | Annotation toolbar, its tooltips and toasts on Liquid Glass (macOS 26 and later; a blurred material before), heads-up panels with key caps, menu icons. English and Simplified Chinese interface, following the system by default and switchable in settings without a restart |
 | Not implemented | Listed at the end of the "ScreenShotX choices" sections of the spec (01, 1.13; 02, 2.7; 03, 3.9; 04, 4.7) |
 
 What has been verified by running it on the development Mac (one built-in display, 2x):
 
-- Build, 372 unit tests, launch, command forwarding, the refusal message without the screen recording permission.
+- Build, 382 unit tests, launch, command forwarding, the refusal message without the screen recording permission.
 - Capture: the frozen frame, window highlighting, the magnifier, drag selection with the size label, keyboard nudging, growing and shrinking, select-all, click-to-take-window, right-click and Esc behavior, color copy, the F1 hotkey.
 - Pointer shape: arrow inside the region and over the toolbar, crosshair while choosing or drawing. Toolbar buttons highlight under the pointer and show their label after a moment.
 - Output: copy (pixel-identical to the screen at 2x), pin at the captured position, quick save, the save panel and returning from it, silent captures from the command line.
@@ -30,7 +31,7 @@ What has been verified by running it on the development Mac (one built-in displa
 - Pins: keyboard right after creation, rotate, flip, zoom, opacity, copy (matches what is shown), close and restore, destroy, the context menu, restore after restart, text and clipboard pins, annotating a pin and keeping the result through a rotation, thumbnail mode, creating a group and switching between groups, closing a group.
 - Timing: capture ready in 47–177 ms over the runs so far, typically about 60 ms. The target is a median of 80 ms.
 
-Not yet exercised: a second display (mixed scale factors, plugging and unplugging), a real trackpad (scrolling and pinch), UI element detection (it needs the Accessibility permission, which has not been granted on this Mac), click-through on a real pin, snapping, drag and drop onto a pin, hot corners, the quick-save notification, printing, QR codes and barcodes, start at login, and the remaining items of [macos-manual-test.md](macos-manual-test.md).
+Not yet exercised: the new look (the glass toolbar on the capture screen and on pins, the sidebar settings window, the restyled magnifier and key tips) and the Simplified Chinese interface, including switching the language while the app runs; triggering a capture while a full-screen app is in front; a second display (mixed scale factors, plugging and unplugging), a real trackpad (scrolling and pinch), UI element detection (it needs the Accessibility permission, which has not been granted on this Mac), click-through on a real pin, snapping, drag and drop onto a pin, hot corners, the quick-save notification, printing, QR codes and barcodes, start at login, and the remaining items of [macos-manual-test.md](macos-manual-test.md).
 
 Defects that only showed up when the app was run, all fixed: a capture started from the command line appeared without keyboard input; the marker was invisible on dark backgrounds; Esc and Return stopped working after typing a text annotation; the pointer stayed a crosshair after a region was chosen and toolbar buttons gave no feedback under the pointer.
 
@@ -45,7 +46,7 @@ Observation of the reference product 2.11.3 free edition is partly done; results
 - A pin manifest entry that cannot be read is skipped and then left out when the manifest is next written; its image file is kept.
 - Annotating a pin makes the drawing part of the image when annotation ends, at the image's own resolution; it cannot be taken back after that.
 - Capture history stores every display as a PNG, about 5 MB per Retina display and record. With the default of 20 records that is on the order of 100 MB per display.
-- Releases are signed ad-hoc unless `SCREENSHOTX_SIGN_IDENTITY` is set when building them, and are not notarized. Consequences: the first launch of a downloaded copy has to be allowed under System Settings → Privacy & Security, and because macOS ties the screen recording grant to the signature, the grant has to be given again after each update. Both go away with a Developer ID signature and notarization.
+- Releases are signed ad-hoc unless `SCREENSHOTX_SIGN_IDENTITY` is set when building them, and are not notarized. Consequences: the first launch of a downloaded copy has to be allowed under System Settings → Privacy & Security, and because macOS ties the screen recording grant to the signature, the grant has to be given again after each update. Both go away with a Developer ID signature and notarization. If after an update the Screen Recording switch for ScreenShotX is on but the app still reports no permission, the list holds an entry for the old signature: select ScreenShotX, remove it with −, then add it again with + or grant the permission again on the next capture (`tccutil reset ScreenCapture io.github.amemiya02.ScreenShotX` does the same from a terminal).
 - An update's package is checked against the digest on the release page and for an intact signature; the same-team check only applies when the running copy is team-signed. With ad-hoc releases, trust rests on the release page itself.
 - Settings window: no control yet for the capture pointer layer default per session, text pin colors, or custom hot-corner commands other than the presets; edit the JSON file for those.
 
@@ -132,14 +133,6 @@ An Apple Development signing identity is available on this Mac. Use it for local
 - Do not send synthetic mouse or keyboard input to the desktop during automated work. Other automation may be using the screen at the same time.
 - Drive the app through its command interface (see spec 04, 4.4) and verify the result with passive screen captures.
 - Leave tests that open the full-screen capture overlay for an idle window that has been explicitly agreed in advance.
-
-## First milestone
-
-The same minimal loop as on Windows: global hotkey → freeze all screens → selection → copy or pin. The done criteria are the same as in the matching section of [windows.md](windows.md), with Ctrl replaced by ⌘ in the shortcuts, plus:
-
-- Without the screen recording permission, show a clear message; never silently capture an empty image.
-- It can still be triggered when the foreground is a full-screen app and the menu bar is not visible.
-- After an external display is connected or disconnected while running, the next capture is still sharp and correctly positioned.
 
 ## Data location
 

@@ -116,3 +116,28 @@ For each tool: pick it, draw inside the region, then copy and check the pasted p
 - [ ] Menu → Check for Updates… reports that the app is up to date when it is the newest release.
 - [ ] With an older copy: Check for Updates… offers "Install and Restart"; choosing it downloads the release, the app quits and comes back as the new version with the pins in place. The menu shows "Install Version …" until then.
 - [ ] The app's icon shows in Finder and in the notification.
+
+## 9. Look
+
+Run this on macOS 26 or later, and if possible once on an earlier version as well, where a blurred material takes the place of the glass.
+
+- [ ] The annotation toolbar below a region is a rounded glass bar: what is behind it shows through, blurred. Its icons are sharp at 2x, and the active tool is highlighted in the accent color.
+- [ ] With a tool active, the second bar (size, colors) sits right below the first, in the same style, and both stay inside the screen when the region touches the bottom or right edge.
+- [ ] Resting on a button shows its name in a small glass tooltip above it; the tooltip is not cut off at the top of the screen.
+- [ ] Clicks on the transparent space around the toolbar still reach the region below: a drag there moves or resizes the region.
+- [ ] Space on a pin shows the same toolbar below the pin; clicking it does not take the keyboard from the pin.
+- [ ] The size label, magnifier and key tips are dark rounded panels; keys in the tips are drawn as key caps.
+- [ ] Copy, pin and save toasts fade in and out on a glass or blurred surface and do not take the keyboard.
+- [ ] Settings… opens a window with a sidebar (General, Capture, Pins, Output, Hotkeys); each page is a grouped form, and recording a hotkey shows it as key caps.
+- [ ] The shortcut list (menu → Shortcuts) can be searched and shows the keys as key caps; copying from it still gives the plain text.
+- [ ] In dark and in light appearance, every text in the settings window, the toolbar tooltip and the toasts is readable.
+
+## 10. Interface language
+
+- [ ] With the system language set to Chinese (Simplified) and the setting "Language" at "System", the menu, the settings window, the toolbar tooltips, the toasts, the alerts and the shortcut list are in Chinese. With the system in English they are in English.
+- [ ] Settings → General → Language lists "System (…)" naming the language it stands for, "English" and "简体中文".
+- [ ] Switch from English to 简体中文 while the settings window is open: the settings window, the menu-bar menu and the status item tooltip change at once, without a restart.
+- [ ] Start a capture after switching: the toolbar tooltips, the key tips and the notices are in the new language. Do the same on an open pin's toolbar.
+- [ ] Switch back to English: everything changes back, and `settings.json` holds `"language": "en"`.
+- [ ] Write `"language": "fr"` into `settings.json` by hand: the app uses the system language, the picker shows the unknown value, and the value is kept when other settings are changed.
+- [ ] File names from the template, color values and the command line's output stay the same in either language.
