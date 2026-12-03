@@ -18,8 +18,8 @@ cd "$ROOT"
 
 ARCHS=()
 if [ "${SCREENSHOTX_UNIVERSAL:-}" = "1" ]; then ARCHS=(--arch arm64 --arch x86_64); fi
-swift build -c "$CONFIG" "${ARCHS[@]}"
-BIN="$(swift build -c "$CONFIG" "${ARCHS[@]}" --show-bin-path)"
+swift build -c "$CONFIG" ${ARCHS[@]+"${ARCHS[@]}"}
+BIN="$(swift build -c "$CONFIG" ${ARCHS[@]+"${ARCHS[@]}"} --show-bin-path)"
 
 APP="$ROOT/build/ScreenShotX.app"
 rm -rf "$APP"
