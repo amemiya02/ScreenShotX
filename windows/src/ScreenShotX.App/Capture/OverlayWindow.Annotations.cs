@@ -35,9 +35,10 @@ internal sealed unsafe partial class OverlayWindow
         if (editor is null || (!editor.HasContent && editor.Draft is null)) return;
 
         _annotations ??= new AnnotationRenderer((ID2D1RenderTarget*)_target) { Origin = new PointI(Bounds.Left, Bounds.Top) };
-        foreach (var kind in AnnotationEditor.SourceKinds)
-            if (editor.Needs(kind) && !_annotations.HasSource(kind))
-                _annotations.SetSource(kind, editor.Source(kind, frame, _session.PrimaryScale), frame.Bounds, Bounds);
+        var needed = editor.NeededSources();
+        _annotations.KeepSources(needed);
+        foreach (var key in needed)
+            if (!_annotations.HasSource(key)) _annotations.SetSource(key, editor.Source(key, frame), frame.Bounds, Bounds);
         _annotations.Draw(editor.Visible, selection);
         if (editor.Selected is { } picked) DrawPickedUp(picked);
     }
@@ -67,6 +68,12 @@ internal sealed unsafe partial class OverlayWindow
                 _brush->SetColor(Graphics.Color(OverlayStyle.AccentRgb));
                 rt->FillRectangle(box, brush);
             }
+            else if (i == _session.HoverButton)
+            {
+                // The button under the pointer (spec 02 §2.7).
+                _brush->SetColor(Graphics.Color(0xFFFFFF, 0.16f));
+                rt->FillRectangle(box, brush);
+            }
 
             bool enabled = button switch
             {
@@ -90,7 +97,15 @@ internal sealed unsafe partial class OverlayWindow
             rt->FillRectangle(Graphics.Rect(box.left + inset, box.top + inset, box.right - inset, box.bottom - inset), brush);
         }
         for (int i = 0; i < layout.Options.Length; i++)
-            DrawOption(editor, editor.Options[i], Local(layout.Options[i]), line, scale);
+        {
+            var option = editor.Options[i];
+            if (i == _session.HoverOption && option is not (ToolOption.SizeValue or ToolOption.Opacity))
+            {
+                _brush->SetColor(Graphics.Color(0xFFFFFF, 0.16f));
+                rt->FillRectangle(Local(layout.Options[i]), brush);
+            }
+            DrawOption(editor, option, Local(layout.Options[i]), line, scale);
+        }
     }
 
     /// <summary>Tool icons are drawn from simple shapes; action icons come from the system icon font.</summary>
@@ -111,6 +126,7 @@ internal sealed unsafe partial class OverlayWindow
             ToolbarButton.Save => "",
             ToolbarButton.Copy => "",
             ToolbarButton.Eraser => "\uE75C",
+            ToolbarButton.Ocr => "\uE8C1",
             _ => null,
         };
         if (glyph is not null)
@@ -192,7 +208,7 @@ internal sealed unsafe partial class OverlayWindow
     /// the right place (spec 02 §2.4).
     /// </summary>
     /// <param name="initial">Text to start with: an existing annotation being typed again.</param>
-    public void StartTextInput(PointI p, int fontPx, uint rgb, RectI limit, string? initial = null)
+    public void StartTextInput(PointI p, int fontPx, uint rgb, RectI limit, string? initial = null, string? fontName = null, bool bold = false, bool italic = false)
     {
         EndTextInput();
         _editFontPx = fontPx;
@@ -209,9 +225,10 @@ internal sealed unsafe partial class OverlayWindow
             x, y, width, height, Handle, default, Instance, null);
         if (_edit.IsNull) return;
 
-        _editFont = PInvoke.CreateFont(-fontPx, 0, 0, 0, 400, 0, 0, 0,
+        // The box shows the text in the font it will have (spec 02 §2.3).
+        _editFont = PInvoke.CreateFont(-fontPx, 0, 0, 0, bold ? 700 : 400, italic ? 1u : 0u, 0, 0,
             FONT_CHARSET.DEFAULT_CHARSET, FONT_OUTPUT_PRECISION.OUT_DEFAULT_PRECIS, FONT_CLIP_PRECISION.CLIP_DEFAULT_PRECIS,
-            FONT_QUALITY.CLEARTYPE_QUALITY, 0, AnnotationRenderer.TextFont);
+            FONT_QUALITY.CLEARTYPE_QUALITY, 0, string.IsNullOrWhiteSpace(fontName) ? AnnotationRenderer.TextFont : fontName);
         // A multi-line edit box does nothing useful with Esc, so we listen in on its messages.
         delegate* unmanaged[Stdcall]<HWND, uint, WPARAM, LPARAM, LRESULT> hook = &EditHook;
         _editProc = PInvoke.SetWindowLongPtr(_edit, WINDOW_LONG_PTR_INDEX.GWLP_WNDPROC, (nint)hook);
@@ -275,6 +292,14 @@ internal sealed unsafe partial class OverlayWindow
         if (msg is PInvoke.WM_KEYDOWN or PInvoke.WM_CHAR && wParam.Value == escape)
         {
             if (msg == PInvoke.WM_KEYDOWN) PInvoke.PostMessage(PInvoke.GetParent(hwnd), EndTextInputMessage, 1, default);
+            return default;
+        }
+        // Ctrl+A selects everything; older systems leave that out of multi-line boxes. Copy, cut,
+        // paste and undo are the edit box's own (spec 02 §2.4).
+        if (msg == PInvoke.WM_CHAR && wParam.Value == 0x01)
+        {
+            const uint emSetSel = 0x00B1;
+            PInvoke.SendMessage(hwnd, emSetSel, 0, (LPARAM)(-1));
             return default;
         }
         // In the one-line box for a preset's name, Enter confirms.

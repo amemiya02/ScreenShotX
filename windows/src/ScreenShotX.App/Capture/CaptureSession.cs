@@ -20,7 +20,6 @@ internal sealed partial class CaptureSession
     private OverlayWindow? _captureOwner;
     private OverlayWindow? _textOwner;
     private WindowFinder? _finder;
-    private bool _hexColors;
     // What to do as soon as a selection exists, when the capture was started with an output (spec 04 §4.7).
     private CaptureOutputs _pendingOutputs;
     private IReadOnlyList<string> _pendingFiles = [];
@@ -109,6 +108,7 @@ internal sealed partial class CaptureSession
         {
             // Windows are listed before our own UI appears and covers them.
             _finder = WindowFinder.Snapshot();
+            _finder.Exclude(AppSettings.Current.DetectExcludeProcesses);
             Frame = ScreenGrabber.Grab(bounds);
             GrabPointer();
             // The pointer layer starts shown when the settings say so (spec 01 §1.7).
@@ -142,6 +142,8 @@ internal sealed partial class CaptureSession
             Finish();
             return false;
         }
+
+        if (AppSettings.Current.BlockWinKey) WinKeyHook.Install();
 
         // Keyboard focus goes to the window on the monitor the pointer is on.
         var target = _windows.FirstOrDefault(w => w.Monitor.Bounds.Contains(Cursor)) ?? _windows[0];
@@ -280,6 +282,12 @@ internal sealed partial class CaptureSession
                 ImageOutput.SaveInBackground(file, pixels, area.Width, area.Height, "Capture succeeded: saved");
         if (outputs.HasFlag(CaptureOutputs.FileDialog) && ImageOutput.AskSavePath(default, _windowTitle) is { } chosen)
             ImageOutput.SaveInBackground(chosen, pixels, area.Width, area.Height, "Capture succeeded: saved");
+        if (outputs.HasFlag(CaptureOutputs.Print))
+        {
+            // Cancelling the print dialog skips this target only; the others still get the picture.
+            var printer = Printing.AskPrinter(default);
+            if (!printer.IsNull) Printing.PrintInBackground(printer, pixels, area.Width, area.Height, scale);
+        }
         if (outputs.HasFlag(CaptureOutputs.QuickSave))
             ImageOutput.QuickSave(pixels, area.Width, area.Height, _windowTitle);
         if (outputs.HasFlag(CaptureOutputs.Clipboard))
@@ -288,6 +296,8 @@ internal sealed partial class CaptureSession
             if (ok) Feedback.CaptureCopied();
             Log.Info(ok ? $"Capture succeeded: copied to clipboard {area.Width}×{area.Height}" : "Copy to clipboard failed: the clipboard is in use by another program");
         }
+        // After the picture: the text takes the clipboard over when both are asked for.
+        if (outputs.HasFlag(CaptureOutputs.Ocr)) Recognize(pixels, area.Width, area.Height);
         if (outputs.HasFlag(CaptureOutputs.Pin))
         {
             PinWindow.Create(pixels, area.Width, area.Height, new PointI(area.Left, area.Top), scale);
@@ -347,9 +357,8 @@ internal sealed partial class CaptureSession
         return (uint)((px[2] << 16) | (px[1] << 8) | px[0]);
     }
 
-    public string FormatColor(uint rgb) => _hexColors
-        ? (AppSettings.Current.OmitHexHash ? "" : "#") + (AppSettings.Current.UppercaseHex ? $"{rgb:X6}" : $"{rgb:x6}")
-        : $"{(rgb >> 16) & 0xFF}, {(rgb >> 8) & 0xFF}, {rgb & 0xFF}";
+    public string FormatColor(uint rgb) =>
+        ColorFormats.Format(rgb, ColorFormatNow, AppSettings.Current.UppercaseHex, AppSettings.Current.OmitHexHash);
 
     // ---- Output ----
 
@@ -442,9 +451,29 @@ internal sealed partial class CaptureSession
         if (ToolbarLayout is { } layout && layout.Bar.Contains(p))
         {
             int button = layout.ButtonAt(p), swatch = layout.SwatchAt(p), option = layout.OptionAt(p);
-            if (button >= 0) Press(AnnotationEditor.Buttons[button]);
+            // Shift + click on the save button saves straight into the quick-save folder (spec 02 §2.7).
+            if (button >= 0 && AnnotationEditor.Buttons[button] == ToolbarButton.Save && Down(VIRTUAL_KEY.VK_SHIFT)) QuickSaveSelection();
+            else if (button >= 0) Press(AnnotationEditor.Buttons[button]);
             else if (swatch >= 0) editor.SetColor(AnnotationEditor.Palette[swatch]);
+            else if (option >= 0 && editor.Options[option] == ToolOption.Opacity)
+            {
+                // The slider follows the pointer until the button is let go.
+                _opacityDrag = true;
+                _captureOwner = window;
+                PInvoke.SetCapture(window.Handle);
+                SetOpacityAt(p);
+            }
             else if (option >= 0) PressOption(editor.Options[option], window);
+            InvalidateAll();
+            return;
+        }
+
+        // With Ctrl held, a press takes hold of the annotation under the pointer whatever made
+        // it, strokes and polylines included (spec 02 §2.2).
+        if (Down(VIRTUAL_KEY.VK_CONTROL) && !editor.InPolyline && Model.Selection is { } within && within.Contains(p) && editor.BeginEdit(p, any: true))
+        {
+            _captureOwner = window;
+            PInvoke.SetCapture(window.Handle);
             InvalidateAll();
             return;
         }
@@ -496,6 +525,13 @@ internal sealed partial class CaptureSession
         if (Model is null || p == Cursor) return;
         Cursor = p;
 
+        if (_opacityDrag)
+        {
+            SetOpacityAt(p);
+            return;
+        }
+        UpdateToolbarHover(p);
+
         if (Editor is { IsDragging: true } moving)
         {
             moving.DragEdit(p, Down(VIRTUAL_KEY.VK_SHIFT));
@@ -512,7 +548,7 @@ internal sealed partial class CaptureSession
         bool magnifier = MagnifierVisible;
         var before = Model.Shown;
         // With Space held the pointer carries the selection being drawn or resized (spec 01 §1.4).
-        if (Model.Drag != DragKind.None) Model.DragTo(p, _spaceDown);
+        if (Model.Drag != DragKind.None) Model.DragTo(p, _spaceDown, Down(VIRTUAL_KEY.VK_SHIFT));
         else UpdateHover();
 
         // The magnifier and the cross lines follow the pointer, so while one is up every move
@@ -522,6 +558,13 @@ internal sealed partial class CaptureSession
 
     public void OnLeftUp(PointI p)
     {
+        if (_opacityDrag)
+        {
+            _opacityDrag = false;
+            _captureOwner = null;
+            PInvoke.ReleaseCapture();
+            return;
+        }
         if (Editor is { IsDragging: true } moving)
         {
             moving.DragEdit(p, Down(VIRTUAL_KEY.VK_SHIFT));
@@ -543,7 +586,7 @@ internal sealed partial class CaptureSession
         }
         if (Model is null || Model.Drag == DragKind.None) return;
         Cursor = p;
-        Model.DragTo(p);
+        Model.DragTo(p, square: Down(VIRTUAL_KEY.VK_SHIFT));
         Model.EndDrag();
         _captureOwner = null;
         PInvoke.ReleaseCapture();
@@ -583,23 +626,17 @@ internal sealed partial class CaptureSession
         if (Model?.Selection is { } sel && sel.Contains(p)) Perform(AppSettings.Current.MiddleClickAction);
     }
 
-    /// <summary>The wheel changes the stroke width while a tool is selected (spec 02 §2.3).</summary>
-    public void OnWheel(double notches)
-    {
-        if (Editor is not { Tool: not null } editor || !AppSettings.Current.WheelChangesStrokeWidth) return;
-        editor.StepSize((int)Math.Round(notches));
-        InvalidateAll();
-    }
-
     /// <summary>Turns the text being typed into an annotation. Returns false if nothing was being typed.</summary>
     public bool CommitText()
     {
         if (_textOwner is not { } owner) return false;
         _textOwner = null;
-        bool naming = owner.IsNameInput;
+        bool naming = owner.IsNameInput, size = _sizeInput;
+        _sizeInput = false;
         if (owner.EndTextInput() is { } typed)
         {
-            if (naming) SavePreset(typed.Text);
+            if (naming && size) ApplyTypedSize(typed.Text);
+            else if (naming) SavePreset(typed.Text);
             else Editor?.AddText(typed.Text, typed.TopLeft, typed.FontPx);
         }
         InvalidateAll();
@@ -615,6 +652,7 @@ internal sealed partial class CaptureSession
             return;
         }
         _textOwner = null;
+        _sizeInput = false;
         owner.EndTextInput();
         InvalidateAll();
     }
@@ -624,7 +662,9 @@ internal sealed partial class CaptureSession
     {
         if (Editor is not { } editor || Model?.Selection is not { } sel) return;
         int fontPx = existing is null ? editor.FontPx(MonitorAt(p).Scale) : Math.Max(1, (int)MathF.Round(existing.FontSize));
-        window.StartTextInput(p, fontPx, existing?.Color ?? editor.Color, sel.Intersect(window.Monitor.Bounds), existing?.Text);
+        var style = editor.Style;
+        window.StartTextInput(p, fontPx, existing?.Color ?? editor.Color, sel.Intersect(window.Monitor.Bounds), existing?.Text,
+            existing is null ? style.FontName : existing.FontName, existing?.Bold ?? style.Bold, existing?.Italic ?? style.Italic);
         _textOwner = window;
         _spaceDown = false;
     }
@@ -639,6 +679,7 @@ internal sealed partial class CaptureSession
             case ToolbarButton.Undo: editor.Undo(); break;
             case ToolbarButton.Redo: editor.Redo(); break;
             case ToolbarButton.Cancel: Cancel("toolbar"); return;
+            case ToolbarButton.Ocr: RecognizeSelection(); return;
             case ToolbarButton.Pin: PinSelection(); return;
             case ToolbarButton.Save: SaveSelectionAs(); return;
             case ToolbarButton.Copy: CopySelection(); return;
@@ -660,6 +701,7 @@ internal sealed partial class CaptureSession
             editor.CancelEdit();
         }
         _captureOwner = null;
+        _opacityDrag = false;
         Model?.EndDrag();
     }
 
@@ -717,7 +759,7 @@ internal sealed partial class CaptureSession
         switch (key)
         {
             case VIRTUAL_KEY.VK_ESCAPE:
-                if (_whiteboard && !ConfirmEscape()) return;
+                if (!EscapeLeaves()) return;
                 Cancel("Esc");
                 return;
             case VIRTUAL_KEY.VK_RETURN:
@@ -745,7 +787,7 @@ internal sealed partial class CaptureSession
                 // While the magnifier is up, Shift switches the colour format (spec 01 §1.6).
                 if (MagnifierVisible && !isRepeat)
                 {
-                    _hexColors = !_hexColors;
+                    _colorFormat++;
                     InvalidateAll();
                 }
                 return;
@@ -767,6 +809,7 @@ internal sealed partial class CaptureSession
                 case ScanT: PinSelection(); break;
                 case ScanS when shift: QuickSaveSelection(); break;
                 case ScanS: SaveSelectionAs(); break;
+                case ScanP: PrintSelection(); break;
                 case ScanA: SelectScreen(); break;
             }
             return;
@@ -830,7 +873,7 @@ internal sealed partial class CaptureSession
         {
             id = PInvoke.IDC_HAND;
         }
-        else if (Model is { HasSelection: true, Drag: DragKind.None } && Editor is { IsDragging: false } annotating && annotating.GripAt(p) is { } hit)
+        else if (Model is { HasSelection: true, Drag: DragKind.None } && Editor is { IsDragging: false } annotating && annotating.GripAt(p, Down(VIRTUAL_KEY.VK_CONTROL)) is { } hit)
         {
             // Over an annotation that a press would pick up, or one of its handles.
             id = hit.Grip switch
@@ -849,7 +892,8 @@ internal sealed partial class CaptureSession
             {
                 _ when _whiteboard => PInvoke.IDC_CROSS,
                 _ when _editingPin is not null => Editor?.Tool is null ? PInvoke.IDC_ARROW : PInvoke.IDC_CROSS,
-                HitZone.Inside => Editor?.Tool is null ? PInvoke.IDC_SIZEALL : PInvoke.IDC_CROSS,
+                // The text tool shows where typing would start (spec 01 §1.13).
+                HitZone.Inside => Editor?.Tool is null ? PInvoke.IDC_SIZEALL : Editor.Tool == AnnotationKind.Text ? PInvoke.IDC_IBEAM : PInvoke.IDC_CROSS,
                 HitZone.Left or HitZone.Right => PInvoke.IDC_SIZEWE,
                 HitZone.Top or HitZone.Bottom => PInvoke.IDC_SIZENS,
                 HitZone.TopLeft or HitZone.BottomRight => PInvoke.IDC_SIZENWSE,
@@ -931,6 +975,7 @@ internal sealed partial class CaptureSession
         _finder = null;
         _altDown = false;
         ResetExtras();
+        ResetTools();
         AnnotationEditor.SaveStyles();
         ReleasePointer();
         ForgetHistoryFrame();

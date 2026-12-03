@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Windows.Win32.Graphics.Dwm;
 using Windows.Win32.UI.Controls.Dialogs;
 using Windows.Win32.UI.Input.KeyboardAndMouse;
@@ -90,8 +91,9 @@ internal sealed unsafe partial class CaptureSession
 
     public void OnTimer(OverlayWindow window, nuint id)
     {
-        if (id != MessageTimer) return;
+        if (id != MessageTimer && id != TooltipTimer) return;
         PInvoke.KillTimer(window.Handle, id);
+        if (id == TooltipTimer) ShowTooltipNow();
         InvalidateAll();
     }
 
@@ -104,6 +106,7 @@ internal sealed unsafe partial class CaptureSession
         _elementMode = !_elementMode;
         _elementRect = null;
         _elementAsked = null;
+        _elementStepped = false;
         UpdateHover();
         ShowMessage(_elementMode ? Strings.NoticeElements : Strings.NoticeWindows);
     }
@@ -120,9 +123,15 @@ internal sealed unsafe partial class CaptureSession
         {
             _elementAsked = Cursor;
             _elements ??= new ElementFinder();
-            _elements.Ask(++_elementQuery, target, Cursor, _windows[0].Handle, ElementResultMessage);
+            // Programs on the conservative list are not asked anything themselves (spec 01 §1.13).
+            var conservative = AppSettings.Current.DetectConservativeProcesses;
+            _elements.Ask(++_elementQuery, target, Cursor, _windows[0].Handle, ElementResultMessage,
+                conservative.Count > 0 && ProcessList.Contains(conservative, ElementFinder.ProcessName(target)));
         }
-        return _elementRect is { } found && found.Contains(Cursor) ? found : window;
+        if (_elementRect is { } found && found.Contains(Cursor)) return found;
+        // The pointer left what the wheel had chosen.
+        _elementStepped = false;
+        return window;
     }
 
     public void OnElementResult(int query)
@@ -134,6 +143,14 @@ internal sealed unsafe partial class CaptureSession
         // Never larger than the window it is in, nor than the screen the pointer is on.
         var limit = (_finder?.WindowAt(Cursor, MonitorAt(Cursor).Bounds) ?? MonitorAt(Cursor).Bounds).Intersect(model.Bounds);
         var before = model.Shown;
+        // What the wheel chose stays until the pointer leaves it; the answers go on telling what is around.
+        if (_elementStepped && _elementRect is { } chosen && chosen.Contains(Cursor))
+        {
+            if (answer.Chain.Any(r => r == chosen || r.Intersect(limit) == chosen)) _elementChain = answer.Chain;
+            return;
+        }
+        _elementStepped = false;
+        _elementChain = answer.Chain;
         _elementRect = answer.Rect?.Intersect(limit) is { IsEmpty: false } rect && rect.Contains(Cursor) ? rect : null;
         UpdateHover(ask: false);
         if (model.Shown != before) InvalidateAll();
@@ -164,9 +181,6 @@ internal sealed unsafe partial class CaptureSession
         CrossLines = !CrossLines;
         InvalidateAll();
     }
-
-    /// <summary>Another key went down while Alt was held: that Alt was not a tap.</summary>
-    public void OnAltCombination() => _altTap = false;
 
     // ---- Space, Tab ----
 
@@ -250,7 +264,7 @@ internal sealed unsafe partial class CaptureSession
         if (Model is not { } model || FixedRegion || model.Drag != DragKind.None) return;
         CommitText();
         var presets = AppSettings.Current.RegionPresets.ToList();
-        const int first = 100, firstRemove = 10000, save = 1;
+        const int first = 100, firstRemove = 10000, save = 1, typeSize = 2, freeRatio = 50, currentRatio = 51, firstRatio = 60;
 
         var menu = PInvoke.CreatePopupMenu();
         var remove = PInvoke.CreatePopupMenu();
@@ -264,6 +278,15 @@ internal sealed unsafe partial class CaptureSession
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING | (model.HasSelection ? 0 : MENU_ITEM_FLAGS.MF_GRAYED), save, Strings.PresetSave);
         if (presets.Count > 0) PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_POPUP, (nuint)(nint)remove.Value, Strings.PresetRemove);
+        // The size typed by hand, and the proportions the selection keeps (spec 01 §1.4).
+        PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
+        PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, typeSize, Strings.PresetTypeSize);
+        var ratios = PInvoke.CreatePopupMenu();
+        PInvoke.AppendMenu(ratios, MENU_ITEM_FLAGS.MF_STRING | (model.Ratio is null ? MENU_ITEM_FLAGS.MF_CHECKED : 0), freeRatio, Strings.RatioFree);
+        for (int i = 0; i < Ratios.Length; i++)
+            PInvoke.AppendMenu(ratios, MENU_ITEM_FLAGS.MF_STRING | (model.Ratio == Ratios[i].Ratio ? MENU_ITEM_FLAGS.MF_CHECKED : 0), (nuint)(firstRatio + i), Ratios[i].Name);
+        PInvoke.AppendMenu(ratios, MENU_ITEM_FLAGS.MF_STRING | (model.HasSelection ? 0 : MENU_ITEM_FLAGS.MF_GRAYED), currentRatio, Strings.RatioCurrent);
+        PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_POPUP, (nuint)(nint)ratios.Value, Strings.RatioMenu);
 
         PInvoke.GetCursorPos(out var pt);
         uint flags = (uint)(TRACK_POPUP_MENU_FLAGS.TPM_RETURNCMD | TRACK_POPUP_MENU_FLAGS.TPM_RIGHTBUTTON | TRACK_POPUP_MENU_FLAGS.TPM_NONOTIFY);
@@ -281,6 +304,19 @@ internal sealed unsafe partial class CaptureSession
             _textOwner = home;
             _spaceDown = false;
         }
+        else if (chosen == typeSize)
+        {
+            // Typed where the pointer is; Enter applies, Esc gives up.
+            var home = WindowAt(Cursor);
+            var at = Model?.Selection is { } now ? SizeLabel ?? new RectI(now.Left, now.Top, 0, 0) : new RectI(Cursor.X, Cursor.Y, 0, 0);
+            home.StartNameInput(new PointI(at.Left, at.Top), Model?.Selection is { } current ? $"{current.Width} × {current.Height}" : "");
+            _textOwner = home;
+            _sizeInput = true;
+            _spaceDown = false;
+        }
+        else if (chosen == freeRatio) SetRatio(null);
+        else if (chosen == currentRatio && Model?.Selection is { } shape) SetRatio(shape.Width / (double)shape.Height);
+        else if (chosen >= firstRatio && chosen - firstRatio < Ratios.Length) SetRatio(Ratios[chosen - firstRatio].Ratio);
         else if (chosen >= firstRemove && chosen - firstRemove < presets.Count) RemovePreset(presets[chosen - firstRemove].Name);
         else if (chosen >= first && chosen - first < presets.Count) ApplyPreset(presets[chosen - first]);
         InvalidateAll();
@@ -310,6 +346,7 @@ internal sealed unsafe partial class CaptureSession
             try
             {
                 _finder = WindowFinder.Snapshot();
+                _finder.Exclude(AppSettings.Current.DetectExcludeProcesses);
                 fresh = ScreenGrabber.Grab(model.Bounds);
             }
             catch (Exception ex)
@@ -349,21 +386,24 @@ internal sealed unsafe partial class CaptureSession
     /// <summary>
     /// The whiteboard (spec 01 §1.9): every screen white, the pen selected, the toolbar hidden
     /// until Space. Nothing of the real screen is in it, and it is not a capture: it leaves no
-    /// record and no remembered region.
+    /// record and no remembered region. The command may ask for another fill colour, or for the
+    /// screen under the pointer only.
     /// </summary>
-    public bool StartWhiteboard()
+    public bool StartWhiteboard(WhiteboardCommand? options = null)
     {
         if (IsActive) return false;
         Prepare();
         if (_monitors.Count == 0) return false;
-        var bounds = Monitors.VirtualBounds(_monitors);
         PInvoke.GetCursorPos(out var pt);
         Cursor = new PointI(pt.X, pt.Y);
+        var bounds = options is { CurrentScreen: true } ? MonitorAt(Cursor).Bounds : Monitors.VirtualBounds(_monitors);
+        uint fill = options?.Color ?? 0xFFFFFF;
         _windowTitle = null;
         try
         {
             Frame = Frame.Create(bounds);
-            new Span<byte>(Frame.Pixels, checked(Frame.Stride * Frame.Height)).Fill(0xFF);
+            // Pixels are blue, green, red, unused.
+            MemoryMarshal.Cast<byte, uint>(new Span<byte>(Frame.Pixels, checked(Frame.Stride * Frame.Height))).Fill(fill & 0xFFFFFF);
         }
         catch (Exception ex)
         {
@@ -381,7 +421,9 @@ internal sealed unsafe partial class CaptureSession
         Editor.SelectTool(AnnotationKind.Pen);
         try
         {
-            foreach (var w in _windows) w.Show(Frame);
+            // With one screen only, the others stay as they are and can be used.
+            foreach (var w in _windows)
+                if (w.Monitor.Bounds.Intersect(bounds) == w.Monitor.Bounds) w.Show(Frame);
         }
         catch (Exception ex)
         {
@@ -389,18 +431,19 @@ internal sealed unsafe partial class CaptureSession
             Finish();
             return false;
         }
+        if (AppSettings.Current.BlockWinKey) WinKeyHook.Install();
         PInvoke.SetForegroundWindow(WindowAt(Cursor).Handle);
-        Log.Info("Whiteboard opened");
+        Log.Info($"Whiteboard opened {bounds.Width}×{bounds.Height}, fill #{fill & 0xFFFFFF:x6}");
         return true;
     }
 
     /// <summary>On the whiteboard one Esc only says how to leave; a second one soon after leaves (spec 01 §1.9).</summary>
-    private bool ConfirmEscape()
+    private bool ConfirmEscape(string notice)
     {
         long now = Stopwatch.GetTimestamp();
         if (_escapeAt != 0 && Stopwatch.GetElapsedTime(_escapeAt, now).TotalMilliseconds <= EscapeTwiceMilliseconds) return true;
         _escapeAt = now;
-        ShowMessage(Strings.NoticeWhiteboardEscape, EscapeTwiceMilliseconds);
+        ShowMessage(notice, EscapeTwiceMilliseconds);
         return false;
     }
 
@@ -418,6 +461,11 @@ internal sealed unsafe partial class CaptureSession
             case ToolOption.LineStyle: editor.StepLineStyle(); break;
             case ToolOption.Filled: editor.ToggleFilled(); break;
             case ToolOption.Rounded: editor.ToggleRounded(); break;
+            case ToolOption.Mode: editor.ToggleMode(); break;
+            case ToolOption.Bold: editor.ToggleBold(); break;
+            case ToolOption.Italic: editor.ToggleItalic(); break;
+            case ToolOption.Outline: editor.ToggleOutline(); break;
+            case ToolOption.Font: PickFont(window); break;
         }
         InvalidateAll();
     }

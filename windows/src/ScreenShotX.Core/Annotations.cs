@@ -33,6 +33,20 @@ public enum LineStyle
 }
 
 /// <summary>
+/// Which of its two shapes an annotation has (spec 02 §2.2: brush and rectangle modes). Marker
+/// and eraser are strokes unless told otherwise, mosaic and blur are rectangles.
+/// </summary>
+public enum AnnotationForm
+{
+    /// <summary>The tool's usual shape.</summary>
+    Auto,
+    /// <summary>A freehand stroke: the points are the stroke.</summary>
+    Stroke,
+    /// <summary>A rectangle: the points are two opposite corners.</summary>
+    Box,
+}
+
+/// <summary>
 /// One annotation. Every annotation is an addressable object with its own id, so later editing
 /// does not have to go through undo and redo (spec 02 §2.7).
 ///
@@ -40,7 +54,7 @@ public enum LineStyle
 /// screen during a capture, the image for a pin.
 /// Points: two opposite corners for Rectangle, Ellipse, Mosaic and Blur; the vertices for Line
 /// and Arrow; the whole stroke for Pen, Marker and Eraser; the top-left corner for Text; the
-/// centre for Number.
+/// centre for Number. <see cref="Form"/> swaps the two shapes for Marker, Eraser, Mosaic and Blur.
 /// </summary>
 public sealed record Annotation
 {
@@ -61,8 +75,17 @@ public sealed record Annotation
     public bool Filled { get; init; }
     /// <summary>Rectangle: radius of the rounded corners; 0 for square corners.</summary>
     public float CornerRadius { get; init; }
-    /// <summary>Block size for Mosaic, radius for Blur.</summary>
+    /// <summary>The side of a Mosaic block, or twice the radius of a Blur, in pixels.</summary>
     public float Strength { get; init; }
+    /// <summary>Marker, Eraser, Mosaic, Blur: stroke or rectangle, when it is not the tool's usual shape.</summary>
+    public AnnotationForm Form { get; init; }
+    /// <summary>Text only.</summary>
+    public bool Bold { get; init; }
+    public bool Italic { get; init; }
+    /// <summary>Text: drawn with a contrasting outline around the letters.</summary>
+    public bool Outline { get; init; }
+    /// <summary>Text: the font family; null or empty for the standard one.</summary>
+    public string? FontName { get; init; }
 
     /// <summary>The id the annotation has in stored data (spec 02 §2.8): an upper-case UUID.</summary>
     public string Uuid { get; init; } = Guid.NewGuid().ToString("D").ToUpperInvariant();
@@ -185,6 +208,24 @@ public static class AnnotationGeometry
     public static bool IsBox(AnnotationKind kind) =>
         kind is AnnotationKind.Rectangle or AnnotationKind.Ellipse or AnnotationKind.Mosaic or AnnotationKind.Blur;
 
+    /// <summary>Tools that come as a brush and as a rectangle (spec 02 §2.2).</summary>
+    public static bool HasForms(AnnotationKind kind) =>
+        kind is AnnotationKind.Marker or AnnotationKind.Eraser or AnnotationKind.Mosaic or AnnotationKind.Blur;
+
+    /// <summary>Whether a tool with this form draws a freehand stroke (its points are the stroke).</summary>
+    public static bool IsStroke(AnnotationKind kind, AnnotationForm form) => HasForms(kind)
+        ? form == AnnotationForm.Stroke || (form == AnnotationForm.Auto && IsFreehand(kind))
+        : IsFreehand(kind);
+
+    public static bool IsStroke(Annotation a) => IsStroke(a.Kind, a.Form);
+
+    /// <summary>Whether the annotation is a box through two opposite corners.</summary>
+    public static bool IsBoxShape(Annotation a) => HasForms(a.Kind) ? !IsStroke(a) : IsBox(a.Kind);
+
+    /// <summary>The form to store: Auto when it is the tool's usual one, so plain annotations stay plain.</summary>
+    public static AnnotationForm Normalize(AnnotationKind kind, AnnotationForm form) =>
+        !HasForms(kind) || form == AnnotationForm.Auto || IsStroke(kind, form) == IsFreehand(kind) ? AnnotationForm.Auto : form;
+
     /// <summary>Tools that paint with a colour; the others rework the pixels below.</summary>
     public static bool UsesColor(AnnotationKind kind) => kind is not (AnnotationKind.Mosaic or AnnotationKind.Blur or AnnotationKind.Eraser);
 
@@ -255,10 +296,11 @@ public static class AnnotationGeometry
                 float length = 0;
                 for (int i = 1; i < a.Points.Count; i++) length += Distance(a.Points[i - 1], a.Points[i]);
                 return length < 2;
-            case AnnotationKind.Pen or AnnotationKind.Marker or AnnotationKind.Eraser:
+            case AnnotationKind.Pen:
                 // A click without movement leaves a dot.
                 return false;
             default:
+                if (IsStroke(a)) return false;
                 if (a.Points.Count < 2) return true;
                 var (l, t, r, b) = a.Box();
                 return r - l < 2 && b - t < 2;
@@ -316,7 +358,8 @@ public static class AnnotationGeometry
                 if (!InEllipse(p, cx, cy, rx + reach, ry + reach)) return false;
                 return a.Filled || rx <= reach || ry <= reach || !InEllipse(p, cx, cy, rx - reach, ry - reach);
             }
-            case AnnotationKind.Line or AnnotationKind.Arrow or AnnotationKind.Pen or AnnotationKind.Marker or AnnotationKind.Eraser:
+            case AnnotationKind.Line or AnnotationKind.Arrow or AnnotationKind.Pen:
+            case AnnotationKind.Marker or AnnotationKind.Eraser or AnnotationKind.Mosaic or AnnotationKind.Blur when IsStroke(a):
                 if (a.Points.Count == 1) return Distance(a.Points[0], p) <= reach;
                 for (int i = 1; i < a.Points.Count; i++)
                     if (DistanceToSegment(p, a.Points[i - 1], a.Points[i]) <= reach) return true;
@@ -330,14 +373,14 @@ public static class AnnotationGeometry
         }
     }
 
-    /// <summary>Where the handles of a selected annotation are. Text and numbers have none: they only move.</summary>
+    /// <summary>Where the handles of a selected annotation are. Text, numbers, strokes and polylines have none: they only move.</summary>
     public static IReadOnlyList<(AnnotationGrip Grip, PointF2 At)> Grips(Annotation a)
     {
         switch (a.Kind)
         {
             case AnnotationKind.Line or AnnotationKind.Arrow when a.Points.Count == 2:
                 return [(AnnotationGrip.Start, a.Points[0]), (AnnotationGrip.End, a.Points[1])];
-            case AnnotationKind.Rectangle or AnnotationKind.Ellipse when a.Points.Count >= 2:
+            case not (AnnotationKind.Line or AnnotationKind.Arrow) when IsBoxShape(a) && a.Points.Count >= 2:
                 var (l, t, r, b) = a.Box();
                 float mx = (l + r) / 2, my = (t + b) / 2;
                 return
@@ -390,6 +433,27 @@ public static class AnnotationGeometry
                 return original with { Points = [new PointF2(l, t), new PointF2(r, b)] };
             }
         }
+    }
+
+    /// <summary>
+    /// The annotation made larger or smaller about its middle (spec 02 §2.2, Shift + wheel): the
+    /// points move away from or towards the middle of their bounds; a text changes its font size
+    /// and a step number its circle instead. Nothing gets smaller than a couple of pixels.
+    /// </summary>
+    public static Annotation Scale(Annotation a, float factor)
+    {
+        if (a.Points.Count == 0 || factor <= 0 || factor == 1f) return a;
+        switch (a.Kind)
+        {
+            case AnnotationKind.Text:
+                return a with { FontSize = Math.Clamp(MathF.Round(a.FontSize * factor), 6f, 400f) };
+            case AnnotationKind.Number:
+                return a with { StrokeWidth = Math.Clamp(a.StrokeWidth * factor, 1f, 60f) };
+        }
+        var (l, t, r, b) = Bounds(a);
+        if (factor < 1f && MathF.Max(r - l, b - t) * factor < 4f) return a;
+        float cx = (l + r) / 2, cy = (t + b) / 2;
+        return a with { Points = [.. a.Points.Select(q => new PointF2(cx + (q.X - cx) * factor, cy + (q.Y - cy) * factor))] };
     }
 
     private static bool InEllipse(PointF2 p, float cx, float cy, float rx, float ry)

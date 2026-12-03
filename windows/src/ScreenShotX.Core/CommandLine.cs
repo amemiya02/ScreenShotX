@@ -33,9 +33,12 @@ public enum CaptureOutputs
     None = 0,
     File = 1,
     FileDialog = 2,
-    QuickSave = 4,
-    Clipboard = 8,
-    Pin = 16,
+    Print = 4,
+    QuickSave = 8,
+    Clipboard = 16,
+    /// <summary>Recognize the text in the picture and copy it (spec 01 §1.10).</summary>
+    Ocr = 32,
+    Pin = 64,
 }
 
 public sealed record CaptureCommand : Command
@@ -107,7 +110,13 @@ public sealed record CustomCaptureCommand : Command;
 /// <summary>Look for a newer release and always answer (spec 06 §6.7).</summary>
 public sealed record CheckUpdatesCommand : Command;
 /// <summary>A blank screen to draw on (spec 01 §1.9).</summary>
-public sealed record WhiteboardCommand : Command;
+public sealed record WhiteboardCommand : Command
+{
+    /// <summary>The fill colour as 0xRRGGBB; white when not given.</summary>
+    public uint Color { get; init; } = 0xFFFFFF;
+    /// <summary>Only the display under the pointer.</summary>
+    public bool CurrentScreen { get; init; }
+}
 
 public sealed record QuitCommand : Command;
 
@@ -136,9 +145,11 @@ public static class CommandLine
             --window                      The active window
             --delay SECONDS               Wait before freezing the screen (0-3600, may be fractional)
             -o, --output TARGETS          clipboard | pin | quick-save | file-dialog | file:PATH
-                                          Several targets joined with ';'
+                                          | ocr | print. Several targets joined with ';'
           custom-capture                  Ask for a region and a delay, then capture
           whiteboard                      A blank screen to draw on
+            --color RRGGBB                Fill colour instead of white
+            --screen                      Only the display under the pointer
           pin                             Pin the clipboard content
             --text TEXT                   Pin this text instead
             --file PATH [PATH...]         Pin these image files instead
@@ -187,7 +198,7 @@ public static class CommandLine
         {
             "capture" => ParseCapture(rest, baseDirectory),
             "pin" => ParsePin(rest, baseDirectory),
-            "whiteboard" => rest.End(new WhiteboardCommand()),
+            "whiteboard" => ParseWhiteboard(rest),
             "show-pins" => rest.End(new PinsCommand(Toggle.On)),
             "hide-pins" => rest.End(new PinsCommand(Toggle.Off)),
             "toggle-pins" => rest.End(new PinsCommand(Toggle.Flip)),
@@ -287,6 +298,8 @@ public static class CommandLine
                             case "pin": outputs |= CaptureOutputs.Pin; break;
                             case "quick-save": outputs |= CaptureOutputs.QuickSave; break;
                             case "file-dialog": outputs |= CaptureOutputs.FileDialog; break;
+                            case "ocr": outputs |= CaptureOutputs.Ocr; break;
+                            case "print": outputs |= CaptureOutputs.Print; break;
                             default:
                                 if (!item.StartsWith("file:", StringComparison.Ordinal) || item.Length == 5)
                                     return r.Fail<CaptureCommand>($"unknown output target '{item}'");
@@ -305,6 +318,34 @@ public static class CommandLine
             }
         }
         return command with { Files = files };
+    }
+
+    private static WhiteboardCommand? ParseWhiteboard(Reader r)
+    {
+        var command = new WhiteboardCommand();
+        while (r.Next() is { } option)
+        {
+            switch (option)
+            {
+                case "--color":
+                    if (ParseColor(r.Next()) is not { } color) return r.Fail<WhiteboardCommand>("--color needs a colour as RRGGBB, for example 202020");
+                    command = command with { Color = color };
+                    break;
+                case "--screen": command = command with { CurrentScreen = true }; break;
+                default:
+                    return r.Fail<WhiteboardCommand>($"unknown option '{option}' for whiteboard");
+            }
+        }
+        return command;
+    }
+
+    /// <summary>Six hexadecimal digits, with or without a leading #.</summary>
+    public static uint? ParseColor(string? text)
+    {
+        if (text is null) return null;
+        var digits = text.AsSpan().Trim();
+        if (digits.StartsWith("#")) digits = digits[1..];
+        return digits.Length == 6 && uint.TryParse(digits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint rgb) ? rgb : null;
     }
 
     private static Command? ParseGroup(Reader r)

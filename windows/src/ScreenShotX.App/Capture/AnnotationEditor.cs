@@ -21,6 +21,8 @@ internal enum ToolbarButton
     Undo,
     Redo,
     Cancel,
+    /// <summary>Recognizes the text in the selection and copies it (spec 01 §1.10).</summary>
+    Ocr,
     Pin,
     Save,
     Copy,
@@ -39,6 +41,15 @@ internal enum ToolOption
     LineStyle,
     Filled,
     Rounded,
+    /// <summary>A slider, three cells wide.</summary>
+    Opacity,
+    /// <summary>Brush or rectangle, for the tools that come as both.</summary>
+    Mode,
+    Bold,
+    Italic,
+    Outline,
+    /// <summary>Opens the font dialog.</summary>
+    Font,
 }
 
 /// <summary>
@@ -58,8 +69,6 @@ internal sealed class AnnotationEditor
     public const float ButtonDip = 30f;
     public const float PaddingDip = 4f;
     public const float GapDip = 8f;
-    public const float MosaicBlockDip = 10f;
-    public const float BlurRadiusDip = 6f;
     public const float CornerRadiusDip = 10f;
     /// <summary>How near the pointer must be to an annotation or one of its handles to take it.</summary>
     public const float GripDip = 5f;
@@ -67,7 +76,9 @@ internal sealed class AnnotationEditor
     private static bool _stylesDirty;
     private static string? _stylesFile;
 
-    private byte[]? _mosaic, _blur, _original;
+    // The reworked copies of the frame, newest last; each is as large as the frame, so only a few are kept.
+    private readonly List<(SourceKey Key, byte[] Pixels)> _sources = new();
+    private const int MaxSources = 4;
     private bool _polyline;
     private AnnotationGrip _grip;
     private PointI _gripFrom;
@@ -135,8 +146,14 @@ internal sealed class AnnotationEditor
 
     public uint Color => Style.Color;
 
-    /// <summary>The size shown on the toolbar, in logical units: the font size for text, else the stroke width.</summary>
-    public float StrokeDip => Tool == AnnotationKind.Text ? Style.FontSize : Style.LineWidth;
+    /// <summary>The size shown on the toolbar, in logical units: the font size for text, the strength for a rectangle of mosaic or blur, else the stroke width.</summary>
+    public float StrokeDip => Style.Size(Tool ?? AnnotationKind.Rectangle);
+
+    /// <summary>What the size on the toolbar is, for its label.</summary>
+    public SizeKind SizeKind => ToolStyle.SizeOf(Tool ?? AnnotationKind.Rectangle, Style.Form);
+
+    /// <summary>Whether the selected tool draws freehand strokes right now.</summary>
+    public bool ToolIsStroke => Tool is { } tool && AnnotationGeometry.IsStroke(tool, Style.Form);
 
     /// <summary>The shape being drawn; not part of the document until it is finished.</summary>
     public Annotation? Draft { get; private set; }
@@ -160,11 +177,17 @@ internal sealed class AnnotationEditor
         }
     }
 
-    /// <summary>Whether an annotation is around that needs a reworked copy of the picture.</summary>
-    public bool Needs(AnnotationKind kind) => Visible.Any(a => a.Kind == kind);
+    /// <summary>The reworked copies of the picture that the annotations around need, each once.</summary>
+    public List<SourceKey> NeededSources()
+    {
+        var keys = new List<SourceKey>();
+        foreach (var a in Visible)
+            if (SourceKey.Of(a) is { } key && !keys.Contains(key)) keys.Add(key);
+        return keys;
+    }
 
     /// <summary>The frame changed: the reworked copies are of the old picture.</summary>
-    public void ForgetSources() => _mosaic = _blur = _original = null;
+    public void ForgetSources() => _sources.Clear();
 
     // ---- Toolbar ----
 
@@ -173,19 +196,25 @@ internal sealed class AnnotationEditor
     /// <summary>The cells after the swatches in the toolbar's second row, for the selected tool.</summary>
     public IReadOnlyList<ToolOption> Options => Tool switch
     {
-        AnnotationKind.Rectangle => [ToolOption.MoreColors, ToolOption.SizeDown, ToolOption.SizeValue, ToolOption.SizeUp, ToolOption.LineStyle, ToolOption.Filled, ToolOption.Rounded],
-        AnnotationKind.Ellipse => [ToolOption.MoreColors, ToolOption.SizeDown, ToolOption.SizeValue, ToolOption.SizeUp, ToolOption.LineStyle, ToolOption.Filled],
-        AnnotationKind.Line or AnnotationKind.Arrow or AnnotationKind.Pen => [ToolOption.MoreColors, ToolOption.SizeDown, ToolOption.SizeValue, ToolOption.SizeUp, ToolOption.LineStyle],
-        AnnotationKind.Marker or AnnotationKind.Text or AnnotationKind.Number => [ToolOption.MoreColors, ToolOption.SizeDown, ToolOption.SizeValue, ToolOption.SizeUp],
-        AnnotationKind.Eraser => [ToolOption.SizeDown, ToolOption.SizeValue, ToolOption.SizeUp],
+        AnnotationKind.Rectangle => [ToolOption.MoreColors, ToolOption.SizeDown, ToolOption.SizeValue, ToolOption.SizeUp, ToolOption.Opacity, ToolOption.LineStyle, ToolOption.Filled, ToolOption.Rounded],
+        AnnotationKind.Ellipse => [ToolOption.MoreColors, ToolOption.SizeDown, ToolOption.SizeValue, ToolOption.SizeUp, ToolOption.Opacity, ToolOption.LineStyle, ToolOption.Filled],
+        AnnotationKind.Line or AnnotationKind.Arrow or AnnotationKind.Pen => [ToolOption.MoreColors, ToolOption.SizeDown, ToolOption.SizeValue, ToolOption.SizeUp, ToolOption.Opacity, ToolOption.LineStyle],
+        AnnotationKind.Marker => [ToolOption.MoreColors, ToolOption.SizeDown, ToolOption.SizeValue, ToolOption.SizeUp, ToolOption.Opacity, ToolOption.Mode],
+        AnnotationKind.Text => [ToolOption.MoreColors, ToolOption.SizeDown, ToolOption.SizeValue, ToolOption.SizeUp, ToolOption.Opacity, ToolOption.Bold, ToolOption.Italic, ToolOption.Outline, ToolOption.Font],
+        AnnotationKind.Number => [ToolOption.MoreColors, ToolOption.SizeDown, ToolOption.SizeValue, ToolOption.SizeUp, ToolOption.Opacity],
+        AnnotationKind.Eraser or AnnotationKind.Mosaic or AnnotationKind.Blur => [ToolOption.SizeDown, ToolOption.SizeValue, ToolOption.SizeUp, ToolOption.Mode],
         _ => [],
     };
+
+    /// <summary>How many cells wide an option is.</summary>
+    public static int Span(ToolOption option) => option == ToolOption.Opacity ? 3 : 1;
 
     public ToolbarLayout Layout(RectI selection, MonitorInfo monitor)
     {
         float s = monitor.Scale;
+        var options = Options;
         return ToolbarLayout.Compute(selection, monitor.Bounds, Buttons.Length, SwatchCount,
-            OverlayStyle.Px(ButtonDip, s), OverlayStyle.Px(PaddingDip, s), OverlayStyle.Px(GapDip, s), Options.Count);
+            OverlayStyle.Px(ButtonDip, s), OverlayStyle.Px(PaddingDip, s), OverlayStyle.Px(GapDip, s), options.Count, [.. options.Select(Span)]);
     }
 
     public static AnnotationKind? ToolOf(ToolbarButton button) => button switch
@@ -219,7 +248,56 @@ internal sealed class AnnotationEditor
         if (Tool is not { } tool || steps == 0 || !ChangeStyle(s => s.WithSizeStep(tool, steps))) return;
         if (Selected is not { } a) return;
         float scale = ScaleAt(At(a.Points[0]));
-        Document.Replace(tool == AnnotationKind.Text ? a with { FontSize = FontPx(scale) } : a with { StrokeWidth = StrokePx(scale) });
+        Document.Replace(SizeKind switch
+        {
+            SizeKind.FontSize => a with { FontSize = FontPx(scale) },
+            SizeKind.Strength => a with { Strength = StrengthPx(scale) },
+            _ => a with { StrokeWidth = StrokePx(scale) },
+        });
+    }
+
+    /// <summary>The opacity slider (spec 02 §2.3): 0 to 1, kept away from nothing at all.</summary>
+    public void SetOpacity(float opacity)
+    {
+        if (!ChangeStyle(s => s.WithOpacity(opacity))) return;
+        if (Selected is { } a) Document.Replace(a with { Opacity = Style.Opacity });
+    }
+
+    /// <summary>Brush or rectangle, for marker, eraser, mosaic and blur. What is drawn already keeps its shape.</summary>
+    public void ToggleMode()
+    {
+        if (Tool is not { } tool || !AnnotationGeometry.HasForms(tool)) return;
+        FinishPending();
+        Deselect();
+        ChangeStyle(s => s with { Form = AnnotationGeometry.Normalize(tool, AnnotationGeometry.IsStroke(tool, s.Form) ? AnnotationForm.Box : AnnotationForm.Stroke) });
+    }
+
+    public void ToggleBold() => ChangeText(s => s with { Bold = !s.Bold });
+
+    public void ToggleItalic() => ChangeText(s => s with { Italic = !s.Italic });
+
+    public void ToggleOutline() => ChangeText(s => s with { Outline = !s.Outline });
+
+    /// <summary>The font of the text tool; null or empty for the standard one.</summary>
+    public void SetFont(string? name, bool bold, bool italic) =>
+        ChangeText(s => s with { FontName = string.IsNullOrWhiteSpace(name) || name == AnnotationRenderer.TextFont ? null : name.Trim(), Bold = bold, Italic = italic });
+
+    private void ChangeText(Func<ToolStyle, ToolStyle> change)
+    {
+        if (Tool != AnnotationKind.Text || !ChangeStyle(change)) return;
+        var style = Style;
+        if (Selected is { Kind: AnnotationKind.Text } a)
+            Document.Replace(a with { Bold = style.Bold, Italic = style.Italic, Outline = style.Outline, FontName = style.FontName });
+    }
+
+    /// <summary>Shift + wheel: the annotation picked up gets a tenth larger or smaller per notch (spec 02 §2.2).</summary>
+    public bool ScaleSelected(int notches)
+    {
+        if (Selected is not { } a || IsDragging || notches == 0) return false;
+        var scaled = AnnotationGeometry.Scale(a, MathF.Pow(1.1f, notches));
+        if (scaled == a) return false;
+        Document.Replace(scaled);
+        return true;
     }
 
     public void StepLineStyle()
@@ -253,6 +331,9 @@ internal sealed class AnnotationEditor
 
     private float StrokePx(float scale) => MathF.Max(1f, MathF.Round(Style.LineWidth * scale));
 
+    /// <summary>Mosaic block side, or twice the blur radius, in pixels.</summary>
+    private float StrengthPx(float scale) => MathF.Max(2f, MathF.Round(Style.Strength * scale));
+
     public int FontPx(float scale) => OverlayStyle.Px(Style.FontSize, scale);
 
     private static PointI At(PointF2 p) => new((int)p.X, (int)p.Y);
@@ -271,15 +352,15 @@ internal sealed class AnnotationEditor
         {
             Id = 0,
             Kind = tool,
-            Points = AnnotationGeometry.IsFreehand(tool) ? [start] : [start, start],
+            Points = AnnotationGeometry.IsStroke(tool, style.Form) ? [start] : [start, start],
+            Form = AnnotationGeometry.Normalize(tool, style.Form),
             Color = style.Color,
             Opacity = style.Opacity,
             StrokeWidth = StrokePx(scale),
             Line = style.Line,
             Filled = style.Filled && tool is AnnotationKind.Rectangle or AnnotationKind.Ellipse,
             CornerRadius = tool == AnnotationKind.Rectangle ? style.CornerRadius * scale : 0,
-            // What the fixed block size and radius come to (spec 02 §2.7); kept for the record.
-            Strength = tool == AnnotationKind.Blur ? 2 * OverlayStyle.Px(BlurRadiusDip, scale) : tool == AnnotationKind.Mosaic ? OverlayStyle.Px(MosaicBlockDip, scale) : style.Strength,
+            Strength = tool is AnnotationKind.Blur or AnnotationKind.Mosaic ? StrengthPx(scale) : style.Strength,
             FontSize = style.FontSize,
         };
     }
@@ -288,7 +369,7 @@ internal sealed class AnnotationEditor
     {
         if (Draft is not { } draft) return;
         var point = new PointF2(p.X, p.Y);
-        if (AnnotationGeometry.IsFreehand(draft.Kind))
+        if (AnnotationGeometry.IsStroke(draft))
         {
             // Shift keeps the marker straight (spec 02 §2.2).
             if (draft.Kind == AnnotationKind.Marker && constrain)
@@ -353,7 +434,7 @@ internal sealed class AnnotationEditor
         if (AnnotationGeometry.IsNegligible(draft)) return;
         var added = Document.Add(draft);
         // A new shape stays selected so it can be adjusted right away (spec 02 §2.5).
-        if (AnnotationGeometry.CanSelect(added)) SelectedId = added.Id;
+        if (AnnotationGeometry.CanSelect(added) && !AnnotationGeometry.HasForms(added.Kind)) SelectedId = added.Id;
     }
 
     public void CancelDraft()
@@ -413,6 +494,10 @@ internal sealed class AnnotationEditor
             Opacity = Style.Opacity,
             Text = text,
             FontSize = fontPx,
+            Bold = Style.Bold,
+            Italic = Style.Italic,
+            Outline = Style.Outline,
+            FontName = Style.FontName,
         });
         SelectedId = added.Id;
     }
@@ -446,15 +531,17 @@ internal sealed class AnnotationEditor
     public bool IsDragging => _grip != AnnotationGrip.None;
 
     public static (float Width, float Height) TextSize(Annotation a) =>
-        a.Kind == AnnotationKind.Text ? AnnotationRenderer.MeasureText(a.Text, a.FontSize) : default;
+        a.Kind == AnnotationKind.Text ? AnnotationRenderer.MeasureText(a) : default;
 
     /// <summary>
     /// What a press at p would take hold of: a handle or the body of the annotation picked up,
     /// or the body of another annotation made with the selected tool. Null when nothing.
     /// </summary>
-    public (Annotation Annotation, AnnotationGrip Grip)? GripAt(PointI p)
+    /// <param name="any">Ctrl is held: any annotation counts, whatever made it, strokes and polylines too (spec 02 §2.2).</param>
+    public (Annotation Annotation, AnnotationGrip Grip)? GripAt(PointI p, bool any = false)
     {
-        if (Tool is not { } tool || Draft is not null) return null;
+        if (Draft is not null || (Tool is null && !any)) return null;
+        var tool = Tool;
         float tolerance = GripDip * ScaleAt(p);
         var point = new PointF2(p.X, p.Y);
         if (Selected is { } selected && AnnotationGeometry.GripAt(selected, point, tolerance, TextSize(selected)) is var grip && grip != AnnotationGrip.None)
@@ -462,16 +549,16 @@ internal sealed class AnnotationEditor
         for (int i = Document.Items.Count - 1; i >= 0; i--)
         {
             var a = Document.Items[i];
-            if (a.Kind == tool && AnnotationGeometry.CanSelect(a) && AnnotationGeometry.HitTest(a, point, tolerance, TextSize(a)))
+            if ((any || (a.Kind == tool && AnnotationGeometry.CanSelect(a) && !AnnotationGeometry.HasForms(a.Kind))) && AnnotationGeometry.HitTest(a, point, tolerance, TextSize(a)))
                 return (a, AnnotationGrip.Body);
         }
         return null;
     }
 
     /// <summary>Starts dragging whatever is at p. Returns false, changing nothing, if there is nothing there.</summary>
-    public bool BeginEdit(PointI p)
+    public bool BeginEdit(PointI p, bool any = false)
     {
-        if (GripAt(p) is not { } hit) return false;
+        if (GripAt(p, any) is not { } hit) return false;
         SelectedId = hit.Annotation.Id;
         _grip = hit.Grip;
         _gripFrom = p;
@@ -546,18 +633,21 @@ internal sealed class AnnotationEditor
     // ---- Pictures ----
 
     /// <summary>
-    /// The copy of the whole frozen frame that a kind of annotation reveals: pixelated, blurred,
-    /// or untouched for the eraser. Made the first time such an annotation is drawn and shared
-    /// by the screen and the final image so both show the same.
+    /// The copy of the whole frozen frame that an annotation reveals: pixelated, blurred, or
+    /// untouched for the eraser. Made the first time such an annotation is drawn and shared by
+    /// the screen and the final image so both show the same.
     /// </summary>
-    public byte[] Source(AnnotationKind kind, Frame frame, float scale) => kind switch
+    public byte[] Source(SourceKey key, Frame frame)
     {
-        AnnotationKind.Blur => _blur ??= ImageOps.Blur(frame.CopyOpaque(frame.Bounds), frame.Width, frame.Height, OverlayStyle.Px(BlurRadiusDip, scale)),
-        AnnotationKind.Eraser => _original ??= frame.CopyOpaque(frame.Bounds),
-        _ => _mosaic ??= ImageOps.Pixelate(frame.CopyOpaque(frame.Bounds), frame.Width, frame.Height, OverlayStyle.Px(MosaicBlockDip, scale)),
-    };
-
-    public static readonly AnnotationKind[] SourceKinds = [AnnotationKind.Mosaic, AnnotationKind.Blur, AnnotationKind.Eraser];
+        int at = _sources.FindIndex(s => s.Key == key);
+        if (at >= 0) return _sources[at].Pixels;
+        byte[] pixels = frame.CopyOpaque(frame.Bounds);
+        if (key.Kind == AnnotationKind.Blur) pixels = ImageOps.Blur(pixels, frame.Width, frame.Height, Math.Max(1, key.Strength / 2));
+        else if (key.Kind == AnnotationKind.Mosaic) pixels = ImageOps.Pixelate(pixels, frame.Width, frame.Height, Math.Max(2, key.Strength));
+        if (_sources.Count >= MaxSources) _sources.RemoveAt(0);
+        _sources.Add((key, pixels));
+        return pixels;
+    }
 
     /// <summary>The selected part of the frame with the annotations drawn into it, as top-down opaque BGRA.</summary>
     public unsafe byte[] Compose(Frame frame, RectI selection, float scale)
@@ -582,8 +672,7 @@ internal sealed class AnnotationEditor
             target->BeginDraw();
             using (var renderer = new AnnotationRenderer((ID2D1RenderTarget*)target) { Origin = new PointI(selection.Left, selection.Top) })
             {
-                foreach (var kind in SourceKinds)
-                    if (Needs(kind)) renderer.SetSource(kind, Source(kind, frame, scale), frame.Bounds, selection);
+                foreach (var key in NeededSources()) renderer.SetSource(key, Source(key, frame), frame.Bounds, selection);
                 renderer.Draw(Document.Items, selection);
             }
             var hr = target->EndDraw();
@@ -596,4 +685,15 @@ internal sealed class AnnotationEditor
         PInvoke.GdiFlush();
         return canvas.CopyOpaque(selection);
     }
+}
+
+/// <summary>Which reworked copy of the picture an annotation shows: mosaic and blur by strength in pixels, the eraser the untouched one.</summary>
+internal readonly record struct SourceKey(AnnotationKind Kind, int Strength)
+{
+    public static SourceKey? Of(Annotation a) => a.Kind switch
+    {
+        AnnotationKind.Mosaic or AnnotationKind.Blur => new SourceKey(a.Kind, Math.Max(2, (int)MathF.Round(a.Strength))),
+        AnnotationKind.Eraser => new SourceKey(AnnotationKind.Eraser, 0),
+        _ => null,
+    };
 }

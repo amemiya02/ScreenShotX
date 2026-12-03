@@ -30,10 +30,14 @@ public sealed class ToolbarLayout
     /// <param name="padding">Space around and between rows in pixels.</param>
     /// <param name="gap">Distance between the selection and the toolbar in pixels.</param>
     /// <param name="optionCount">Number of option cells after the swatches. No swatches and no options: no second row.</param>
+    /// <param name="optionSpans">How many cells wide each option is; one each when not given.</param>
     public static ToolbarLayout Compute(RectI selection, RectI screen, int buttonCount, int swatchCount,
-        int button, int padding, int gap, int optionCount = 0)
+        int button, int padding, int gap, int optionCount = 0, IReadOnlyList<int>? optionSpans = null)
     {
-        int second = swatchCount + optionCount;
+        int Span(int i) => optionSpans is not null && i < optionSpans.Count ? Math.Max(1, optionSpans[i]) : 1;
+        int optionCells = 0;
+        for (int i = 0; i < optionCount; i++) optionCells += Span(i);
+        int second = swatchCount + optionCells;
         int width = Math.Max(buttonCount, second) * button + padding * 2;
         int height = button + padding * 2 + (second > 0 ? button + padding : 0);
 
@@ -58,8 +62,8 @@ public sealed class ToolbarLayout
             swatches[i] = new RectI(x + padding + i * button, y + padding * 2 + button, button, button);
 
         var options = new RectI[optionCount];
-        for (int i = 0; i < optionCount; i++)
-            options[i] = new RectI(x + padding + (swatchCount + i) * button, y + padding * 2 + button, button, button);
+        for (int i = 0, cell = swatchCount; i < optionCount; cell += Span(i), i++)
+            options[i] = new RectI(x + padding + cell * button, y + padding * 2 + button, button * Span(i), button);
 
         return new ToolbarLayout(new RectI(x, y, width, height), buttons, swatches, options);
     }

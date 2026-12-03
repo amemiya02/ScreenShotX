@@ -49,6 +49,13 @@ public sealed class SelectionModel
 
     public bool HasSelection => Selection is not null;
 
+    /// <summary>
+    /// Width divided by height that the selection keeps while it is drawn or resized (spec 01
+    /// §1.4, fixed aspect ratio); null when it is free. Setting the selection directly, or moving
+    /// it, is not affected.
+    /// </summary>
+    public double? Ratio { get; set; }
+
     /// <summary>Sets the selection directly (preset region, full screen, etc.); anything outside Bounds is clipped off.</summary>
     public void Select(RectI rect)
     {
@@ -127,8 +134,10 @@ public sealed class SelectionModel
     /// carries the whole selection along instead of changing its size. Without it the drag goes
     /// on from where the selection now is.
     /// </param>
-    public void DragTo(PointI p, bool moveWhole = false)
+    /// <param name="square">Shift is held: a selection being drawn is a square (spec 01 §1.4).</param>
+    public void DragTo(PointI p, bool moveWhole = false, bool square = false)
     {
+        double? ratio = square && Drag == DragKind.Create ? 1 : Ratio;
         if (moveWhole && Drag is DragKind.Create or DragKind.Resize && Selection is { } current)
         {
             var to = ClampPoint(p);
@@ -147,7 +156,7 @@ public sealed class SelectionModel
             case DragKind.Create:
                 p = ClampPoint(p);
                 // Not moving at all doesn't count as a selection; that case is reserved for "click to adopt the detected window".
-                Selection = p == _anchor && Selection is null ? null : Span(_anchor, p);
+                Selection = p == _anchor && Selection is null ? null : ratio is { } q ? Constrained(_anchor, p, q) : Span(_anchor, p);
                 break;
 
             case DragKind.Move:
@@ -157,7 +166,7 @@ public sealed class SelectionModel
                 break;
 
             case DragKind.Resize:
-                Selection = Resize(ClampPoint(p));
+                Selection = Resize(ClampPoint(p), ratio);
                 break;
         }
     }
@@ -218,12 +227,89 @@ public sealed class SelectionModel
             case HitZone.Bottom: b = Math.Clamp(b + delta, t + 1, Bounds.Bottom); break;
             default: return;
         }
+        if (Ratio is { } q)
+        {
+            // The other side follows from the top-left corner; a step that would leave the screens is not taken.
+            if (edge is HitZone.Left or HitZone.Right) b = t + Math.Max(1, (int)Math.Round((r - l) / q));
+            else r = l + Math.Max(1, (int)Math.Round((b - t) * q));
+            if (b > Bounds.Bottom || r > Bounds.Right) return;
+        }
         Selection = RectI.FromEdges(l, t, r, b);
     }
 
-    private RectI Resize(PointI p)
+    /// <summary>
+    /// The rectangle with the given proportions that has one corner on the pixel
+    /// <paramref name="corner"/> and reaches at least as far as <paramref name="p"/>, as far as
+    /// the screens allow.
+    /// </summary>
+    private RectI Constrained(PointI corner, PointI p, double ratio)
+    {
+        int dirX = p.X >= corner.X ? 1 : -1, dirY = p.Y >= corner.Y ? 1 : -1;
+        int roomX = dirX > 0 ? Bounds.Right - corner.X : corner.X - Bounds.Left + 1;
+        int roomY = dirY > 0 ? Bounds.Bottom - corner.Y : corner.Y - Bounds.Top + 1;
+        int w = Math.Max(Math.Abs(p.X - corner.X) + 1, (int)Math.Round((Math.Abs(p.Y - corner.Y) + 1) * ratio));
+        int h = Math.Max(1, (int)Math.Round(w / ratio));
+        if (w > roomX)
+        {
+            w = roomX;
+            h = Math.Max(1, (int)Math.Round(w / ratio));
+        }
+        if (h > roomY)
+        {
+            h = roomY;
+            w = Math.Clamp((int)Math.Round(h * ratio), 1, roomX);
+        }
+        var (l, r) = Along(corner.X, dirX, w);
+        var (t, b) = Along(corner.Y, dirY, h);
+        return RectI.FromEdges(l, t, r, b);
+    }
+
+    /// <summary>The half-open interval of the given length that starts on a pixel and runs in a direction.</summary>
+    private static (int Start, int End) Along(int from, int direction, int length) =>
+        direction > 0 ? (from, from + length) : (from - length + 1, from + 1);
+
+    private RectI Resize(PointI p, double? ratio)
     {
         int l = _origin.Left, t = _origin.Top, r = _origin.Right, b = _origin.Bottom;
+
+        if (ratio is { } q)
+        {
+            switch (_zone)
+            {
+                // A corner: the opposite corner stays where it is.
+                case HitZone.TopLeft: return Constrained(new PointI(r - 1, b - 1), p, q);
+                case HitZone.TopRight: return Constrained(new PointI(l, b - 1), p, q);
+                case HitZone.BottomLeft: return Constrained(new PointI(r - 1, t), p, q);
+                case HitZone.BottomRight: return Constrained(new PointI(l, t), p, q);
+                // An edge: the other side follows, growing from the top or the left.
+                case HitZone.Left or HitZone.Right:
+                {
+                    int fixedX = _zone == HitZone.Left ? r - 1 : l, dir = p.X >= fixedX ? 1 : -1;
+                    int room = dir > 0 ? Bounds.Right - fixedX : fixedX - Bounds.Left + 1;
+                    int w = Math.Min(Math.Abs(p.X - fixedX) + 1, room), h = Math.Max(1, (int)Math.Round(w / q));
+                    if (t + h > Bounds.Bottom)
+                    {
+                        h = Bounds.Bottom - t;
+                        w = Math.Clamp((int)Math.Round(h * q), 1, room);
+                    }
+                    var (left, right) = Along(fixedX, dir, w);
+                    return RectI.FromEdges(left, t, right, t + h);
+                }
+                case HitZone.Top or HitZone.Bottom:
+                {
+                    int fixedY = _zone == HitZone.Top ? b - 1 : t, dir = p.Y >= fixedY ? 1 : -1;
+                    int room = dir > 0 ? Bounds.Bottom - fixedY : fixedY - Bounds.Top + 1;
+                    int h = Math.Min(Math.Abs(p.Y - fixedY) + 1, room), w = Math.Max(1, (int)Math.Round(h * q));
+                    if (l + w > Bounds.Right)
+                    {
+                        w = Bounds.Right - l;
+                        h = Math.Clamp((int)Math.Round(w / q), 1, room);
+                    }
+                    var (top, bottom) = Along(fixedY, dir, h);
+                    return RectI.FromEdges(l, top, l + w, bottom);
+                }
+            }
+        }
 
         // The dragged edge follows the pixel under the pointer; when the pointer crosses the opposite edge
         // the selection flips instead of getting a negative size.

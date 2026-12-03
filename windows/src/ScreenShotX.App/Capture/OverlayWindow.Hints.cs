@@ -119,10 +119,12 @@ internal sealed unsafe partial class OverlayWindow
         float ox = Bounds.Left, oy = Bounds.Top;
 
         // A rectangle's own outline is its frame; one drawn over it would hide its colour.
-        if (a.Kind is not (AnnotationKind.Line or AnnotationKind.Arrow or AnnotationKind.Rectangle))
+        if (a.Kind is not (AnnotationKind.Line or AnnotationKind.Arrow or AnnotationKind.Rectangle) || (a.Kind is AnnotationKind.Line or AnnotationKind.Arrow && a.Points.Count > 2))
         {
             var (l, t, r, b) = AnnotationGeometry.Bounds(a, AnnotationEditor.TextSize(a));
-            float grow = a.Kind is AnnotationKind.Text or AnnotationKind.Number ? half : 0;
+            // Around a stroke or a polyline, clear of the line itself.
+            float grow = a.Kind is AnnotationKind.Text or AnnotationKind.Number ? half
+                : AnnotationGeometry.IsStroke(a) || a.Kind is AnnotationKind.Line or AnnotationKind.Arrow ? a.StrokeWidth / 2 + half : 0;
             _brush->SetColor(Graphics.Color(OverlayStyle.AccentRgb, 0.9f));
             _target->DrawRectangle(Graphics.Rect(MathF.Round(l - grow - ox) + 0.5f, MathF.Round(t - grow - oy) + 0.5f, MathF.Round(r + grow - ox) - 0.5f, MathF.Round(b + grow - oy) - 0.5f), brush, line, null);
         }
@@ -151,6 +153,10 @@ internal sealed unsafe partial class OverlayWindow
             ToolOption.Filled => style.Filled,
             ToolOption.Rounded => style.CornerRadius > 0,
             ToolOption.LineStyle => style.Line != LineStyle.Solid,
+            ToolOption.Bold => style.Bold,
+            ToolOption.Italic => style.Italic,
+            ToolOption.Outline => style.Outline,
+            ToolOption.Font => style.FontName is not null,
             _ => false,
         };
         if (on)
@@ -204,6 +210,46 @@ internal sealed unsafe partial class OverlayWindow
                     rt->FillRectangle(Graphics.Rect(l + (r - l) * 0.3f, t + (b - t) * 0.3f, r - (r - l) * 0.3f, b - (b - t) * 0.3f), brush);
                 }
                 break;
+            case ToolOption.Opacity:
+            {
+                // A track with a knob; left is nearly clear, right is solid.
+                float left = box.left + (box.bottom - box.top) / 3, right = box.right - (box.bottom - box.top) / 3;
+                float y = MathF.Round(cy), knob = left + (right - left) * style.Opacity, radius = (box.bottom - box.top) * 0.18f;
+                _brush->SetColor(Graphics.Color(0xFFFFFF, 0.35f));
+                rt->FillRectangle(Graphics.Rect(left, y - line / 2, right, y + line / 2), brush);
+                _brush->SetColor(Graphics.Color(0xFFFFFF));
+                rt->FillRectangle(Graphics.Rect(left, y - line / 2, knob, y + line / 2), brush);
+                rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                rt->FillEllipse(new D2D1_ELLIPSE { point = new D2D_POINT_2F { x = knob, y = y }, radiusX = radius, radiusY = radius }, brush);
+                rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_ALIASED);
+                break;
+            }
+            case ToolOption.Mode:
+                // What a press draws now: a wavy stroke, or a box.
+                if (editor.ToolIsStroke)
+                {
+                    rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    float third = (r - l) / 3;
+                    rt->DrawLine(new D2D_POINT_2F { x = l, y = b }, new D2D_POINT_2F { x = l + third, y = t }, brush, line * 1.6f, null);
+                    rt->DrawLine(new D2D_POINT_2F { x = l + third, y = t }, new D2D_POINT_2F { x = l + third * 2, y = b }, brush, line * 1.6f, null);
+                    rt->DrawLine(new D2D_POINT_2F { x = l + third * 2, y = b }, new D2D_POINT_2F { x = r, y = t }, brush, line * 1.6f, null);
+                    rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_ALIASED);
+                }
+                else rt->FillRectangle(Graphics.Rect(l, t + inset * 0.3f, r, b - inset * 0.3f), brush);
+                break;
+            case ToolOption.Bold or ToolOption.Italic or ToolOption.Outline or ToolOption.Font:
+            {
+                string letter = option switch { ToolOption.Bold => "B", ToolOption.Italic => "I", ToolOption.Outline => "O", _ => "F" };
+                var layout = Layout(letter, option == ToolOption.Italic ? "Times New Roman" : OverlayStyle.UiFont, OverlayStyle.LabelFontDip * 1.2f * scale, out _, out _);
+                layout->GetMetrics(out var metrics);
+                var at = new D2D_POINT_2F { x = cx - metrics.width / 2, y = cy - metrics.height / 2 };
+                rt->DrawTextLayout(at, layout, brush, D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_NONE);
+                // Bold is the letter drawn twice, a pixel apart.
+                if (option == ToolOption.Bold) rt->DrawTextLayout(new D2D_POINT_2F { x = at.x + MathF.Max(1f, line / 1.5f), y = at.y }, layout, brush, D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_NONE);
+                layout->Release();
+                if (option == ToolOption.Outline) rt->DrawRectangle(Graphics.Rect(l - inset * 0.25f, t - inset * 0.25f, r + inset * 0.25f, b + inset * 0.25f), brush, MathF.Max(1f, line / 1.5f), null);
+                break;
+            }
             case ToolOption.Rounded:
             {
                 rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -213,5 +259,29 @@ internal sealed unsafe partial class OverlayWindow
                 break;
             }
         }
+    }
+
+    /// <summary>The label of the toolbar button the pointer rests on (spec 02 §2.7). Drawn by the window the toolbar is on.</summary>
+    private void DrawTooltip()
+    {
+        if (_session.TooltipText is not { } text || _session.ToolbarLayout is not { } layout) return;
+        if (!Bounds.Contains(new PointI(layout.Bar.Left, layout.Bar.Top))) return;
+        int button = _session.HoverButton, option = _session.HoverOption;
+        RectI anchor;
+        if (button >= 0 && button < layout.Buttons.Length) anchor = layout.Buttons[button];
+        else if (option >= 0 && option < layout.Options.Length) anchor = layout.Options[option];
+        else return;
+
+        float scale = Monitor.Scale;
+        var laid = Layout(text, AnnotationRenderer.TextFont, OverlayStyle.LabelFontDip * scale, out float tw, out float th);
+        int padX = OverlayStyle.Px(8f, scale), padY = OverlayStyle.Px(4f, scale);
+        var place = TooltipPlacement.Place(anchor, layout.Bar, (int)tw + padX * 2, (int)th + padY * 2, OverlayStyle.Px(6f, scale), Bounds);
+        float x = place.Left - Bounds.Left, y = place.Top - Bounds.Top;
+        var brush = (ID2D1Brush*)_brush;
+        _brush->SetColor(Graphics.Color(OverlayStyle.PanelBackRgb, 0.95f));
+        _target->FillRectangle(Graphics.Rect(x, y, x + place.Width, y + place.Height), brush);
+        _brush->SetColor(Graphics.Color(OverlayStyle.PanelTextRgb));
+        _target->DrawTextLayout(new D2D_POINT_2F { x = x + padX, y = y + padY }, laid, brush, D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_NONE);
+        laid->Release();
     }
 }
