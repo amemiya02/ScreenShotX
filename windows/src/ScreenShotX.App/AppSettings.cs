@@ -51,6 +51,7 @@ internal static class AppSettings
         {
             Current = text.Length == 0 ? new Settings() : Settings.FromJson(text);
             Unreadable = false;
+            Lang.Apply(Current.Language);
             return true;
         }
         catch (Exception ex)
@@ -79,7 +80,11 @@ internal static class AppSettings
         } is { Length: > 0 } known ? known : null);
 
     /// <summary>Puts new settings into effect; the caller saves them.</summary>
-    public static void Replace(Settings settings) => Current = settings;
+    public static void Replace(Settings settings)
+    {
+        Current = settings;
+        Lang.Apply(settings.Language);
+    }
 
     /// <summary>Re-reads the file if its content changed. Returns true if new settings are now in effect.</summary>
     public static bool ReloadIfChanged()

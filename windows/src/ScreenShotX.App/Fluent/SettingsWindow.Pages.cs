@@ -41,6 +41,14 @@ internal sealed partial class SettingsWindow
         new(Kind.Button, "", label) { Click = click, Description = description, Glyph = glyph };
     private static Row Section(string title, string? description = null) => new(Kind.Section, "", title) { Description = description };
 
+    /// <summary>"System" names the language it resolves to; each language is named in its own language (spec 05 §5.7).</summary>
+    private static (string, string)[] LanguageChoices() =>
+    [
+        (InterfaceLanguages.SystemSetting, string.Format(Strings.LanguageSystem, InterfaceLanguages.NativeName(Lang.SystemLanguage))),
+        ("en", InterfaceLanguages.NativeName(InterfaceLanguage.English)),
+        ("zh-Hans", InterfaceLanguages.NativeName(InterfaceLanguage.SimplifiedChinese)),
+    ];
+
     private static (string, string)[] CaptureActions() =>
     [
         ("copy", Strings.ActionCopy), ("pin", Strings.ActionPin), ("save", Strings.ActionSave),
@@ -59,6 +67,8 @@ internal sealed partial class SettingsWindow
         new(Strings.PageGeneral, "",
         [
             Warning(Strings.SettingsReadOnlyNow, when: () => !AppSettings.CanWrite()),
+            Section(Strings.SectionLanguage),
+            Choice("language", Strings.SettingsLanguage, LanguageChoices()),
             Section(Strings.SectionStartup),
             Check(AutostartKey, Strings.SettingsAutostart),
             Check(AutostartAdminKey, Strings.SettingsAutostartAdmin, Strings.SettingsAutostartAdminHint),

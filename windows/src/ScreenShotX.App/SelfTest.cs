@@ -23,6 +23,12 @@ internal static unsafe partial class SelfTest
         Directory.CreateDirectory(directory);
         var report = new StringBuilder();
         bool passed = true;
+        // A fixed interface language, English, whatever the system's is (spec 05 §5.7); every
+        // text asked for is collected, to be checked at the end.
+        AppSettings.Current.Language = "en";
+        Lang.Apply("en");
+        Lang.Recorded = new();
+        report.AppendLine("Interface language for the self-test: en");
         // Pictures taken right after a change must show it finished, not half faded in.
         Capture.Theme.MotionSuppressed = true;
 
@@ -583,6 +589,7 @@ internal static unsafe partial class SelfTest
             AppSettings.Replace(settingsBeforeAppSections);
             RunCaptureExtras(directory, bounds, selection, report, (name, ok, detail) => Check(name, ok, detail));
             RunCaptureTools(directory, bounds, selection, testClipboard, report, (name, ok, detail) => Check(name, ok, detail));
+            CheckRecordedTexts((name, ok, detail) => Check(name, ok, detail));
         }
         catch (Exception ex)
         {

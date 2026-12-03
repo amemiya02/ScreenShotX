@@ -31,15 +31,15 @@ internal sealed unsafe class GroupManagerWindow : FormWindow
 
     private GroupManagerWindow()
     {
-        CreateForm(ClassName, Strings.GroupManagerTitle, 380, 268);
+        CreateForm(ClassName, () => Strings.GroupManagerTitle, 380, 268);
         _list = Control("LISTBOX", "", LbsNotify | LbsNoIntegralHeight | (uint)WINDOW_STYLE.WS_VSCROLL, WINDOW_EX_STYLE.WS_EX_CLIENTEDGE, 14, 14, 240, 240, IdList);
-        _switch = Button(Strings.GroupManagerSwitch, 266, 14, 100, IdSwitch, isDefault: true);
-        Button(Strings.GroupManagerNew, 266, 48, 100, IdNew);
-        _rename = Button(Strings.GroupManagerRename, 266, 82, 100, IdRename);
-        _close = Button(Strings.GroupManagerClose, 266, 116, 100, IdClose);
-        _up = Button(Strings.GroupManagerUp, 266, 158, 100, IdUp);
-        _down = Button(Strings.GroupManagerDown, 266, 192, 100, IdDown);
-        Button(Strings.GroupManagerDone, 266, 226, 100, IdCancel);
+        _switch = Button(() => Strings.GroupManagerSwitch, 266, 14, 100, IdSwitch, isDefault: true);
+        Button(() => Strings.GroupManagerNew, 266, 48, 100, IdNew);
+        _rename = Button(() => Strings.GroupManagerRename, 266, 82, 100, IdRename);
+        _close = Button(() => Strings.GroupManagerClose, 266, 116, 100, IdClose);
+        _up = Button(() => Strings.GroupManagerUp, 266, 158, 100, IdUp);
+        _down = Button(() => Strings.GroupManagerDown, 266, 192, 100, IdDown);
+        Button(() => Strings.GroupManagerDone, 266, 226, 100, IdCancel);
     }
 
     /// <summary>The groups as the list shows them, top to bottom.</summary>
@@ -134,6 +134,12 @@ internal sealed unsafe class GroupManagerWindow : FormWindow
         // is brought up to date whenever the window comes to the front.
         if (msg == PInvoke.WM_ACTIVATE && (wParam.Value & 0xFFFF) != 0 && !_list.IsNull) Reload(Selected);
         return base.OnMessage(msg, wParam, lParam);
+    }
+
+    protected override void OnLanguageChanged()
+    {
+        base.OnLanguageChanged();
+        Reload(Selected);
     }
 
     protected override void OnClosed() => Current = null;

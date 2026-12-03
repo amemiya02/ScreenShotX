@@ -284,6 +284,9 @@ OpenProcess
 QueryFullProcessImageNameW
 ChooseFontW
 EnumChildWindows
+GetMenuStringW
+GetMenuItemCount
+GetWindow
 // The look: light or dark mode, accent colour, high contrast, animation effects
 DwmGetColorizationColor
 SystemParametersInfoW

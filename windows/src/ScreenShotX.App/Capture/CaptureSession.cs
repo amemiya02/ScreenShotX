@@ -905,6 +905,12 @@ internal sealed partial class CaptureSession
     }
 
     /// <summary>Repaints every monitor. The self-test also uses it after changing the selection.</summary>
+    /// <summary>The interface language changed: every laid-out text is measured again (spec 05 §5.7).</summary>
+    public void InvalidateTexts()
+    {
+        foreach (var w in _windows) w.InvalidateTexts();
+    }
+
     public void InvalidateAll()
     {
         foreach (var w in _windows) w.Invalidate();

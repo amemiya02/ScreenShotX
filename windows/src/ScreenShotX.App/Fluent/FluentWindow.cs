@@ -24,6 +24,12 @@ internal sealed unsafe class FluentWindow
     private readonly TitleBar _bar;
     private bool _closed;
 
+    /// <summary>The language tag XAML gets, for fonts, the input method and the controls' own texts.</summary>
+    public static string UiLanguage => Lang.Current == InterfaceLanguage.SimplifiedChinese ? "zh-CN" : "en-US";
+
+    /// <summary>Follows a change of the interface language.</summary>
+    public void ApplyLanguage() => _root.Language = UiLanguage;
+
     public Window Window { get; }
 
     public AppWindow AppWindow => Window.AppWindow;
@@ -52,7 +58,7 @@ internal sealed unsafe class FluentWindow
             IsPaneToggleButtonVisible = false,
         };
         _body = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch, IsTabStop = false };
-        _root = new Grid { Language = "zh-CN" };
+        _root = new Grid { Language = UiLanguage };
         _root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(TitleBarHeight) });
         _root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         _root.Children.Add(bar);

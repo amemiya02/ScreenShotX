@@ -68,6 +68,7 @@ internal sealed partial class SettingsWindow
         var at = _lastPosition is { } last && Monitors.Enumerate().Any(m => m.Bounds.Contains(new PointI(last.X + 40, last.Y + 10))) ? _lastPosition : null;
         _window = new FluentWindow(Strings.SettingsTitle, WindowWidth, WindowHeight, MinWidth, MinHeight, at);
         _window.Closed += OnClosed;
+        Lang.Changed += OnLanguageChanged;
 
         _pageTitle = FluentWindow.Text("", "TitleTextBlockStyle", wrap: false);
         _scroller = new ScrollViewer { HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, IsTabStop = false };
@@ -239,7 +240,7 @@ internal sealed partial class SettingsWindow
         switch (row.Kind)
         {
             case Kind.Check:
-                var toggle = new ToggleSwitch { MinWidth = 0 };
+                var toggle = new ToggleSwitch { MinWidth = 0, OnContent = "", OffContent = "", Margin = new Thickness(0, 0, -12, 0) };
                 if (row.Key == AutostartKey)
                     toggle.Toggled += (_, _) =>
                     {
@@ -356,10 +357,6 @@ internal sealed partial class SettingsWindow
         {
             case InfoBar bar:
                 bar.Message = row.Label;
-                break;
-            case ToggleSwitch toggle:
-                toggle.OnContent = Strings.SettingsOn;
-                toggle.OffContent = Strings.SettingsOff;
                 break;
             case TextBox box:
                 box.PlaceholderText = row.Placeholder ?? "";
@@ -638,8 +635,38 @@ internal sealed partial class SettingsWindow
         if (page.Any(r => r.Row.Key == AutostartKey)) ShowAutostart(AutostartMode.Off);
     }
 
+    private void OnLanguageChanged()
+    {
+        if (_window.IsClosed) return;
+        _window.ApplyLanguage();
+        ApplyTexts();
+    }
+
+    /// <summary>Every text the window shows, the title first, in a fixed order: for the self-test's language checks.</summary>
+    public List<string> Texts()
+    {
+        var texts = new List<string> { Strings.SettingsTitle };
+        texts.AddRange(_navigationItems.Select(i => i.Content as string ?? ""));
+        texts.Add(_pageTitle.Text);
+        texts.AddRange(new[] { _defaultsButton, _okButton, _cancelButton }.Select(b => b.Content as string ?? ""));
+        foreach (var built in _rows)
+        {
+            if (built.LabelText is { } label) texts.Add(label.Text);
+            if (built.DescriptionText is { Visibility: Visibility.Visible } description) texts.Add(description.Text);
+            switch (built.Main)
+            {
+                case InfoBar bar: texts.Add(bar.Message); break;
+                case TextBox { PlaceholderText.Length: > 0 } box: texts.Add(box.PlaceholderText); break;
+                case ComboBox combo: texts.AddRange(combo.Items.Select(i => i as string ?? "")); break;
+            }
+            if (built.Extra is Button { Content: string browse }) texts.Add(browse);
+        }
+        return texts;
+    }
+
     private void OnClosed()
     {
+        Lang.Changed -= OnLanguageChanged;
         // Remember it for the next time.
         var bounds = _window.Bounds;
         _lastPosition = new PointI(bounds.X, bounds.Y);

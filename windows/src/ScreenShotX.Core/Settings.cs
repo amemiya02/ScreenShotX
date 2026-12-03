@@ -93,6 +93,8 @@ public sealed class Settings
     public Dictionary<string, string> HotCorners { get; set; } = new(StringComparer.Ordinal);
     public bool HotCornersEnabled { get; set; } = true;
     public bool CheckForUpdates { get; set; } = true;
+    /// <summary>The interface language (spec 05 §5.7): "system", "en" or "zh-Hans". Any other text behaves as "system" and is kept.</summary>
+    public string Language { get; set; } = InterfaceLanguages.SystemSetting;
     /// <summary>Windows: a press of the Windows key on its own does nothing while a capture is open.</summary>
     public bool BlockWinKey { get; set; }
     /// <summary>Windows: programs (file names such as "app.exe") whose windows are not offered as a region.</summary>
@@ -185,6 +187,7 @@ public sealed class Settings
         s.HotCorners = Texts(file, "hotCorners");
         s.HotCornersEnabled = Bool(file, "hotCornersEnabled", s.HotCornersEnabled);
         s.CheckForUpdates = Bool(file, "checkForUpdates", s.CheckForUpdates);
+        s.Language = String(file, "language", s.Language);
         s.BlockWinKey = Bool(file, "blockWinKey", s.BlockWinKey);
         s.DetectExcludeProcesses = Strings(file, "detectExcludeProcesses", s.DetectExcludeProcesses);
         s.DetectConservativeProcesses = Strings(file, "detectConservativeProcesses", s.DetectConservativeProcesses);
@@ -295,6 +298,7 @@ public sealed class Settings
         ["hotCorners"] = new JsonObject(HotCorners.Select(c => KeyValuePair.Create(c.Key, (JsonNode?)c.Value))),
         ["hotCornersEnabled"] = HotCornersEnabled,
         ["checkForUpdates"] = CheckForUpdates,
+        ["language"] = Language,
         ["blockWinKey"] = BlockWinKey,
         ["detectExcludeProcesses"] = new JsonArray([.. DetectExcludeProcesses.Select(f => (JsonNode?)f)]),
         ["detectConservativeProcesses"] = new JsonArray([.. DetectConservativeProcesses.Select(f => (JsonNode?)f)]),

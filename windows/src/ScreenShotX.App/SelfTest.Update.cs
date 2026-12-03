@@ -105,6 +105,9 @@ internal static unsafe partial class SelfTest
             Dialogs.Silent = true;
             Feedback.Mute = true;
             AppSettings.Load(Path.Combine(fixture, "settings.json"));
+            // The self-test's language, whatever the fixture's settings say (spec 05 §5.7).
+            AppSettings.Current.Language = "en";
+            Lang.Apply("en");
 
             var routes = new Dictionary<string, string[]>(StringComparer.Ordinal);
             // Without routes.txt the requests are the real ones: for trying a published release by hand.
