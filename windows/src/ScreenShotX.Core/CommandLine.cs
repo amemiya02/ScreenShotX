@@ -86,6 +86,12 @@ public sealed record ClickThroughCommand : Command;
 
 public sealed record PreferencesCommand : Command;
 
+/// <summary>Ask for a region and a delay, then capture (spec 04 §4.7).</summary>
+public sealed record CustomCaptureCommand : Command;
+
+/// <summary>Look for a newer release and always answer (spec 06 §6.7).</summary>
+public sealed record CheckUpdatesCommand : Command;
+
 public sealed record QuitCommand : Command;
 
 /// <summary>Print the usage. Answered by the invoking process itself.</summary>
@@ -114,6 +120,7 @@ public static class CommandLine
             --delay SECONDS               Wait before freezing the screen (0-3600, may be fractional)
             -o, --output TARGETS          clipboard | pin | quick-save | file-dialog | file:PATH
                                           Several targets joined with ';'
+          custom-capture                  Ask for a region and a delay, then capture
           pin                             Pin the clipboard content
             --text TEXT                   Pin this text instead
             --file PATH [PATH...]         Pin these image files instead
@@ -124,6 +131,7 @@ public static class CommandLine
           enable-hotkeys | disable-hotkeys | toggle-hotkeys
           click-through                   Toggle click-through on the pin under the pointer, or turn it off on all
           preferences                     Open the settings
+          check-updates                   Look for a newer release
           quit
           --help, --version
 
@@ -166,6 +174,8 @@ public static class CommandLine
             "toggle-hotkeys" => rest.End(new HotkeysCommand(Toggle.Flip)),
             "click-through" => rest.End(new ClickThroughCommand()),
             "preferences" => rest.End(new PreferencesCommand()),
+            "custom-capture" => rest.End(new CustomCaptureCommand()),
+            "check-updates" => rest.End(new CheckUpdatesCommand()),
             "quit" => rest.End(new QuitCommand()),
             "--help" or "-h" => rest.End(new HelpCommand()),
             "--version" => rest.End(new VersionCommand()),
@@ -174,6 +184,30 @@ public static class CommandLine
         };
         error = rest.Error;
         return command is null ? null : new Invocation(config, command);
+    }
+
+    /// <summary>
+    /// Splits a command line kept as one text (a hot corner's, spec 04 §4.7) into words. Words are
+    /// separated by white space; double quotes keep a text with spaces together.
+    /// </summary>
+    public static string[] SplitWords(string line)
+    {
+        var words = new List<string>();
+        var word = new System.Text.StringBuilder();
+        bool quoted = false, started = false;
+        foreach (char c in line)
+        {
+            if (c == '"') { quoted = !quoted; started = true; }
+            else if (char.IsWhiteSpace(c) && !quoted)
+            {
+                if (started) words.Add(word.ToString());
+                word.Clear();
+                started = false;
+            }
+            else { word.Append(c); started = true; }
+        }
+        if (started) words.Add(word.ToString());
+        return [.. words];
     }
 
     private static CaptureCommand? ParseCapture(Reader r, string baseDirectory)

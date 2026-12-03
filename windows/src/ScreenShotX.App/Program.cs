@@ -26,6 +26,10 @@ internal static unsafe class Program
             if (args is ["--selftest", var outputDirectory, ..])
                 return SelfTest.Run(outputDirectory, args.Contains("--clipboard"));
 
+            // The elevated launch that only creates or removes the "start as administrator" task.
+            if (args is [Autostart.HelperArgument, var mode, var sid])
+                return Autostart.RunHelper(mode, sid);
+
             // The words are checked here, in the invoking process, so that mistakes are reported
             // to the caller with an exit code instead of disappearing into the running app.
             string directory = Environment.CurrentDirectory;

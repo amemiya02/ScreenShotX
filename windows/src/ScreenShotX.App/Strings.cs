@@ -4,7 +4,7 @@ namespace ScreenShotX.App;
 /// User-visible text. Kept in one place so it can move to a proper localisation
 /// mechanism later; nothing outside this file should contain UI wording.
 /// </summary>
-internal static class Strings
+internal static partial class Strings
 {
     public const string AppName = "ScreenShotX";
     public const string MenuSnip = "截屏";

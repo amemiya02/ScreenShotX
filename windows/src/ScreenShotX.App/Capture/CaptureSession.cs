@@ -282,6 +282,7 @@ internal sealed partial class CaptureSession
         if (outputs.HasFlag(CaptureOutputs.Clipboard))
         {
             bool ok = ClipboardImage.Set(_windows[0].Handle, pixels, area.Width, area.Height);
+            if (ok) Feedback.CaptureCopied();
             Log.Info(ok ? $"Capture succeeded: copied to clipboard {area.Width}×{area.Height}" : "Copy to clipboard failed: the clipboard is in use by another program");
         }
         if (outputs.HasFlag(CaptureOutputs.Pin))
@@ -354,6 +355,7 @@ internal sealed partial class CaptureSession
     {
         if (!TakeSelection(out var pixels, out var sel)) return;
         bool ok = ClipboardImage.Set(_windows[0].Handle, pixels, sel.Width, sel.Height);
+        if (ok) Feedback.CaptureCopied();
         Log.Info(ok ? $"Capture succeeded: copied to clipboard {sel.Width}×{sel.Height}" : "Copy to clipboard failed: the clipboard is in use by another program");
     }
 

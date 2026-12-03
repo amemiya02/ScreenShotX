@@ -181,3 +181,32 @@ BITMAP
 GetStdHandle
 AttachConsole
 ATTACH_PARENT_PROCESS
+// App features: message boxes, sounds, hot corners, forms, the update check
+MessageBoxW
+MessageBeep
+GetAsyncKeyState
+EnableWindow
+IsWindow
+IsWindowEnabled
+NMHDR
+TCITEMW
+WinHttpOpen
+WinHttpSetTimeouts
+WinHttpConnect
+WinHttpOpenRequest
+WinHttpSendRequest
+WinHttpReceiveResponse
+WinHttpQueryHeaders
+WinHttpReadData
+WinHttpCloseHandle
+WINHTTP_QUERY_STATUS_CODE
+WINHTTP_QUERY_FLAG_NUMBER
+// The user's identity, for the per-user autostart task
+OpenProcessToken
+GetCurrentProcess
+GetTokenInformation
+TOKEN_USER
+ConvertSidToStringSidW
+LocalFree
+CloseHandle
+ChangeWindowMessageFilterEx

@@ -1,254 +1,458 @@
-using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Windows.Win32.UI.Controls;
 using Windows.Win32.UI.Shell;
 
 namespace ScreenShotX.App;
 
 /// <summary>
-/// The preferences window (spec 05 §5.1): the settings the app has so far, on one page built
-/// from standard system controls. Nothing is applied until OK is pressed.
+/// The preferences window (spec 05 §5.1, §5.6): one tab per page, built from standard system
+/// controls out of the table in <see cref="Pages"/>. Nothing is applied until OK is pressed.
+///
+/// To show a setting, add one line to its page: <c>Check("key", label)</c>, <c>Number</c>,
+/// <c>Text</c>, <c>Folder</c>, <c>Choice</c> or <c>HotkeyField</c>, with the key as it is named
+/// in the settings file. The value is read and written through <see cref="Settings.Value"/> and
+/// <see cref="Settings.With"/>, so ranges and defaults are those of the file format.
 /// </summary>
-internal sealed unsafe class SettingsWindow : Win32Window
+internal sealed unsafe class SettingsWindow : FormWindow
 {
     private const string ClassName = "ScreenShotX.Settings";
-    private const int IdOk = 1, IdCancel = 2, IdDefaults = 100, IdOpenFile = 101, IdBrowseQuick = 102, IdBrowseAuto = 103;
+    private const int IdDefaults = 100, IdTabs = 101, FirstRowId = 200;
+    private const string AutostartKey = "@autostart", AutostartAdminKey = "@autostartAdmin";
 
-    // Messages and styles of the standard controls.
-    private const uint BmGetCheck = 0x00F0, BmSetCheck = 0x00F1;
-    private const uint CbAddString = 0x0143, CbGetCurSel = 0x0147, CbSetCurSel = 0x014E;
+    // Layout, in device-independent units. A page has two columns of rows.
+    private const int Margin = 14, ColumnWidth = 372, RowHeight = 30, RowsPerColumn = 13, TabsHeight = 28;
+    private const int PageTop = 10 + TabsHeight + 10;
+    private const int ContentWidth = Margin * 3 + ColumnWidth * 2;
+    private const int ContentHeight = PageTop + RowsPerColumn * RowHeight + 8 + 28 + 12;
+
     private const uint HkmSetHotkey = PInvoke.WM_USER + 1, HkmGetHotkey = PInvoke.WM_USER + 2;
-    private const uint BsAutoCheckBox = 0x0003, BsGroupBox = 0x0007, BsDefPushButton = 0x0001;
-    private const uint CbsDropDownList = 0x0003, EsAutoHScroll = 0x0080, EsNumber = 0x2000;
+    private const uint TcmInsertItem = 0x133E, TcmGetCurSel = 0x130B, TcmSetCurSel = 0x130C;
+    private const uint TcnSelChange = unchecked((uint)-551);
 
-    private static readonly CaptureAction[] Actions =
-        [CaptureAction.Copy, CaptureAction.Pin, CaptureAction.Save, CaptureAction.QuickSave, CaptureAction.None];
+    // ---- The table ----
 
-    private static SettingsWindow? _current;
+    private enum Kind { Check, Number, Text, Folder, Choice, Hotkey, ReadOnly, Note, Button, NextColumn }
 
-    private readonly Action _applied;
-    private readonly float _scale;
-    private readonly HFONT _font;
-    private readonly HWND[] _hotkeys = new HWND[5];
-    private readonly ushort[] _hotkeysShown = new ushort[5];
-    private HWND _hotkeysEnabled, _allowSimple;
-    private HWND _detectWindows, _enterAction, _doubleClickAction, _middleClickAction, _wheelWidth;
-    private HWND _restorable, _opacity, _autostart;
-    private bool _autostartWas;
-    private HWND _quickDirectory, _template, _autoSave, _autoDirectory, _hexUpper;
-    private int _column, _y;
-
-    private SettingsWindow(Action applied)
+    /// <summary>One row of a page. <see cref="Key"/> is the setting's name in the file, or empty for rows without a value.</summary>
+    private sealed record Row(Kind Kind, string Key, string Label)
     {
-        _applied = applied;
-
-        PInvoke.GetCursorPos(out var pt);
-        var monitors = Monitors.Enumerate();
-        var monitor = monitors.FirstOrDefault(m => m.Bounds.Contains(new PointI(pt.X, pt.Y)), monitors[0]);
-        _scale = monitor.Scale;
-
-        var controls = new INITCOMMONCONTROLSEX
-        {
-            dwSize = (uint)sizeof(INITCOMMONCONTROLSEX),
-            dwICC = INITCOMMONCONTROLSEX_ICC.ICC_HOTKEY_CLASS | INITCOMMONCONTROLSEX_ICC.ICC_STANDARD_CLASSES,
-        };
-        PInvoke.InitCommonControlsEx(&controls);
-
-        // The size wanted is that of the content; the title bar and borders come on top.
-        const WINDOW_STYLE style = WINDOW_STYLE.WS_POPUP | WINDOW_STYLE.WS_CAPTION | WINDOW_STYLE.WS_SYSMENU;
-        const WINDOW_EX_STYLE exStyle = WINDOW_EX_STYLE.WS_EX_CONTROLPARENT | WINDOW_EX_STYLE.WS_EX_DLGMODALFRAME;
-        var frame = new RECT { right = Px(880), bottom = Px(510) };
-        PInvoke.AdjustWindowRectExForDpi(&frame, style, false, exStyle, (uint)MathF.Round(96 * _scale));
-        int width = frame.right - frame.left, height = frame.bottom - frame.top;
-        var bounds = new RectI(monitor.Bounds.X + (monitor.Bounds.Width - width) / 2, monitor.Bounds.Y + (monitor.Bounds.Height - height) / 2, width, height);
-        Create(ClassName, Strings.SettingsTitle, style, exStyle, bounds);
-
-        _font = PInvoke.CreateFont(-Px(12), 0, 0, 0, 400, 0, 0, 0,
-            FONT_CHARSET.DEFAULT_CHARSET, FONT_OUTPUT_PRECISION.OUT_DEFAULT_PRECIS, FONT_CLIP_PRECISION.CLIP_DEFAULT_PRECIS,
-            FONT_QUALITY.CLEARTYPE_QUALITY, 0, "Microsoft YaHei UI");
-
-        Build();
-        Show(AppSettings.Current);
-        _autostartWas = Autostart.IsEnabled;
-        Check(_autostart, _autostartWas);
-        PInvoke.ShowWindow(Handle, SHOW_WINDOW_CMD.SW_SHOW);
-        PInvoke.SetForegroundWindow(Handle);
+        public (string Value, string Label)[] Choices { get; init; } = [];
+        /// <summary>An emptied field means the default value, not an empty one.</summary>
+        public bool EmptyMeansDefault { get; init; }
+        /// <summary>How many rows of the column a note takes.</summary>
+        public int Rows { get; init; } = 1;
+        public int LabelWidth { get; init; } = 150;
+        public Action<SettingsWindow>? Click { get; init; }
+        public Func<string>? Content { get; init; }
+        /// <summary>The row is only there when this holds as the window opens.</summary>
+        public Func<bool>? When { get; init; }
     }
 
-    /// <summary>The open preferences window, if any; the message loop gives it first go at keys.</summary>
-    public static HWND CurrentHandle => _current?.Handle ?? default;
+    private sealed record Page(string Title, Row[] Rows);
+
+    private static Row Check(string key, string label) => new(Kind.Check, key, label);
+    private static Row Number(string key, string label) => new(Kind.Number, key, label);
+    private static Row Text(string key, string label, bool emptyMeansDefault = false, int labelWidth = 150) =>
+        new(Kind.Text, key, label) { EmptyMeansDefault = emptyMeansDefault, LabelWidth = labelWidth };
+    private static Row Folder(string key, string label) => new(Kind.Folder, key, label) { EmptyMeansDefault = true };
+    private static Row Choice(string key, string label, params (string Value, string Label)[] choices) => new(Kind.Choice, key, label) { Choices = choices };
+    private static Row HotkeyField(string key, string label) => new(Kind.Hotkey, key, label);
+    private static Row ReadOnly(string label, Func<string> content) => new(Kind.ReadOnly, "", label) { Content = content };
+    private static Row Note(string text, int rows = 1, Func<bool>? when = null) => new(Kind.Note, "", text) { Rows = rows, When = when };
+    private static Row Button(string label, Action<SettingsWindow> click) => new(Kind.Button, "", label) { Click = click };
+    private static Row NextColumn() => new(Kind.NextColumn, "", "");
+
+    private static readonly (string, string)[] CaptureActions =
+    [
+        ("copy", Strings.ActionCopy), ("pin", Strings.ActionPin), ("save", Strings.ActionSave),
+        ("quickSave", Strings.ActionQuickSave), ("none", Strings.ActionNone),
+    ];
+
+    /// <summary>
+    /// Every page and what is on it. Only settings the app honours are listed (spec 05 §5.6);
+    /// the lines commented out are settings of the file format that nothing reads yet.
+    /// </summary>
+    private static readonly Page[] Pages =
+    [
+        new(Strings.PageGeneral,
+        [
+            Check(AutostartKey, Strings.SettingsAutostart),
+            Check(AutostartAdminKey, Strings.SettingsAutostartAdmin),
+            // Check("autoBackup", Strings.SettingsAutoBackup),
+            NextColumn(),
+            ReadOnly(Strings.SettingsConfigFile, () => AppSettings.FilePath),
+            Button(Strings.SettingsOpenFile, _ => OpenFile()),
+            Button(Strings.SettingsOpenFolder, _ => Dialogs.Open(Path.GetDirectoryName(AppSettings.FilePath)!)),
+            Button(Strings.SettingsOpenLog, _ => { if (Log.FilePath is { } log) Dialogs.Open(log); }),
+            Note(Strings.SettingsReadOnlyNow, rows: 2, when: () => !AppSettings.CanWrite()),
+        ]),
+        new(Strings.PageCapture,
+        [
+            Check("detectWindows", Strings.SettingsDetectWindows),
+            Check("captureCursor", Strings.SettingsCaptureCursor),
+            Check("cancelOnDeactivate", Strings.SettingsCancelOnDeactivate),
+            Check("wheelChangesStrokeWidth", Strings.SettingsWheelWidth),
+            Check("playSoundOnCopy", Strings.SettingsSoundOnCopy),
+            Check("uppercaseHex", Strings.SettingsHexUpper),
+            Check("omitHexHash", Strings.SettingsOmitHexHash),
+            // Check("confirmOnEscape", Strings.SettingsConfirmOnEscape),
+            // Check("showAnchors", Strings.SettingsShowAnchors),
+            // Check("showKeyTips", Strings.SettingsShowKeyTips),
+            // Number("selectionBorderWidth", Strings.SettingsBorderWidth),
+            NextColumn(),
+            Choice("enterAction", Strings.SettingsEnterAction, CaptureActions),
+            Choice("doubleClickAction", Strings.SettingsDoubleClickAction, CaptureActions),
+            Choice("middleClickAction", Strings.SettingsMiddleClickAction, CaptureActions),
+            Number("maxHistoryRecords", Strings.SettingsMaxHistoryRecords),
+            Number("maxHistoryAreas", Strings.SettingsMaxHistoryAreas),
+        ]),
+        new(Strings.PageOutput,
+        [
+            Folder("quickSaveFolder", Strings.SettingsQuickDirectory),
+            Check("quickSaveNotification", Strings.SettingsQuickNotification),
+            Check("playSoundOnQuickSave", Strings.SettingsSoundOnQuickSave),
+            Check("autoSave", Strings.SettingsAutoSave),
+            Folder("autoSaveFolder", Strings.SettingsAutoDirectory),
+            // Number("imageQuality", Strings.SettingsImageQuality),
+            // Check("rememberLastExtension", Strings.SettingsRememberExtension),
+            NextColumn(),
+            Text("fileNameTemplate", Strings.SettingsTemplate, emptyMeansDefault: true),
+            Note(Strings.SettingsTemplateHint, rows: 3),
+        ]),
+        new(Strings.PagePins,
+        [
+            Number("maxRecoverableClosedPins", Strings.SettingsRestorableRange),
+            Number("pinDefaultOpacity", Strings.SettingsOpacityRange),
+            Check("pinActivateOnCreate", Strings.SettingsPinActivate),
+            // Check("pinShadow", Strings.SettingsPinShadow),
+            // Check("pinUseCapturePosition", Strings.SettingsPinCapturePosition),
+            // Check("pinZoomAtPointer", Strings.SettingsPinZoomAtPointer),
+            // Check("pinSmoothScaling", Strings.SettingsPinSmoothScaling),
+            // Number("thumbnailSize", Strings.SettingsThumbnailSize),
+            // Check("textToImage", Strings.SettingsTextToImage),
+            // Check("neverPinFilePaths", Strings.SettingsNeverPinFilePaths),
+            // Number("textPinMargin", Strings.SettingsTextPinMargin),
+            // Number("textPinMaxWidth", Strings.SettingsTextPinMaxWidth),
+            // Number("textPinFontSize", Strings.SettingsTextPinFontSize),
+        ]),
+        new(Strings.PageHotkeys,
+        [
+            HotkeyField("hotkeys.capture", Strings.MenuSnip),
+            HotkeyField("hotkeys.captureAndCopy", Strings.CommandSnipAndCopy),
+            HotkeyField("hotkeys.customCapture", Strings.MenuCustomCapture),
+            HotkeyField("hotkeys.pin", Strings.MenuPaste),
+            HotkeyField("hotkeys.togglePins", Strings.MenuTogglePins),
+            HotkeyField("hotkeys.toggleClickThrough", Strings.CommandClickThrough),
+            NextColumn(),
+            Check("hotkeysEnabled", Strings.SettingsHotkeysEnabled),
+            Check("allowSimpleHotkeys", Strings.SettingsAllowSimple),
+            Note(Strings.SettingsHotkeyHint, rows: 3),
+        ]),
+        new(Strings.PageCorners,
+        [
+            Check("hotCornersEnabled", Strings.SettingsCornersEnabled),
+            Text("hotCorners.topLeft", Strings.CornerTopLeft, labelWidth: 70),
+            Text("hotCorners.topRight", Strings.CornerTopRight, labelWidth: 70),
+            Text("hotCorners.bottomLeft", Strings.CornerBottomLeft, labelWidth: 70),
+            Text("hotCorners.bottomRight", Strings.CornerBottomRight, labelWidth: 70),
+            NextColumn(),
+            Note(Strings.SettingsCornerHint, rows: 5),
+        ]),
+        new(Strings.PageUpdates,
+        [
+            Check("checkForUpdates", Strings.SettingsCheckUpdates),
+            Note(string.Format(Strings.SettingsVersion, Updater.Version)),
+            Button(Strings.SettingsCheckNow, window => window._checkUpdates?.Invoke()),
+            Note(Strings.SettingsUpdatePrivacy, rows: 2),
+        ]),
+    ];
+
+    // ---- The window ----
+
+    /// <summary>A row as built: its controls, and what its value looked like when it was last shown.</summary>
+    private sealed class Built(Row row, int page)
+    {
+        public Row Row { get; } = row;
+        public int Page { get; } = page;
+        public HWND Main;
+        public List<HWND> All { get; } = new();
+        /// <summary>For hotkey fields: what the control was given, to tell an untouched field from a changed one.</summary>
+        public ushort HotkeyShown;
+        /// <summary>What the control showed when it was filled; null when its value must be written whatever it is.</summary>
+        public string? ShownState;
+    }
+
+    // Where the window was and which page it showed, for as long as the app runs (spec 05 §5.1).
+    private static PointI? _lastPosition;
+    private static int _lastPage;
+
+    private readonly Action _applied;
+    private readonly Action? _checkUpdates;
+    private readonly List<Built> _rows = new();
+    private readonly AutostartMode _autostartWas;
+    private HWND _tabs;
+    private int _page;
+
+    private SettingsWindow(Action applied, Action? checkUpdates)
+    {
+        _applied = applied;
+        _checkUpdates = checkUpdates;
+
+        // Back where it was, unless that is no longer on any screen.
+        var at = _lastPosition is { } last && Monitors.Enumerate().Any(m => m.Bounds.Contains(new PointI(last.X + 40, last.Y + 10))) ? _lastPosition : null;
+        CreateForm(ClassName, Strings.SettingsTitle, ContentWidth, ContentHeight, at);
+        Build();
+        Show(AppSettings.Current, _rows);
+        _autostartWas = Autostart.Current;
+        ShowAutostart(_autostartWas);
+        SelectPage(Math.Clamp(_lastPage, 0, Pages.Length - 1));
+        ShowForm();
+    }
+
+    public static SettingsWindow? Current { get; private set; }
 
     /// <summary>Opens the window, or brings it to the front if it is already open.</summary>
-    public static void Open(Action applied)
+    /// <param name="applied">Called after OK, when the new settings are in effect and written.</param>
+    /// <param name="checkUpdates">What the "check now" button does.</param>
+    public static void Open(Action applied, Action? checkUpdates = null)
     {
-        if (_current is { } existing)
+        if (Current is { } existing)
         {
             PInvoke.SetForegroundWindow(existing.Handle);
             return;
         }
-        _current = new SettingsWindow(applied);
+        Current = new SettingsWindow(applied, checkUpdates);
     }
 
-    public static void CloseIfOpen() => _current?.Destroy();
+    public static void CloseIfOpen() => Current?.Destroy();
 
     // ---- Layout ----
 
     private void Build()
     {
-        // Left column.
-        Group(0, Strings.SettingsHotkeys, 7);
-        string[] names = [Strings.MenuSnip, Strings.CommandSnipAndCopy, Strings.MenuPaste, Strings.MenuTogglePins, Strings.CommandClickThrough];
-        for (int i = 0; i < names.Length; i++) _hotkeys[i] = Field(names[i], "msctls_hotkey32", 0, WINDOW_EX_STYLE.WS_EX_CLIENTEDGE);
-        _hotkeysEnabled = CheckBox(Strings.SettingsHotkeysEnabled);
-        _allowSimple = CheckBox(Strings.SettingsAllowSimple);
+        _tabs = Control("SysTabControl32", "", 0, 0, Margin, 10, ContentWidth - Margin * 2, TabsHeight, IdTabs);
+        for (int i = 0; i < Pages.Length; i++)
+        {
+            fixed (char* title = Pages[i].Title)
+            {
+                var item = new TCITEMW { mask = TCITEMHEADERA_MASK.TCIF_TEXT, pszText = title };
+                PInvoke.SendMessage(_tabs, TcmInsertItem, (WPARAM)(nuint)i, (LPARAM)(nint)(&item));
+            }
+        }
 
-        Group(0, Strings.SettingsPins, 2);
-        _restorable = Field(Strings.SettingsRestorable, "EDIT", EsNumber | EsAutoHScroll, WINDOW_EX_STYLE.WS_EX_CLIENTEDGE, 60);
-        _opacity = Field(Strings.SettingsOpacity, "EDIT", EsNumber | EsAutoHScroll, WINDOW_EX_STYLE.WS_EX_CLIENTEDGE, 60);
+        for (int page = 0; page < Pages.Length; page++)
+        {
+            int column = 0, line = 0;
+            foreach (var row in Pages[page].Rows)
+            {
+                if (row.Kind == Kind.NextColumn)
+                {
+                    column++;
+                    line = 0;
+                    continue;
+                }
+                if (row.When is { } when && !when()) continue;
+                // A full column flows over into the next one.
+                if (line + row.Rows > RowsPerColumn)
+                {
+                    column++;
+                    line = 0;
+                }
+                var built = new Built(row, page);
+                BuildRow(built, Margin + column * (ColumnWidth + Margin), PageTop + line * RowHeight, FirstRowId + _rows.Count);
+                _rows.Add(built);
+                line += row.Rows;
+            }
+        }
 
-        Group(0, Strings.SettingsGeneral, 1);
-        _autostart = CheckBox(Strings.SettingsAutostart);
-
-        // Right column.
-        _y = 0;
-        Group(1, Strings.SettingsCapture, 5);
-        _detectWindows = CheckBox(Strings.SettingsDetectWindows);
-        _enterAction = ActionBox(Strings.SettingsEnterAction);
-        _doubleClickAction = ActionBox(Strings.SettingsDoubleClickAction);
-        _middleClickAction = ActionBox(Strings.SettingsMiddleClickAction);
-        _wheelWidth = CheckBox(Strings.SettingsWheelWidth);
-
-        Group(1, Strings.SettingsOutput, 5);
-        _quickDirectory = Field(Strings.SettingsQuickDirectory, "EDIT", EsAutoHScroll, WINDOW_EX_STYLE.WS_EX_CLIENTEDGE, 190, IdBrowseQuick);
-        _template = Field(Strings.SettingsTemplate, "EDIT", EsAutoHScroll, WINDOW_EX_STYLE.WS_EX_CLIENTEDGE);
-        _autoSave = CheckBox(Strings.SettingsAutoSave);
-        _autoDirectory = Field(Strings.SettingsAutoDirectory, "EDIT", EsAutoHScroll, WINDOW_EX_STYLE.WS_EX_CLIENTEDGE, 190, IdBrowseAuto);
-        _hexUpper = CheckBox(Strings.SettingsHexUpper);
-
-        PInvoke.GetClientRect(Handle, out var client);
-        int bottom = client.bottom - Px(40), w = Px(96), h = Px(28), gap = Px(8);
-        Control("BUTTON", Strings.SettingsDefaults, 0, 0, Px(14), bottom, Px(110), h, IdDefaults);
-        Control("BUTTON", Strings.SettingsOpenFile, 0, 0, Px(14) + Px(110) + gap, bottom, Px(130), h, IdOpenFile);
-        Control("BUTTON", Strings.SettingsCancel, 0, 0, client.right - Px(14) - w, bottom, w, h, IdCancel);
-        Control("BUTTON", Strings.SettingsOk, BsDefPushButton, 0, client.right - Px(14) - w * 2 - gap, bottom, w, h, IdOk);
+        int bottom = ContentHeight - 12 - 28;
+        Button(Strings.SettingsDefaultsPage, Margin, bottom, 150, IdDefaults);
+        Button(Strings.SettingsOk, ContentWidth - Margin - 96 * 2 - 8, bottom, 96, IdOk, isDefault: true);
+        Button(Strings.SettingsCancel, ContentWidth - Margin - 96, bottom, 96, IdCancel);
     }
 
-    private int ColumnX => Px(14) + _column * Px(432);
-
-    private void Group(int column, string title, int rows)
+    private void BuildRow(Built built, int x, int y, int id)
     {
-        _column = column;
-        if (_y == 0) _y = Px(10);
-        int height = Px(26) + rows * Px(30) + Px(6);
-        Control("BUTTON", title, BsGroupBox, 0, ColumnX, _y, Px(420), height, 0, tabStop: false);
-        _y += Px(26);
-        _groupEnd = _y + rows * Px(30) + Px(16);
+        var row = built.Row;
+        int fieldX = x + 4 + row.LabelWidth + 4, fieldWidth = ColumnWidth - 8 - row.LabelWidth - 4;
+        HWND FieldLabel(int width) => Label(row.Label, x + 4, y + 6, width, 20, visible: false);
+
+        switch (row.Kind)
+        {
+            case Kind.Check:
+                built.Main = CheckBox(row.Label, x + 4, y + 3, ColumnWidth - 8, id, visible: false);
+                break;
+            case Kind.Number:
+                built.All.Add(FieldLabel(ColumnWidth - 8 - 84));
+                built.Main = Edit(x + ColumnWidth - 4 - 80, y + 3, 80, id, visible: false);
+                break;
+            case Kind.Text:
+                built.All.Add(FieldLabel(row.LabelWidth));
+                built.Main = Edit(fieldX, y + 3, fieldWidth, id, visible: false);
+                break;
+            case Kind.ReadOnly:
+                built.All.Add(FieldLabel(row.LabelWidth));
+                built.Main = Edit(fieldX, y + 3, fieldWidth, id, EsReadOnly, visible: false);
+                SetText(built.Main, row.Content?.Invoke() ?? "");
+                break;
+            case Kind.Folder:
+                built.All.Add(FieldLabel(row.LabelWidth));
+                built.Main = Edit(fieldX, y + 3, fieldWidth - 40, 0, visible: false);
+                // The browse button carries the row's id; the field itself needs none.
+                built.All.Add(Control("BUTTON", "…", 0, 0, fieldX + fieldWidth - 34, y + 3, 34, 24, id, tabStop: true, visible: false));
+                break;
+            case Kind.Choice:
+                built.All.Add(FieldLabel(row.LabelWidth));
+                built.Main = Combo(row.Choices.Select(c => c.Label), fieldX, y + 3, fieldWidth, id, visible: false);
+                break;
+            case Kind.Hotkey:
+                built.All.Add(FieldLabel(row.LabelWidth));
+                built.Main = Control("msctls_hotkey32", "", 0, WINDOW_EX_STYLE.WS_EX_CLIENTEDGE, fieldX, y + 3, fieldWidth, 24, id, tabStop: true, visible: false);
+                break;
+            case Kind.Note:
+                built.Main = Label(row.Label, x + 4, y + 6, ColumnWidth - 8, row.Rows * RowHeight - 10, visible: false);
+                break;
+            case Kind.Button:
+                built.Main = Button(row.Label, x + 4, y + 1, 180, id, visible: false);
+                break;
+        }
+        built.All.Add(built.Main);
     }
 
-    private int _groupEnd;
+    public int PageCount => Pages.Length;
 
-    private int NextRow()
+    public int CurrentPage => _page;
+
+    public void SelectPage(int page)
     {
-        int y = _y;
-        _y += Px(30);
-        // After a group's last row, leave room before the next group.
-        if (_y + Px(16) >= _groupEnd) _y = _groupEnd;
-        return y;
+        _page = page;
+        PInvoke.SendMessage(_tabs, TcmSetCurSel, (WPARAM)(nuint)page, default);
+        foreach (var row in _rows)
+            foreach (var control in row.All)
+                PInvoke.ShowWindow(control, row.Page == page ? SHOW_WINDOW_CMD.SW_SHOW : SHOW_WINDOW_CMD.SW_HIDE);
     }
-
-    private HWND Field(string label, string cls, uint style, WINDOW_EX_STYLE ex, int widthDip = 230, int browseId = 0)
-    {
-        int y = NextRow();
-        Control("STATIC", label, 0, 0, ColumnX + Px(12), y + Px(4), Px(160), Px(20), 0, tabStop: false);
-        var field = Control(cls, "", style, ex, ColumnX + Px(176), y, Px(widthDip), Px(24), 0);
-        if (browseId != 0) Control("BUTTON", "…", 0, 0, ColumnX + Px(176) + Px(widthDip) + Px(6), y, Px(34), Px(24), browseId);
-        return field;
-    }
-
-    private HWND CheckBox(string label) =>
-        Control("BUTTON", label, BsAutoCheckBox, 0, ColumnX + Px(12), NextRow(), Px(396), Px(24), 0);
-
-    private HWND ActionBox(string label)
-    {
-        // The height of a drop-down list's window includes the open list.
-        int y = NextRow();
-        Control("STATIC", label, 0, 0, ColumnX + Px(12), y + Px(4), Px(160), Px(20), 0, tabStop: false);
-        var box = Control("COMBOBOX", "", CbsDropDownList, 0, ColumnX + Px(176), y, Px(230), Px(200), 0);
-        foreach (string name in (string[])[Strings.ActionCopy, Strings.ActionPin, Strings.ActionSave, Strings.ActionQuickSave, Strings.ActionNone])
-            fixed (char* text = name) PInvoke.SendMessage(box, CbAddString, default, (LPARAM)(nint)text);
-        return box;
-    }
-
-    private HWND Control(string cls, string text, uint style, WINDOW_EX_STYLE ex, int x, int y, int w, int h, int id, bool tabStop = true)
-    {
-        var all = WINDOW_STYLE.WS_CHILD | WINDOW_STYLE.WS_VISIBLE | (WINDOW_STYLE)style | (tabStop ? WINDOW_STYLE.WS_TABSTOP : 0);
-        var hwnd = PInvoke.CreateWindowEx(ex, cls, text, all, x, y, w, h, Handle, (HMENU)(nint)id, Instance, null);
-        PInvoke.SendMessage(hwnd, PInvoke.WM_SETFONT, (WPARAM)(nuint)_font.Value, (LPARAM)1);
-        return hwnd;
-    }
-
-    private int Px(int dip) => (int)MathF.Round(dip * _scale);
 
     // ---- Values ----
 
-    private static string[] HotkeyTexts(HotkeySettings h) => [.. HotkeySettings.Actions.Select(a => h[a])];
+    private static bool IsSetting(Row row) => row.Key.Length > 0 && row.Key[0] != '@';
 
-    private void Show(Settings s)
+    /// <summary>Puts the values of the given settings into the given rows.</summary>
+    private void Show(Settings s, IEnumerable<Built> rows)
     {
-        string[] keys = HotkeyTexts(s.Hotkeys);
-        for (int i = 0; i < _hotkeys.Length; i++)
+        foreach (var built in rows)
         {
-            _hotkeysShown[i] = Hotkey.TryParse(keys[i], out var hotkey) ? ToControl(hotkey) : (ushort)0;
-            PInvoke.SendMessage(_hotkeys[i], HkmSetHotkey, (WPARAM)_hotkeysShown[i], default);
+            var row = built.Row;
+            if (!IsSetting(row)) continue;
+            var value = s.Value(row.Key);
+            // A key the settings do not know: the row stays, greyed out, so the mistake is seen.
+            SetEnabled(built.Main, value is not null);
+            if (value is null) continue;
+
+            switch (row.Kind)
+            {
+                case Kind.Check:
+                    SetChecked(built.Main, value.GetValueKind() == JsonValueKind.True);
+                    break;
+                case Kind.Number:
+                case Kind.Text:
+                case Kind.Folder:
+                    SetText(built.Main, Plain(value));
+                    break;
+                case Kind.Choice:
+                    SelectIndex(built.Main, Array.FindIndex(row.Choices, c => c.Value == Plain(value)));
+                    break;
+                case Kind.Hotkey:
+                    built.HotkeyShown = Hotkey.TryParse(Plain(value), out var hotkey) ? ToControl(hotkey) : (ushort)0;
+                    PInvoke.SendMessage(built.Main, HkmSetHotkey, (WPARAM)built.HotkeyShown, default);
+                    break;
+            }
+            built.ShownState = State(built);
         }
-        Check(_hotkeysEnabled, s.HotkeysEnabled);
-        Check(_allowSimple, s.AllowSimpleHotkeys);
-        Check(_detectWindows, s.DetectWindows);
-        Select(_enterAction, s.EnterAction);
-        Select(_doubleClickAction, s.DoubleClickAction);
-        Select(_middleClickAction, s.MiddleClickAction);
-        Check(_wheelWidth, s.WheelChangesStrokeWidth);
-        PInvoke.SetWindowText(_restorable, s.MaxRecoverableClosedPins.ToString());
-        PInvoke.SetWindowText(_opacity, s.PinDefaultOpacity.ToString());
-        PInvoke.SetWindowText(_quickDirectory, s.QuickSaveFolder);
-        PInvoke.SetWindowText(_template, s.FileNameTemplate);
-        Check(_autoSave, s.AutoSave);
-        PInvoke.SetWindowText(_autoDirectory, s.AutoSaveFolder);
-        Check(_hexUpper, s.UppercaseHex);
     }
 
-    /// <summary>The settings as the controls show them, on top of whatever the window does not cover.</summary>
-    private Settings Read()
+    /// <summary>What a row's control holds right now, as text, to tell whether the user changed it.</summary>
+    private static string State(Built built) => built.Row.Kind switch
     {
-        // Start from a copy of the current settings so values without a control survive.
-        var s = AppSettings.Current.Clone();
+        Kind.Check => IsChecked(built.Main) ? "1" : "0",
+        Kind.Choice => SelectedIndex(built.Main).ToString(),
+        Kind.Hotkey => PInvoke.SendMessage(built.Main, HkmGetHotkey, default, default).Value.ToString(),
+        _ => TextOf(built.Main),
+    };
 
-        string[] keys = HotkeyTexts(s.Hotkeys);
-        for (int i = 0; i < _hotkeys.Length; i++)
-        {
-            ushort value = (ushort)PInvoke.SendMessage(_hotkeys[i], HkmGetHotkey, default, default).Value;
-            // An untouched field keeps its text: the control cannot show every key the file can name.
-            if (value != _hotkeysShown[i]) keys[i] = FromControl(value)?.ToString() ?? "";
-        }
-        for (int i = 0; i < keys.Length; i++) s.Hotkeys[HotkeySettings.Actions[i]] = keys[i];
+    /// <summary>A JSON value as the text a field shows: a string without its quotes, anything else as written.</summary>
+    private static string Plain(JsonNode value) =>
+        value.GetValueKind() == JsonValueKind.String ? value.GetValue<string>() : value.ToJsonString();
 
-        s.HotkeysEnabled = Checked(_hotkeysEnabled);
-        s.AllowSimpleHotkeys = Checked(_allowSimple);
-        s.DetectWindows = Checked(_detectWindows);
-        s.EnterAction = Selected(_enterAction);
-        s.DoubleClickAction = Selected(_doubleClickAction);
-        s.MiddleClickAction = Selected(_middleClickAction);
-        s.WheelChangesStrokeWidth = Checked(_wheelWidth);
-        if (int.TryParse(Text(_restorable), out int restorable)) s.MaxRecoverableClosedPins = Math.Clamp(restorable, 0, 100);
-        if (int.TryParse(Text(_opacity), out int opacity)) s.PinDefaultOpacity = Math.Clamp(opacity, 10, 100);
-        // An emptied folder field means the default folder.
+    /// <summary>
+    /// What the user changed in the controls, as changes to the settings. Rows that were not
+    /// touched are left out, so a setting changed elsewhere while the window was open (in the
+    /// file, by hand) is not put back; so are fields that cannot be read.
+    /// </summary>
+    private Dictionary<string, JsonNode?> Read()
+    {
+        var current = AppSettings.Current;
         var standard = new Settings();
-        s.QuickSaveFolder = Text(_quickDirectory).Trim() is { Length: > 0 } quick ? quick : standard.QuickSaveFolder;
-        s.FileNameTemplate = Text(_template).Trim() is { Length: > 0 } template ? template : FileNameTemplate.Default;
-        s.AutoSave = Checked(_autoSave);
-        s.AutoSaveFolder = Text(_autoDirectory).Trim() is { Length: > 0 } auto ? auto : standard.AutoSaveFolder;
-        s.UppercaseHex = Checked(_hexUpper);
-        return s;
+        var changes = new Dictionary<string, JsonNode?>();
+        foreach (var built in _rows)
+        {
+            var row = built.Row;
+            if (!IsSetting(row) || current.Value(row.Key) is not { } was) continue;
+            if (built.ShownState is { } shown && shown == State(built)) continue;
+
+            switch (row.Kind)
+            {
+                case Kind.Check:
+                    changes[row.Key] = IsChecked(built.Main);
+                    break;
+                case Kind.Number:
+                    if (int.TryParse(TextOf(built.Main).Trim(), out int number)) changes[row.Key] = number;
+                    break;
+                case Kind.Text:
+                case Kind.Folder:
+                    string text = TextOf(built.Main).Trim();
+                    changes[row.Key] = text.Length == 0 && row.EmptyMeansDefault ? standard.Value(row.Key) : text;
+                    break;
+                case Kind.Choice:
+                    int index = SelectedIndex(built.Main);
+                    if (index >= 0 && index < row.Choices.Length) changes[row.Key] = Typed(row.Choices[index].Value, was);
+                    break;
+                case Kind.Hotkey:
+                    ushort value = (ushort)PInvoke.SendMessage(built.Main, HkmGetHotkey, default, default).Value;
+                    // An untouched field keeps its text: the control cannot show every key the file can name.
+                    // A key the field accepts but the file has no name for leaves the hotkey as it was.
+                    if (value == built.HotkeyShown) break;
+                    if ((value & 0xFF) == 0) changes[row.Key] = "";
+                    else if (FromControl(value) is { } typed) changes[row.Key] = typed.ToString();
+                    break;
+            }
+        }
+        return changes;
     }
+
+    /// <summary>A choice's value in the JSON type the setting has.</summary>
+    private static JsonNode? Typed(string value, JsonNode like) => like.GetValueKind() switch
+    {
+        JsonValueKind.Number when int.TryParse(value, out int number) => number,
+        JsonValueKind.True or JsonValueKind.False => value == "true",
+        _ => value,
+    };
+
+    private Built? Find(string key) => _rows.FirstOrDefault(r => r.Row.Key == key);
+
+    private void ShowAutostart(AutostartMode mode)
+    {
+        if (Find(AutostartKey) is not { } start || Find(AutostartAdminKey) is not { } admin) return;
+        SetChecked(start.Main, mode != AutostartMode.Off);
+        SetChecked(admin.Main, mode == AutostartMode.Elevated);
+        SetEnabled(admin.Main, mode != AutostartMode.Off);
+    }
+
+    private AutostartMode AutostartWanted =>
+        Find(AutostartKey) is not { } start || Find(AutostartAdminKey) is not { } admin ? _autostartWas
+        : !IsChecked(start.Main) ? AutostartMode.Off
+        : IsChecked(admin.Main) ? AutostartMode.Elevated
+        : AutostartMode.Plain;
 
     // The hotkey control packs the virtual key in the low byte and modifier flags above it:
     // 1 Shift, 2 Ctrl, 4 Alt, 8 extended key.
@@ -274,109 +478,125 @@ internal sealed unsafe class SettingsWindow : Win32Window
 
     private static bool IsExtended(uint key) => key is >= 0x21 and <= 0x28 or 0x2D or 0x2E;
 
-    private static void Check(HWND box, bool on) => PInvoke.SendMessage(box, BmSetCheck, (WPARAM)(nuint)(on ? 1 : 0), default);
-
-    private static bool Checked(HWND box) => PInvoke.SendMessage(box, BmGetCheck, default, default).Value == 1;
-
-    private static void Select(HWND box, CaptureAction action) =>
-        PInvoke.SendMessage(box, CbSetCurSel, (WPARAM)(nuint)Math.Max(0, Array.IndexOf(Actions, action)), default);
-
-    private static CaptureAction Selected(HWND box)
-    {
-        int index = (int)PInvoke.SendMessage(box, CbGetCurSel, default, default).Value;
-        return index >= 0 && index < Actions.Length ? Actions[index] : CaptureAction.None;
-    }
-
-    private static string Text(HWND control)
-    {
-        int length = PInvoke.GetWindowTextLength(control);
-        if (length <= 0) return "";
-        var buffer = new char[length + 1];
-        fixed (char* p = buffer) return new string(p, 0, PInvoke.GetWindowText(control, p, length + 1));
-    }
-
     // ---- Messages ----
+
+    protected override void OnNotify(NMHDR* header)
+    {
+        if (header->hwndFrom == _tabs && header->code == TcnSelChange)
+            SelectPage((int)PInvoke.SendMessage(_tabs, TcmGetCurSel, default, default).Value);
+    }
+
+    protected override void OnCommand(int id, int code)
+    {
+        if (code != BnClicked) return;
+        if (id == IdOk) Confirm();
+        else if (id == IdDefaults) RestoreDefaults();
+        else if (id >= FirstRowId && id < FirstRowId + _rows.Count)
+        {
+            var built = _rows[id - FirstRowId];
+            if (built.Row.Kind == Kind.Button) built.Row.Click?.Invoke(this);
+            else if (built.Row.Kind == Kind.Folder) Browse(built.Main);
+            else if (built.Row.Key == AutostartKey && Find(AutostartAdminKey) is { } admin)
+            {
+                SetEnabled(admin.Main, IsChecked(built.Main));
+                if (!IsChecked(built.Main)) SetChecked(admin.Main, false);
+            }
+        }
+    }
+
+    /// <summary>OK: checks what was typed, puts the settings into effect, writes them, and closes.</summary>
+    private void Confirm()
+    {
+        var changes = Read();
+
+        // A corner's command that cannot be understood is better fixed now than found dead later.
+        foreach (var built in _rows)
+        {
+            if (!built.Row.Key.StartsWith("hotCorners.", StringComparison.Ordinal) || !changes.TryGetValue(built.Row.Key, out var text)) continue;
+            HotCorner.ParseCommand(text?.GetValue<string>(), AppSettings.Home, out string? error);
+            if (error is null) continue;
+            SelectPage(built.Page);
+            Dialogs.Warn(Handle, Strings.SettingsTitle, string.Format(Strings.SettingsCornerInvalid, built.Row.Label, error));
+            PInvoke.SetFocus(built.Main);
+            return;
+        }
+
+        AppSettings.Replace(AppSettings.Current.With(changes));
+        // Never lose settings silently (spec 05 §5.2): say so here, where the user is looking.
+        if (!AppSettings.Save())
+        {
+            Dialogs.Warn(Handle, Strings.SettingsNotWritableTitle, AppSettings.Unreadable
+                ? Strings.SettingsUnreadable
+                : string.Format(Strings.SettingsNotWritableDetail, AppSettings.FilePath));
+            // The app may have been told to exit while the message was up.
+            if (Handle.IsNull) return;
+        }
+
+        var wanted = AutostartWanted;
+        if (wanted != _autostartWas)
+        {
+            string? problem = Autostart.Apply(wanted) switch
+            {
+                AutostartResult.Done => null,
+                AutostartResult.Declined => Strings.AutostartDeclined,
+                AutostartResult.NotAdministrator => Strings.AutostartNotAdministrator,
+                _ => Strings.AutostartFailed,
+            };
+            if (problem is not null) Dialogs.Warn(Handle, Strings.SettingsTitle, problem);
+            if (Handle.IsNull) return;
+        }
+
+        var applied = _applied;
+        Destroy();
+        applied();
+    }
+
+    /// <summary>Resets the controls of the page in view; like any other change it needs OK.</summary>
+    private void RestoreDefaults()
+    {
+        var page = _rows.Where(r => r.Page == _page).ToList();
+        Show(new Settings(), page);
+        // Every row on the page now counts as changed, whatever it shows.
+        foreach (var built in page)
+        {
+            built.ShownState = null;
+            if (built.Row.Kind == Kind.Hotkey) built.HotkeyShown = 0xFFFF;
+        }
+        if (page.Any(r => r.Row.Key == AutostartKey)) ShowAutostart(AutostartMode.Off);
+    }
+
+    protected override void OnClosed()
+    {
+        if (ReferenceEquals(Current, this)) Current = null;
+    }
 
     protected override LRESULT OnMessage(uint msg, WPARAM wParam, LPARAM lParam)
     {
-        switch (msg)
+        if (msg == PInvoke.WM_DESTROY)
         {
-            case PInvoke.WM_ERASEBKGND:
-                PInvoke.GetClientRect(Handle, out var client);
-                PInvoke.FillRect((HDC)(nint)wParam.Value, &client, PInvoke.GetSysColorBrush(SYS_COLOR_INDEX.COLOR_3DFACE));
-                return (LRESULT)1;
-
-            case PInvoke.WM_PRINTCLIENT:
-                // Themed group boxes and check boxes ask the parent to draw what is behind them.
-                PInvoke.GetClientRect(Handle, out var area);
-                PInvoke.FillRect((HDC)(nint)wParam.Value, &area, PInvoke.GetSysColorBrush(SYS_COLOR_INDEX.COLOR_3DFACE));
-                return default;
-
-            case PInvoke.WM_CTLCOLORBTN:
-            case PInvoke.WM_CTLCOLORSTATIC:
-                // Labels, check boxes and group boxes sit on the window's own background.
-                PInvoke.SetBkMode((HDC)(nint)wParam.Value, BACKGROUND_MODE.TRANSPARENT);
-                return (LRESULT)(nint)PInvoke.GetSysColorBrush(SYS_COLOR_INDEX.COLOR_3DFACE).Value;
-
-            case PInvoke.WM_COMMAND:
-                // The high word is the notification; 0 is a click for buttons.
-                if ((wParam.Value >> 16) == 0) OnCommand((int)(wParam.Value & 0xFFFF));
-                return default;
-
-            case PInvoke.WM_CLOSE:
-                Destroy();
-                return default;
-
-            case PInvoke.WM_NCDESTROY:
-                PInvoke.DeleteObject(_font);
-                if (ReferenceEquals(_current, this)) _current = null;
-                break;
+            // While the window still has a place: remember it for the next time.
+            if (PInvoke.GetWindowRect(Handle, out var rect)) _lastPosition = new PointI(rect.left, rect.top);
+            _lastPage = _page;
         }
-        return Default(msg, wParam, lParam);
-    }
-
-    private void OnCommand(int id)
-    {
-        switch (id)
-        {
-            case IdOk:
-                AppSettings.Replace(Read());
-                if (Checked(_autostart) != _autostartWas) Autostart.Set(!_autostartWas);
-                var applied = _applied;
-                Destroy();
-                applied();
-                break;
-            case IdCancel:
-                Destroy();
-                break;
-            case IdDefaults:
-                Show(new Settings());
-                Check(_autostart, false);
-                // Every hotkey field now counts as changed.
-                Array.Fill(_hotkeysShown, (ushort)0xFFFF);
-                break;
-            case IdOpenFile:
-                OpenFile();
-                break;
-            case IdBrowseQuick:
-                Browse(_quickDirectory);
-                break;
-            case IdBrowseAuto:
-                Browse(_autoDirectory);
-                break;
-        }
+        return base.OnMessage(msg, wParam, lParam);
     }
 
     private static void OpenFile()
     {
         if (!File.Exists(AppSettings.FilePath)) AppSettings.Save();
+        if (Dialogs.Silent)
+        {
+            Dialogs.Open(AppSettings.FilePath);
+            return;
+        }
         try
         {
-            Process.Start(new ProcessStartInfo("notepad.exe", $"\"{AppSettings.FilePath}\"") { UseShellExecute = false })?.Dispose();
+            // Always a text editor, whatever program the user has set for .json files.
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("notepad.exe", $"\"{AppSettings.FilePath}\"") { UseShellExecute = false })?.Dispose();
         }
         catch (Exception ex)
         {
-            Log.Error("Could not open the settings file", ex);
+            Log.Warn($"Could not open the settings file: {ex.GetType().Name}");
         }
     }
 
@@ -393,7 +613,61 @@ internal sealed unsafe class SettingsWindow : Win32Window
         var item = PInvoke.SHBrowseForFolder(&info);
         if (item is null) return;
         char* path = stackalloc char[1024];
-        if (PInvoke.SHGetPathFromIDListEx(item, path, 1024, 0)) PInvoke.SetWindowText(target, new string(path));
+        if (PInvoke.SHGetPathFromIDListEx(item, path, 1024, 0)) SetText(target, new string(path));
         PInvoke.CoTaskMemFree(item);
     }
+
+    // ---- For the self-test ----
+
+    /// <summary>The setting keys with a control on a page, in order.</summary>
+    public IReadOnlyList<string> KeysOn(int page) => [.. _rows.Where(r => r.Page == page && IsSetting(r.Row)).Select(r => r.Row.Key)];
+
+    /// <summary>Every row of every page, as (page, kind, key or label).</summary>
+    public int RowCount => _rows.Count;
+
+    /// <summary>True when the key has a control that is bound to a setting this build knows.</summary>
+    public bool IsBound(string key) => Find(key) is { } built && PInvoke.IsWindowEnabled(built.Main);
+
+    public bool IsShown(string key) => Find(key) is { } built && PInvoke.IsWindowVisible(built.Main);
+
+    /// <summary>What the key's control shows, in the form the settings file would hold it.</summary>
+    public string? Shown(string key)
+    {
+        if (Find(key) is not { } built) return null;
+        return built.Row.Kind switch
+        {
+            Kind.Check => IsChecked(built.Main) ? "true" : "false",
+            Kind.Choice => SelectedIndex(built.Main) is var i && i >= 0 && i < built.Row.Choices.Length ? built.Row.Choices[i].Value : null,
+            Kind.Hotkey => FromControl((ushort)PInvoke.SendMessage(built.Main, HkmGetHotkey, default, default).Value)?.ToString() ?? "",
+            _ => TextOf(built.Main),
+        };
+    }
+
+    /// <summary>Changes the key's control the way a person would, without touching the settings.</summary>
+    public bool Enter(string key, string value)
+    {
+        if (Find(key) is not { } built) return false;
+        switch (built.Row.Kind)
+        {
+            case Kind.Check:
+                SetChecked(built.Main, value == "true");
+                return true;
+            case Kind.Choice:
+                int index = Array.FindIndex(built.Row.Choices, c => c.Value == value);
+                if (index < 0) return false;
+                SelectIndex(built.Main, index);
+                return true;
+            case Kind.Hotkey:
+                ushort packed = Hotkey.TryParse(value, out var hotkey) ? ToControl(hotkey) : (ushort)0;
+                PInvoke.SendMessage(built.Main, HkmSetHotkey, (WPARAM)packed, default);
+                return packed != 0 || value.Length == 0;
+            default:
+                SetText(built.Main, value);
+                return true;
+        }
+    }
+
+    public void PressOk() => OnCommand(IdOk, BnClicked);
+
+    public void PressDefaults() => OnCommand(IdDefaults, BnClicked);
 }

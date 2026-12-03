@@ -34,6 +34,11 @@ Things that turned out to matter:
 - The capture and pin windows turn the input method off for themselves, otherwise a Chinese input method swallows the letter shortcuts. The text annotation's edit box keeps it.
 - A multi-line edit control does nothing with Esc; the text box is subclassed so Esc ends typing only.
 - Hiding the capture windows raises a deactivation notice, so the capture state is cleared before the windows are hidden.
+- The update check goes through WinHTTP (part of Windows) on a worker thread and posts its result to the host window. `HttpClient` was not used: it would have added far more to the exe than the whole feature.
+- Size discipline under NativeAOT: one asynchronous stream call (`ReadToEndAsync` on a child process's output) pulled in about 250 KB of async machinery, `WindowsIdentity` about 35 KB, and `DateTime.ParseExact` about 12 KB. The code uses synchronous reads, three Win32 calls for the user's SID, and a plain number for the stored time instead. `-p:IlcGenerateMapFile=true` on publish shows where size goes.
+- Hot corners poll the pointer ten times a second with `GetCursorPos`, and only while a corner has a command; there is no mouse hook.
+- The preferences window is a table (`Pages` in `SettingsWindow.cs`): one line per control, bound to a key of the settings file through `Settings.Value` and `Settings.With`, which read and write any key the same lenient way the file is read. Controls are plain children of the window, shown and hidden per tab; the tab control is only the strip of tabs.
+- "Start as administrator" is a scheduled task (logon trigger for the user, `HighestAvailable`, no time limit, normal priority), registered from an XML definition with `schtasks.exe` by an elevated second launch of the program (`--autostart-task on|off SID`, verb `runas`). The description of the task carries an ASCII token derived from the exe path, which is how the unelevated app recognises its own task in `schtasks /Query /XML` whatever the console code page does to the path. The definition file is held open without write sharing until `schtasks` has read it. The host window lets `TaskbarCreated` through the message filter so an elevated instance gets its tray icon back; `WM_COPYDATA` is not let through, so an elevated instance takes no commands from ordinary processes. Changing the option blocks the preferences window until the helper exits (at most 60 s).
 ## Folder layout
 
 ```
@@ -93,7 +98,7 @@ This milestone deliberately includes the two things most likely to go wrong: mul
 - Capture: UI element detection (Tab), key hints panel, guide lines, named region presets, moving the selection with Space while dragging, F5 refresh, whiteboard.
 - Annotation: polyline, eraser, sequence numbers, line styles, filled shapes, moving or editing an annotation after it is drawn, the color dialog, the annotation data schema (so annotations are not stored with history or pins).
 - Pins: groups, HTML rendering, transparency (background mode), drag and drop, multi-select.
-- Other: update check, sounds, hot corners, starting as administrator.
+- Other: installing an update in place (the check only offers the release page), choosing a sound file, hot corners and tray clicks that can be customized further, tray icon styles, pin groups in the tray menu, proxy settings of its own, the legacy-bitmap clipboard option (the clipboard already gets a plain `CF_DIB` without alpha, which is the form that option is about). "Start as administrator" is written but has never been run through its confirmation prompt: automated tests must not raise one. Only the task definition was registered, read back and removed, without elevation.
 - Verification on mixed scale factors and with a full-screen foreground program.
 ## Spec items that need special care on Windows
 
@@ -134,6 +139,8 @@ pins/             manifest.json and one PNG per pin
 snips/            capture history: NNNNNN.png (the whole frozen screen) and NNNNNN.txt (its area and the selection)
 logs/             log files
 ```
+
+`update-check.txt` (the time of the last update check that got an answer, in seconds since 1970 UTC) is also there, private to Windows.
 
 A history record counts only when its `.txt` exists; it is written after the image, so an interrupted write leaves nothing that looks complete, and leftovers are removed at the next start.
 ## When the spec does not cover a case
