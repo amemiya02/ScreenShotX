@@ -201,6 +201,9 @@ Keys and defaults:
 | `maxHistoryAreas` | `8` | 1–100, regions remembered for `R` |
 | `playSoundOnCopy` | `false` | Play a sound when a capture is copied to the clipboard |
 | `playSoundOnQuickSave` | `false` | Play a sound after a quick save |
+| `crossLinesOnStart` | `false` | Show the auxiliary cross lines when a capture starts (01 section 1.13). [decision] Used on Windows only so far |
+| `crossLinesDisabled` | `false` | Tapping Alt does not toggle the cross lines. [decision] Used on Windows only so far |
+| `regionPresets` | `[]` | Named region sizes: a list of `{ "name": "…", "width": W, "height": H }`. Managed from the capture screen (01 section 1.13). [decision] Used on Windows only so far, where the sizes are physical pixels |
 | `enterAction` | `"copy"` | What Enter does in capture: `copy`, `pin`, `save`, `quickSave`, `none` |
 | `doubleClickAction` | `"copy"` | Left double-click inside the selection, same values |
 | `middleClickAction` | `"pin"` | Middle click inside the selection, same values |

@@ -120,15 +120,19 @@ Pro extensions:
 ## 2.7 ScreenShotX choices
 
 - [decision] Re-editing is built into the data model from the start (each annotation is an addressable object), rather than relying on "undo then redo". Whether the UI exposes it depends on priority, but the model takes on no debt here.
-- [decision] Annotation data is described in platform-independent JSON, with one schema shared by both platforms; capture history replay rebuilds annotations from it. The schema is not written yet; until it is, neither platform stores annotations.
+- [decision] Annotation data is described in platform-independent JSON, with one schema shared by both platforms; capture history replay rebuilds annotations from it. The schema is in 2.8.
 
 Windows, provisional until the reference product's toolbar has been observed there: [decision]
 
-- Buttons, left to right: rectangle, ellipse, line, arrow, pencil, marker, mosaic, blur, text, undo, redo, close, pin, save, copy. Each shape has its own button for now.
+- Buttons, left to right: rectangle, ellipse, line, arrow, pencil, marker, mosaic, blur, text, step number, eraser, undo, redo, close, pin, save, copy. Each shape has its own button, as on macOS; Tab switches between the two of a pair (rectangle / ellipse, line / arrow, mosaic / blur). `T`, `B` and `E` select text, pencil and eraser once a region exists.
 - Position: below the selection, right-aligned with it; above the selection if there is no room below; inside the selection's bottom-right corner if there is no room above either. It never leaves the screen that holds the selection's bottom-right corner, and it is hidden while the selection is being dragged or resized.
 - With a tool selected, dragging inside the selection draws; the selection's edges and anchors can still be dragged. Clicking the selected tool again leaves editing.
-- The second row holds eight preset swatches and the current stroke size as a number.
-- The marker is a freehand stroke five times the current stroke size at 40 % opacity.
+- The second row holds, for tools that paint, eight preset swatches and a round cell with the current color that opens the system color dialog for any other color; then the size as a number between − and + (the stroke width, or the font size for text); then, where the tool has them, the line style (solid, dashed, dotted: rectangle, ellipse, line, arrow, pencil), filled (rectangle, ellipse) and rounded corners (rectangle). The size also changes with the wheel, `1` / `2` and `[` / `]`. The color dialog has no opacity, so opacity cannot be chosen; mosaic and blur have no size.
+- Color, size, line style, filled and rounded are remembered per tool across restarts, as on macOS, and shared by the capture screen and pins. Sizes are kept in logical units and multiplied by the scale factor of the screen an annotation is drawn on.
+- Polyline (2.2): a click without a drag with the line or arrow tool starts one, each further click adds a point, and a double click, a right click, Enter or choosing another tool ends it. An arrow polyline has its head at the last point. Shift constrains each segment to 45° steps. macOS does not have polylines yet.
+- Step number and eraser as on macOS (below): a click places the next number, counting from the highest number present; the eraser is a freehand stroke that shows the unannotated picture again and is undone like any other annotation.
+- Picking an annotation up again (2.5): rectangles, ellipses, straight lines and arrows, texts and step numbers can be picked up; freehand strokes, polylines, mosaic and blur cannot. A shape just drawn stays picked up and shows handles (the corners and edge middles of a rectangle or ellipse, the two ends of a line or arrow); with a tool selected, a press on a handle resizes, a press on the picked-up shape or on another shape made with the selected tool moves it, and anything else draws a new shape. A rectangle or ellipse without a fill is taken hold of by its outline. Each move or resize is one undo step. While a shape is picked up the arrow keys move it by one pixel instead of the selection, Delete removes it, and a change of color, size, line style, filled or rounded applies to it as well. With the text tool, a double click on a text opens it for typing again; emptying it removes it. A right click first ends the shape being drawn, then lets go of the tool. The handles are never part of the picture.
+- The marker is a freehand stroke with a style of its own: yellow at 40 % opacity and 16 wide to start with (it was five times the stroke size before per-tool styles). Shift keeps it straight.
 - Mosaic and blur have the rectangle mode only. Mosaic blocks are 10 × the primary screen's scale factor and aligned to the origin of the whole desktop, so the same spot looks the same however the rectangle is drawn. Blur has a fixed strength (radius 6 × scale factor).
 - Text is typed into a native edit box so that input methods work; a click outside it or a right click ends typing.
 
@@ -143,3 +147,46 @@ macOS: [decision]
 - Stroke size, color, font size and strength are remembered per tool across restarts and are shared by the capture screen and pins.
 - Annotating a pin: Space or "Show toolbar" in the context menu opens the toolbar below the pin. Esc, Space or the toolbar's check mark ends annotation, and what was drawn then becomes part of the pin's image (together with its rotation and flips), so it survives restarts. Undo covers the current annotation session only. A pin in thumbnail mode cannot be annotated.
 - While a text annotation is being typed, `Mod+V`, `Mod+C`, `Mod+X`, `Mod+A` and `Mod+Z` act on the text.
+
+## 2.8 Annotation data
+
+[decision] The shared format for a set of annotations, used wherever annotations are stored apart from the picture they belong to (capture history on both platforms). It is the format the macOS app has written since its first version; Windows reads and writes the same. One JSON document:
+
+```json
+{
+  "version": 1,
+  "annotations": [
+    {
+      "id": "6F1C2A9E-5B7D-4C1E-9A3F-2D8E4B6A0C11",
+      "tool": "arrow",
+      "style": {
+        "color": { "red": 229, "green": 57, "blue": 53 },
+        "opacity": 1,
+        "lineWidth": 3,
+        "fontSize": 18,
+        "strength": 12
+      },
+      "points": [[40, 40], [240, 160]]
+    }
+  ]
+}
+```
+
+- `version` is 1. A reader skips a document with a version it does not know.
+- `annotations` is in drawing order: later ones are drawn over earlier ones.
+- `id`: a UUID in upper case, unique within the document.
+- `tool`: one of `rectangle`, `ellipse`, `line`, `arrow`, `pencil`, `marker`, `mosaic`, `blur`, `text`, `eraser`, `number`. A new value needs a new `version`, because a reader cannot draw a tool it does not know.
+- `style`: `color` with `red`, `green`, `blue` from 0 to 255; `opacity` from 0 to 1; `lineWidth`; `fontSize` (text); `strength` (the side of a mosaic block, or twice the blur radius). All five are always written, whatever the tool.
+- `points`: `[x, y]` pairs measured from the top-left corner of the picture the annotations belong to (the selection), x to the right and y down. Rectangle, ellipse, mosaic, blur: two opposite corners. Line and arrow: start and end, the arrow's head at the end. Pencil, marker, eraser: the points of the stroke. Text: the top-left corner of the text. Number: the centre of the circle.
+- `text`: the text of a text annotation, lines separated by `\n`; the number of a step number, as digits. Left out for other tools.
+- Units: lengths and coordinates are in the units of the platform that wrote the document: points on macOS, physical pixels on Windows. Documents are not exchanged between machines yet; when they are, a unit or scale field has to be added.
+- A step number is drawn as a filled circle with radius max(9, 3 × `lineWidth` + 3) and its number in white, or black on a light color.
+
+Additions made on Windows. Each is optional and left out at its default, so a document without them means the same as before, and a reader that does not know them still draws the shape, only plainer:
+
+- `style.lineStyle`: `"dashed"` or `"dotted"`; solid when left out.
+- `style.filled`: `true` for a rectangle or ellipse filled with its color; outlined when left out.
+- `style.cornerRadius`: the corner radius of a rectangle when greater than 0.
+- `line` and `arrow` with more than two `points` are polylines through all of them, the arrow's head at the last.
+
+Reading is lenient: unknown keys are ignored, and an annotation that cannot be used (unknown tool, no points) is skipped without failing the rest. Further additions follow the same rule: optional, with the old meaning when left out, and named here.

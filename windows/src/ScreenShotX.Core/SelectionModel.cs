@@ -31,6 +31,8 @@ public sealed class SelectionModel
     private PointI _anchor;
     private RectI _origin;
     private HitZone _zone;
+    // Where the pointer was at the last step of the drag, inside Bounds.
+    private PointI _last;
 
     public SelectionModel(RectI bounds)
     {
@@ -101,6 +103,7 @@ public sealed class SelectionModel
     public bool BeginDrag(PointI p, int tolerance)
     {
         p = ClampPoint(p);
+        _last = p;
         if (Selection is not { } s)
         {
             Drag = DragKind.Create;
@@ -118,8 +121,27 @@ public sealed class SelectionModel
         return true;
     }
 
-    public void DragTo(PointI p)
+    /// <param name="p">Where the pointer is now.</param>
+    /// <param name="moveWhole">
+    /// Space is held (spec 01 §1.4): while a selection is being drawn or resized, the pointer
+    /// carries the whole selection along instead of changing its size. Without it the drag goes
+    /// on from where the selection now is.
+    /// </param>
+    public void DragTo(PointI p, bool moveWhole = false)
     {
+        if (moveWhole && Drag is DragKind.Create or DragKind.Resize && Selection is { } current)
+        {
+            var to = ClampPoint(p);
+            int mx = Math.Clamp(to.X - _last.X, Bounds.Left - current.Left, Bounds.Right - current.Right);
+            int my = Math.Clamp(to.Y - _last.Y, Bounds.Top - current.Top, Bounds.Bottom - current.Bottom);
+            _anchor = new PointI(_anchor.X + mx, _anchor.Y + my);
+            _origin = _origin.Offset(mx, my);
+            _last = new PointI(_last.X + mx, _last.Y + my);
+            Selection = current.Offset(mx, my);
+            return;
+        }
+        if (Drag != DragKind.Move) _last = ClampPoint(p);
+
         switch (Drag)
         {
             case DragKind.Create:

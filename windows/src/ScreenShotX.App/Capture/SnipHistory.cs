@@ -5,7 +5,8 @@ namespace ScreenShotX.App.Capture;
 
 /// <summary>
 /// The record of successful captures (spec 01 §1.8): for each one the whole frozen screen as a
-/// PNG and, beside it, a small text file with the area the picture covers and the selection.
+/// PNG and, beside it, a small text file with the area the picture covers and the selection,
+/// and, when the capture was annotated, its annotations as JSON (spec 02 §2.8).
 /// The text file is written last, so a record without one is incomplete and gets cleaned up.
 /// These files show what was on the user's screen and never leave the machine.
 /// </summary>
@@ -40,7 +41,8 @@ internal static class SnipHistory
         indexFromNewest >= 0 && indexFromNewest < Entries.Count ? Entries[Entries.Count - 1 - indexFromNewest] : null;
 
     /// <summary>Adds a successful capture. The files are written in the background.</summary>
-    public static void Record(Frame frame, RectI selection)
+    /// <param name="annotations">The annotations in the shared format, measured from the selection's corner; null if there are none.</param>
+    public static void Record(Frame frame, RectI selection, string? annotations = null)
     {
         if (_directory is not { } directory) return;
         var entries = Entries;
@@ -63,6 +65,7 @@ internal static class SnipHistory
             string image = ImagePath(directory, entry.Number), temporary = image + ".tmp";
             PngWriter.Write(temporary, pixels, entry.Bounds.Width, entry.Bounds.Height);
             File.Move(temporary, image, overwrite: true);
+            if (annotations is not null) File.WriteAllText(AnnotationsPath(directory, entry.Number), annotations);
             File.WriteAllText(InfoPath(directory, entry.Number), Describe(entry));
             foreach (var old in dropped) Delete(directory, old.Number);
         });
@@ -76,12 +79,12 @@ internal static class SnipHistory
         PinStore.Enqueue(() =>
         {
             if (!System.IO.Directory.Exists(directory)) return;
-            // Every file of ours, also incomplete ones: a number, then .png, .txt or a .tmp of either.
+            // Every file of ours, also incomplete ones: a number, then .png, .txt, .json or a .tmp of one.
             foreach (string file in System.IO.Directory.GetFiles(directory))
             {
                 string name = Path.GetFileName(file);
                 int digits = name.TakeWhile(char.IsAsciiDigit).Count();
-                if (digits > 0 && Path.GetExtension(file).ToLowerInvariant() is ".png" or ".txt" or ".tmp") File.Delete(file);
+                if (digits > 0 && Path.GetExtension(file).ToLowerInvariant() is ".png" or ".txt" or ".json" or ".tmp") File.Delete(file);
             }
         });
     }
@@ -94,6 +97,24 @@ internal static class SnipHistory
         return pixels is not null && width == entry.Bounds.Width && height == entry.Bounds.Height ? pixels : null;
     }
 
+    /// <summary>The annotations stored with a record, as text in the shared format; null if it has none.</summary>
+    public static string? LoadAnnotations(Entry entry)
+    {
+        if (_directory is not { } directory) return null;
+        try
+        {
+            string path = AnnotationsPath(directory, entry.Number);
+            return File.Exists(path) ? File.ReadAllText(path) : null;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("The annotations of a capture record could not be read", ex);
+            return null;
+        }
+    }
+
+    private static string AnnotationsPath(string directory, int number) => Path.Combine(directory, $"{number:000000}.json");
+
     private static string ImagePath(string directory, int number) => Path.Combine(directory, $"{number:000000}.png");
 
     private static string InfoPath(string directory, int number) => Path.Combine(directory, $"{number:000000}.txt");
@@ -101,6 +122,7 @@ internal static class SnipHistory
     private static void Delete(string directory, int number)
     {
         File.Delete(InfoPath(directory, number));
+        File.Delete(AnnotationsPath(directory, number));
         File.Delete(ImagePath(directory, number));
     }
 
@@ -135,13 +157,14 @@ internal static class SnipHistory
                 entries.Add(new Entry(number, bounds, selection));
                 keep.Add(InfoPath(directory, number));
                 keep.Add(ImagePath(directory, number));
+                keep.Add(AnnotationsPath(directory, number));
             }
             entries.Sort((a, b) => a.Number.CompareTo(b.Number));
             foreach (string file in System.IO.Directory.GetFiles(directory))
             {
                 // Only ever touch files that look like ours.
                 string extension = Path.GetExtension(file).ToLowerInvariant();
-                if (!keep.Contains(file) && extension is ".png" or ".txt" or ".tmp") File.Delete(file);
+                if (!keep.Contains(file) && extension is ".png" or ".txt" or ".json" or ".tmp") File.Delete(file);
             }
         }
         catch (Exception ex)

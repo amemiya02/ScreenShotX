@@ -225,3 +225,13 @@ ConvertSidToStringSidW
 LocalFree
 CloseHandle
 ChangeWindowMessageFilterEx
+// Capture screen: interface elements, refresh, colour dialog, eraser
+IUIAutomation
+IUIAutomation2
+IUIAutomationElement
+IUIAutomationTreeWalker
+CoInitializeEx
+IsHungAppWindow
+DwmFlush
+ChooseColorW
+ID2D1BitmapBrush

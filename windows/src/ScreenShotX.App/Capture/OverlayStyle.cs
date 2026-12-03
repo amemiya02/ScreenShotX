@@ -41,5 +41,19 @@ internal static class OverlayStyle
     public const float MagnifierFontDip = 12f;
     public const float MagnifierInfoHeightDip = 54f;
 
+    // Key hints: one row per hint, the keys in a lighter box on the left (spec 01 §1.4).
+    public const float TipFontDip = 12f;
+    public const float TipPadDip = 8f;
+    public const float TipKeyPadDip = 5f;
+    public const float TipRowGapDip = 4f;
+    public const float TipColumnGapDip = 10f;
+    public const float TipMarginDip = 12f;
+    public const float TipKeyBackAlpha = 0.18f;
+
+    // The short notice near the top of the screen.
+    public const float NoticeFontDip = 14f;
+
+    public const float CrossLineAlpha = 0.85f;
+
     public static int Px(float dip, float scale) => Math.Max(1, (int)MathF.Round(dip * scale));
 }

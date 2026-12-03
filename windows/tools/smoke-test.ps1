@@ -95,7 +95,7 @@ $editorSource = Join-Path $PSScriptRoot '..\src\ScreenShotX.App\Capture\Annotati
 $script:ToolbarButtons = if ((Test-Path $editorSource) -and ((Get-Content $editorSource -Raw) -match '(?s)enum ToolbarButton\s*\{(.*?)\}')) {
     @($Matches[1] -split ',' | ForEach-Object { ($_ -replace '//.*', '').Trim() } | Where-Object { $_ })
 } else {
-    @('Rectangle', 'Ellipse', 'Line', 'Arrow', 'Pen', 'Marker', 'Mosaic', 'Blur', 'Text', 'Undo', 'Redo', 'Cancel', 'Pin', 'Save', 'Copy')
+    @('Rectangle', 'Ellipse', 'Line', 'Arrow', 'Pen', 'Marker', 'Mosaic', 'Blur', 'Text', 'Number', 'Eraser', 'Undo', 'Redo', 'Cancel', 'Pin', 'Save', 'Copy')
 }
 # Centre of a toolbar button for a selection whose bottom-right corner (exclusive) is at x, y, at
 # 100 % scale. As in ToolbarLayout.Compute: one row right-aligned under the selection, buttons of
@@ -159,6 +159,59 @@ try {
         Check 'Esc again cancels the capture' (Wait { -not (OverlayUp) })
     }
 
+    # 4a. Space hides the toolbar; F5 freezes the screen again and the capture goes on.
+    if (StartCapture) {
+        # Alt pressed and let go on its own: lines across the screen through the pointer.
+        [In]::Move(900, 500); Start-Sleep -Milliseconds 120
+        Shot 'e2e-lines-off'
+        if (OursInFront) { [In]::Key(0x12) }
+        Start-Sleep -Milliseconds 200
+        Shot 'e2e-lines-on'
+        $off = "$(Px 'e2e-lines-off' 300 500 1) $(Px 'e2e-lines-off' 900 200 1)"; $on = "$(Px 'e2e-lines-on' 300 500 1) $(Px 'e2e-lines-on' 900 200 1)"
+        Check 'tapping Alt shows the cross lines through the pointer' ((OverlayUp) -and (($on -split ' ')[0] -ne ($off -split ' ')[0]) -and (($on -split ' ')[1] -ne ($off -split ' ')[1])) "$off -> $on"
+        if (OursInFront) { [In]::Key(0x12) }
+        Start-Sleep -Milliseconds 200
+        Shot 'e2e-lines-off-again'
+        Check 'tapping it again takes them away' ("$(Px 'e2e-lines-off-again' 300 500 1) $(Px 'e2e-lines-off-again' 900 200 1)" -eq $off)
+        Drag 700 400 1100 700
+        Shot 'e2e-toolbar'
+        $b = ToolbarButtonCentre 'Copy' 1101 701
+        # A row of pixels across the button: with the toolbar up it holds the button's icon.
+        $bar = Px 'e2e-toolbar' ($b[0] - 15) $b[1] 30
+        if (OursInFront) { [In]::Key(0x20) }
+        Start-Sleep -Milliseconds 200
+        Shot 'e2e-toolbar-hidden'
+        Check 'Space hides the toolbar' ((Px 'e2e-toolbar-hidden' ($b[0] - 15) $b[1] 30) -ne $bar)
+        if (OursInFront) { [In]::Key(0x20) }
+        Start-Sleep -Milliseconds 150
+        if (OursInFront) { [In]::Key(0x74) }
+        Check 'F5 refreshes and the capture UI is back in front' (Wait { (OverlayUp) -and (OursInFront) -and [bool](NewLog | Select-String 'Capture refreshed') })
+        # P opens the region presets; the last item saves the current size under a name typed in a box.
+        if (OursInFront) { [In]::KeyNoScan(0x50) }
+        Check 'P opens the region preset menu' (Wait { [W]::VisibleCount('#32768') -gt 0 })
+        [In]::Key(0x26); Start-Sleep -Milliseconds 80; [In]::Key(0x0D)
+        Check 'saving a preset asks for its name' (Wait { [W]::HasChild('ScreenShotX.Overlay', 'Edit') })
+        [In]::Key(0x0D)
+        Check 'Enter saves it to the settings' (Wait { (Get-Content "$Dir\settings.json" -Raw) -match '"name":\s*"401 × 301"' })
+        Check 'and the capture goes on' ((OverlayUp) -and -not ([W]::HasChild('ScreenShotX.Overlay', 'Edit')))
+        if (OursInFront) { [In]::Key(0x1B) }
+        Check 'Esc cancels after the refresh' (Wait { -not (OverlayUp) })
+    }
+
+    # 4b. The whiteboard from the command line: white screen, the pen draws, Esc twice leaves.
+    Start-Process $Exe -ArgumentList 'whiteboard' -Wait
+    if (Wait { (OverlayUp) -and (OursInFront) }) {
+        Drag 500 400 700 400
+        Shot 'e2e-whiteboard'
+        $paper = Px 'e2e-whiteboard' 600 300 1; $stroke = Px 'e2e-whiteboard' 600 400 1
+        Check 'the whiteboard is white and the pen draws on it' (($paper -eq 'FFFFFF') -and ($stroke -eq 'E53935')) "$paper, $stroke"
+        if (OursInFront) { [In]::Key(0x1B) }
+        Start-Sleep -Milliseconds 150
+        Check 'one Esc does not leave the whiteboard' (OverlayUp)
+        if (OursInFront) { [In]::Key(0x1B) }
+        Check 'a second Esc right after does' (Wait { -not (OverlayUp) })
+    } else { Check 'the whiteboard command opens the whiteboard' $false ([W]::ForegroundClass()) }
+
     # 5. Draw with the rectangle tool by clicking its toolbar button, undo with Ctrl+Z, pin with Ctrl+T.
     if (StartCapture) {
         Drag 700 400 1100 700
@@ -167,12 +220,22 @@ try {
         [In]::Move($bx, $by); Start-Sleep -Milliseconds 80; [In]::LDown(); Start-Sleep -Milliseconds 50; [In]::LUp(); Start-Sleep -Milliseconds 120
         Drag 760 460 900 560
         Shot 'e2e-annotated'
-        $edge = Px 'e2e-annotated' 830 460 1
+        # Not the middle of the edge: the new rectangle stays picked up and has a handle there.
+        $edge = Px 'e2e-annotated' 800 460 1
         Check 'a rectangle drawn with the mouse shows in the palette colour' ($edge -eq 'E53935') $edge
+        # Picked up by its edge (not at the middle, where the handle resizes) and dragged 40 px to the right: it moves, no second one is drawn.
+        Drag 760 490 800 490
+        Shot 'e2e-moved'
+        $was = Px 'e2e-moved' 760 490 1; $now = Px 'e2e-moved' 800 490 1
+        Check 'dragging the rectangle by its edge moves it' (($now -eq 'E53935') -and ($was -ne 'E53935')) "$was -> $now"
+        if (OursInFront) { [In]::Combo(0x11, 0x5A) }
+        Start-Sleep -Milliseconds 200
+        Shot 'e2e-unmoved'
+        Check 'Ctrl+Z takes the move back' ((Px 'e2e-unmoved' 760 490 1) -eq 'E53935')
         if (OursInFront) { [In]::Combo(0x11, 0x5A) }
         Start-Sleep -Milliseconds 200
         Shot 'e2e-undone'
-        Check 'Ctrl+Z removes it' ((Px 'e2e-undone' 830 460 1) -ne 'E53935')
+        Check 'Ctrl+Z again removes it' ((Px 'e2e-undone' 800 460 1) -ne 'E53935')
         if (OursInFront) { [In]::Combo(0x11, 0x54) }
         Check 'Ctrl+T pins and ends the capture' (Wait { (-not (OverlayUp)) -and ([W]::VisibleCount('ScreenShotX.Pin') -eq 1) })
     }

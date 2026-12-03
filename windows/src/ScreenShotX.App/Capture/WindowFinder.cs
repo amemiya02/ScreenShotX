@@ -12,10 +12,16 @@ namespace ScreenShotX.App.Capture;
 internal sealed unsafe class WindowFinder
 {
     [ThreadStatic] private static List<RectI>? _collecting;
+    [ThreadStatic] private static List<HWND>? _collectingHandles;
 
     private readonly List<RectI> _windows;
+    private readonly List<HWND> _handles;
 
-    private WindowFinder(List<RectI> windows) => _windows = windows;
+    private WindowFinder(List<RectI> windows, List<HWND> handles)
+    {
+        _windows = windows;
+        _handles = handles;
+    }
 
     public int Count => _windows.Count;
 
@@ -25,7 +31,9 @@ internal sealed unsafe class WindowFinder
     public static WindowFinder Snapshot()
     {
         var list = new List<RectI>(64);
+        var handles = new List<HWND>(64);
         _collecting = list;
+        _collectingHandles = handles;
         try
         {
             PInvoke.EnumWindows(&Callback, default);
@@ -33,8 +41,9 @@ internal sealed unsafe class WindowFinder
         finally
         {
             _collecting = null;
+            _collectingHandles = null;
         }
-        return new WindowFinder(list);
+        return new WindowFinder(list, handles);
     }
 
     /// <summary>
@@ -49,6 +58,14 @@ internal sealed unsafe class WindowFinder
             var clipped = w.Intersect(monitor);
             if (!clipped.IsEmpty) return clipped;
         }
+        return null;
+    }
+
+    /// <summary>The frontmost window containing the point, for looking inside it (spec 01 §1.5).</summary>
+    public HWND? HandleAt(PointI p)
+    {
+        for (int i = 0; i < _windows.Count; i++)
+            if (_windows[i].Contains(p)) return _handles[i];
         return null;
     }
 
@@ -98,7 +115,11 @@ internal sealed unsafe class WindowFinder
         }
 
         var rect = RectI.FromEdges(r.left, r.top, r.right, r.bottom);
-        if (rect.Width > 1 && rect.Height > 1) _collecting?.Add(rect);
+        if (rect.Width > 1 && rect.Height > 1 && _collecting is { } list)
+        {
+            list.Add(rect);
+            _collectingHandles?.Add(hwnd);
+        }
         return true;
     }
 }

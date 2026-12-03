@@ -41,7 +41,7 @@ internal sealed partial class CaptureSession
     /// selection and hides while the selection is being dragged.
     /// </summary>
     public ToolbarLayout? ToolbarLayout =>
-        Editor is { } editor && Model is { Selection: { } s, Drag: DragKind.None }
+        Editor is { } editor && !_toolbarHidden && Model is { Selection: { } s, Drag: DragKind.None }
             ? editor.Layout(s, MonitorAt(new PointI(s.Right - 1, s.Bottom - 1)))
             : null;
 
@@ -56,7 +56,7 @@ internal sealed partial class CaptureSession
     /// and while one is being drawn or resized (spec 01 §1.6).
     /// </summary>
     public bool MagnifierVisible =>
-        Model is { } m && (_altDown || (_editingPin is null && (m.Selection is null || m.Drag is DragKind.Create or DragKind.Resize)));
+        Model is { } m && !_whiteboard && (_altDown || (_editingPin is null && (m.Selection is null || m.Drag is DragKind.Create or DragKind.Resize)));
 
     /// <summary>Recent trigger-to-ready times in milliseconds, for the log and the self-test.</summary>
     public List<double> ReadyTimes { get; } = new();
@@ -122,8 +122,11 @@ internal sealed partial class CaptureSession
         long t1 = Stopwatch.GetTimestamp();
 
         Model = new SelectionModel(bounds);
-        Editor = new AnnotationEditor();
+        Editor = NewEditor();
         Regions.Rewind();
+        // Tab switches between the two during the capture; the setting says which it starts with (spec 01 §1.5).
+        _elementMode = AppSettings.Current.DetectElements;
+        CrossLines = AppSettings.Current.CrossLinesOnStart && !AppSettings.Current.CrossLinesDisabled;
         UpdateHover();
         _pendingOutputs = command?.Outputs ?? CaptureOutputs.None;
         _pendingFiles = command?.Files ?? [];
@@ -203,7 +206,7 @@ internal sealed partial class CaptureSession
         _editingPin = pin;
         Model = new SelectionModel(bounds);
         Model.Select(area);
-        Editor = new AnnotationEditor();
+        Editor = NewEditor();
         try
         {
             foreach (var w in _windows) w.Show(Frame);
@@ -401,12 +404,17 @@ internal sealed partial class CaptureSession
         pixels = [];
         selection = default;
         CommitText();
+        Editor?.FinishPending();
         if (Frame is null || Model?.Selection is not { } sel) return false;
         pixels = Editor is { HasContent: true } editor ? editor.Compose(Frame, sel, PrimaryScale) : Frame.CopyOpaque(sel);
         selection = sel;
-        bool isCapture = _editingPin is null;
-        // A replayed capture is in the record already.
-        if (isCapture && _historyIndex == -1) SnipHistory.Record(Frame, sel);
+        // A pin being annotated and the whiteboard are not captures: no record, no remembered region.
+        bool isCapture = _editingPin is null && !_whiteboard;
+        // The record holds the picture without the annotations, and the annotations beside it
+        // (spec 02 §2.8), so a replay can change them. A replayed capture that is used again
+        // leaves a record of its own.
+        if (isCapture)
+            SnipHistory.Record(Frame, sel, Editor is { HasContent: true } drawn ? AnnotationJson.Write(drawn.Document.Items, new PointF2(sel.Left, sel.Top)) : null);
         Finish();
         if (isCapture)
         {
@@ -426,32 +434,48 @@ internal sealed partial class CaptureSession
     {
         if (Model is null || Editor is not { } editor) return;
         Cursor = p;
+        _altTap = false;
 
         // A click anywhere else finishes the text being typed.
         if (CommitText()) return;
 
         if (ToolbarLayout is { } layout && layout.Bar.Contains(p))
         {
-            int button = layout.ButtonAt(p), swatch = layout.SwatchAt(p);
+            int button = layout.ButtonAt(p), swatch = layout.SwatchAt(p), option = layout.OptionAt(p);
             if (button >= 0) Press(AnnotationEditor.Buttons[button]);
-            else if (swatch >= 0) editor.Color = AnnotationEditor.Palette[swatch];
+            else if (swatch >= 0) editor.SetColor(AnnotationEditor.Palette[swatch]);
+            else if (option >= 0) PressOption(editor.Options[option], window);
             InvalidateAll();
             return;
         }
 
-        // With a tool selected, dragging inside the selection draws instead of moving it;
-        // the edges and corners still resize.
-        if (editor.Tool is { } tool && Model.Selection is { } sel && Model.HitTest(p, GrabRadius(p)) == HitZone.Inside)
+        // The size label opens the list of region presets (spec 01 §1.13).
+        if (editor.Tool is null && !FixedRegion && Model.HasSelection && SizeLabel is { } label && label.Contains(p))
         {
-            float scale = MonitorAt(p).Scale;
-            if (tool == AnnotationKind.Text)
+            ShowPresetMenu(window);
+            return;
+        }
+
+        // With a tool selected, a press inside the selection draws, or picks up an annotation
+        // made with that tool, instead of moving the selection; its edges and corners still resize.
+        if (editor.Tool is { } tool && Model.Selection is { } sel && (_whiteboard ? sel.Contains(p) : Model.HitTest(p, GrabRadius(p)) == HitZone.Inside))
+        {
+            bool held = false;
+            if (editor.InPolyline) editor.AddPolylinePoint(p, Down(VIRTUAL_KEY.VK_SHIFT));
+            else if (editor.BeginEdit(p)) held = true;
+            else if (tool == AnnotationKind.Text)
             {
-                window.StartTextInput(p, OverlayStyle.Px(AnnotationEditor.FontDip, scale), editor.Color, sel.Intersect(window.Monitor.Bounds));
-                _textOwner = window;
+                editor.Deselect();
+                OpenTextBox(window, p, null);
             }
+            else if (tool == AnnotationKind.Number) editor.PlaceNumber(p);
             else
             {
-                editor.BeginDraft(p, scale);
+                editor.BeginDraft(p);
+                held = true;
+            }
+            if (held)
+            {
                 _captureOwner = window;
                 PInvoke.SetCapture(window.Handle);
             }
@@ -459,8 +483,8 @@ internal sealed partial class CaptureSession
             return;
         }
 
-        // A pin being annotated keeps its place and size.
-        if (_editingPin is not null) return;
+        // A pin being annotated and the whiteboard keep their place and size.
+        if (FixedRegion) return;
         if (!Model.BeginDrag(p, GrabRadius(p))) return;
         _captureOwner = window;
         PInvoke.SetCapture(window.Handle);
@@ -472,6 +496,12 @@ internal sealed partial class CaptureSession
         if (Model is null || p == Cursor) return;
         Cursor = p;
 
+        if (Editor is { IsDragging: true } moving)
+        {
+            moving.DragEdit(p, Down(VIRTUAL_KEY.VK_SHIFT));
+            InvalidateAll();
+            return;
+        }
         if (Editor is { Draft: not null } editor)
         {
             editor.UpdateDraft(p, Down(VIRTUAL_KEY.VK_SHIFT));
@@ -481,19 +511,31 @@ internal sealed partial class CaptureSession
 
         bool magnifier = MagnifierVisible;
         var before = Model.Shown;
-        if (Model.Drag != DragKind.None) Model.DragTo(p);
+        // With Space held the pointer carries the selection being drawn or resized (spec 01 §1.4).
+        if (Model.Drag != DragKind.None) Model.DragTo(p, _spaceDown);
         else UpdateHover();
 
-        // The magnifier follows the pointer, so while it is up every move needs a repaint.
-        if (magnifier || MagnifierVisible || Model.Shown != before) InvalidateAll();
+        // The magnifier and the cross lines follow the pointer, so while one is up every move
+        // needs a repaint; so does the pointer coming near the key hints, which then step aside.
+        if (magnifier || MagnifierVisible || CrossLines || Model.Shown != before || NearKeyTips(p)) InvalidateAll();
     }
 
     public void OnLeftUp(PointI p)
     {
-        if (Editor is { Draft: not null } editor)
+        if (Editor is { IsDragging: true } moving)
+        {
+            moving.DragEdit(p, Down(VIRTUAL_KEY.VK_SHIFT));
+            moving.EndEdit();
+            _captureOwner = null;
+            PInvoke.ReleaseCapture();
+            InvalidateAll();
+            return;
+        }
+        if (Editor is { Draft: not null, InPolyline: false } editor)
         {
             editor.UpdateDraft(p, Down(VIRTUAL_KEY.VK_SHIFT));
-            editor.CommitDraft();
+            // A click without a drag with the line or arrow tool starts a polyline, which stays in the making.
+            editor.EndDraftDrag();
             _captureOwner = null;
             PInvoke.ReleaseCapture();
             InvalidateAll();
@@ -515,6 +557,23 @@ internal sealed partial class CaptureSession
     /// <summary>Double-click inside the selection copies it (spec 01 §1.2).</summary>
     public void OnLeftDoubleClick(PointI p)
     {
+        if (Editor is { } editor)
+        {
+            // The double click ends the polyline; its first click has placed the last point.
+            if (editor.InPolyline)
+            {
+                editor.FinishPolyline();
+                InvalidateAll();
+                return;
+            }
+            // With the text tool, a double click on a text opens it for typing again.
+            if (editor.Tool == AnnotationKind.Text && Model?.Selection is { } area && area.Contains(p) && editor.BeginRetype(p) is { } text)
+            {
+                OpenTextBox(WindowAt(p), new PointI((int)text.Points[0].X - OverlayWindow.EditInsetX, (int)text.Points[0].Y - OverlayWindow.EditInsetY), text);
+                InvalidateAll();
+                return;
+            }
+        }
         if (Model?.Selection is { } sel && sel.Contains(p)) Perform(AppSettings.Current.DoubleClickAction);
     }
 
@@ -528,8 +587,7 @@ internal sealed partial class CaptureSession
     public void OnWheel(double notches)
     {
         if (Editor is not { Tool: not null } editor || !AppSettings.Current.WheelChangesStrokeWidth) return;
-        editor.StrokeDip = Math.Clamp(editor.StrokeDip + (float)Math.Round(notches),
-            AnnotationEditor.MinStrokeDip, AnnotationEditor.MaxStrokeDip);
+        editor.StepSize((int)Math.Round(notches));
         InvalidateAll();
     }
 
@@ -538,9 +596,37 @@ internal sealed partial class CaptureSession
     {
         if (_textOwner is not { } owner) return false;
         _textOwner = null;
-        if (owner.EndTextInput() is { } typed) Editor?.AddText(typed.Text, typed.TopLeft, typed.FontPx);
+        bool naming = owner.IsNameInput;
+        if (owner.EndTextInput() is { } typed)
+        {
+            if (naming) SavePreset(typed.Text);
+            else Editor?.AddText(typed.Text, typed.TopLeft, typed.FontPx);
+        }
         InvalidateAll();
         return true;
+    }
+
+    /// <summary>Esc in the box that asks for a preset's name: nothing is saved.</summary>
+    public void CancelTextInput()
+    {
+        if (_textOwner is not { IsNameInput: true } owner)
+        {
+            CommitText();
+            return;
+        }
+        _textOwner = null;
+        owner.EndTextInput();
+        InvalidateAll();
+    }
+
+    /// <summary>Opens the edit box for a new text at p, or for typing an existing text annotation again.</summary>
+    private void OpenTextBox(OverlayWindow window, PointI p, Annotation? existing)
+    {
+        if (Editor is not { } editor || Model?.Selection is not { } sel) return;
+        int fontPx = existing is null ? editor.FontPx(MonitorAt(p).Scale) : Math.Max(1, (int)MathF.Round(existing.FontSize));
+        window.StartTextInput(p, fontPx, existing?.Color ?? editor.Color, sel.Intersect(window.Monitor.Bounds), existing?.Text);
+        _textOwner = window;
+        _spaceDown = false;
     }
 
     /// <summary>A toolbar button was pressed, or its keyboard shortcut was used.</summary>
@@ -550,8 +636,8 @@ internal sealed partial class CaptureSession
         CommitText();
         switch (button)
         {
-            case ToolbarButton.Undo: editor.Document.Undo(); break;
-            case ToolbarButton.Redo: editor.Document.Redo(); break;
+            case ToolbarButton.Undo: editor.Undo(); break;
+            case ToolbarButton.Redo: editor.Redo(); break;
             case ToolbarButton.Cancel: Cancel("toolbar"); return;
             case ToolbarButton.Pin: PinSelection(); return;
             case ToolbarButton.Save: SaveSelectionAs(); return;
@@ -559,7 +645,7 @@ internal sealed partial class CaptureSession
             default:
                 // Pressing the selected tool again leaves annotating.
                 var tool = AnnotationEditor.ToolOf(button);
-                editor.Tool = editor.Tool == tool ? null : tool;
+                editor.SelectTool(editor.Tool == tool ? null : tool);
                 break;
         }
         InvalidateAll();
@@ -567,7 +653,12 @@ internal sealed partial class CaptureSession
 
     public void OnCaptureLost()
     {
-        Editor?.CancelDraft();
+        if (Editor is { } editor)
+        {
+            // A polyline is laid out click by click, without the mouse being held.
+            if (!editor.InPolyline) editor.CancelDraft();
+            editor.CancelEdit();
+        }
         _captureOwner = null;
         Model?.EndDrag();
     }
@@ -575,16 +666,31 @@ internal sealed partial class CaptureSession
     /// <summary>Right click: back to choosing when there is a selection, leave when there is none (spec 01 §1.3).</summary>
     public void OnRightClick()
     {
+        _altTap = false;
         if (Model is null) return;
         if (Model.Drag != DragKind.None) return;
         // While annotating, a right click ends what is being edited, then the tool (spec 02 §2.1).
         if (CommitText()) return;
-        if (Editor is { Tool: not null } editor)
+        if (Editor is { } editor)
         {
-            editor.Tool = null;
-            InvalidateAll();
-            return;
+            // The shape in the making is finished first (spec 02 §2.1), a polyline above all.
+            if (editor.Draft is not null || editor.IsDragging)
+            {
+                editor.FinishPending();
+                InvalidateAll();
+                return;
+            }
+            if (editor.Tool is not null)
+            {
+                // The whiteboard keeps its tool: there a right click only lets go of what was picked up.
+                if (_whiteboard) editor.Deselect();
+                else editor.SelectTool(null);
+                InvalidateAll();
+                return;
+            }
         }
+        // A right click does not leave the whiteboard (spec 01 §1.9).
+        if (_whiteboard) return;
         if (_editingPin is not null)
         {
             Cancel("right click");
@@ -605,15 +711,35 @@ internal sealed partial class CaptureSession
     {
         if (!IsActive || Model is not { } model) return;
         bool ctrl = Down(VIRTUAL_KEY.VK_CONTROL), shift = Down(VIRTUAL_KEY.VK_SHIFT);
+        // Alt pressed and let go on its own toggles the cross lines; with another key it does not.
+        _altTap = false;
 
         switch (key)
         {
-            case VIRTUAL_KEY.VK_ESCAPE: Cancel("Esc"); return;
-            case VIRTUAL_KEY.VK_RETURN: Perform(AppSettings.Current.EnterAction); return;
+            case VIRTUAL_KEY.VK_ESCAPE:
+                if (_whiteboard && !ConfirmEscape()) return;
+                Cancel("Esc");
+                return;
+            case VIRTUAL_KEY.VK_RETURN:
+                // Enter first ends a polyline being laid out (spec 02 §2.7); only then is it the output key.
+                if (Editor is { InPolyline: true } laying)
+                {
+                    laying.FinishPolyline();
+                    InvalidateAll();
+                    return;
+                }
+                Perform(AppSettings.Current.EnterAction);
+                return;
             case VIRTUAL_KEY.VK_INSERT when ctrl: CopySelection(); return;
             case VIRTUAL_KEY.VK_SPACE:
-                // Space takes the highlighted area (spec 01 §1.4).
-                if (model.AdoptHover()) InvalidateAll();
+                if (!isRepeat) OnSpace();
+                return;
+            case VIRTUAL_KEY.VK_TAB:
+                if (!isRepeat) OnTab();
+                return;
+            case VIRTUAL_KEY.VK_F5: Refresh(); return;
+            case VIRTUAL_KEY.VK_DELETE:
+                if (Editor?.DeleteSelected() == true) InvalidateAll();
                 return;
             case VIRTUAL_KEY.VK_SHIFT:
                 // While the magnifier is up, Shift switches the colour format (spec 01 §1.6).
@@ -634,9 +760,9 @@ internal sealed partial class CaptureSession
             switch (scanCode)
             {
                 // Mod+Z undo, Ctrl+Y redo, Ctrl+Shift+Z clear all annotations (spec 02 §2.5).
-                case ScanZ when shift: Editor?.Document.ClearAll(); InvalidateAll(); break;
-                case ScanZ: Editor?.Document.Undo(); InvalidateAll(); break;
-                case ScanY: Editor?.Document.Redo(); InvalidateAll(); break;
+                case ScanZ when shift: Editor?.ClearAll(); InvalidateAll(); break;
+                case ScanZ: Editor?.Undo(); InvalidateAll(); break;
+                case ScanY: Editor?.Redo(); InvalidateAll(); break;
                 case ScanC: CopySelection(); break;
                 case ScanT: PinSelection(); break;
                 case ScanS when shift: QuickSaveSelection(); break;
@@ -655,6 +781,8 @@ internal sealed partial class CaptureSession
             case ScanD: MovePointer(1, 0); break;
             case ScanT when model.HasSelection: Press(ToolbarButton.Text); break;
             case ScanB when model.HasSelection: Press(ToolbarButton.Pen); break;
+            case ScanE when model.HasSelection: Press(ToolbarButton.Eraser); break;
+            case ScanP: ShowPresetMenu(WindowAt(Cursor)); break;
             case ScanR: ReuseRegion(backward: shift); break;
             case ScanV: CopySelectionSize(); break;
             case ScanComma: StepHistory(older: true); break;
@@ -663,6 +791,15 @@ internal sealed partial class CaptureSession
             case ScanGrave:
             case Scan1 when shift:
                 TogglePointer();
+                break;
+            // 1 / 2 and [ / ] change the size while a tool is selected (spec 02 §2.3).
+            case Scan1 or ScanLeftBracket when Editor is { Tool: not null }:
+                Editor.StepSize(-1);
+                InvalidateAll();
+                break;
+            case Scan2 or ScanRightBracket when Editor is { Tool: not null }:
+                Editor.StepSize(1);
+                InvalidateAll();
                 break;
             case ScanC when MagnifierVisible:
                 // C copies the colour under the pointer as text (spec 01 §1.6).
@@ -677,6 +814,8 @@ internal sealed partial class CaptureSession
     /// <summary>Another program's window was activated: cancel the capture (spec 01 §1.3).</summary>
     public void OnAppDeactivated()
     {
+        // F5 takes the capture windows away for a moment, which also looks like this.
+        if (_refreshing) return;
         if (AppSettings.Current.CancelOnDeactivate) Cancel("another program was activated");
     }
 
@@ -687,10 +826,28 @@ internal sealed partial class CaptureSession
         {
             id = PInvoke.IDC_ARROW;
         }
+        else if (Editor is { Tool: null } && !FixedRegion && Model is { HasSelection: true, Drag: DragKind.None } && SizeLabel is { } label && label.Contains(p))
+        {
+            id = PInvoke.IDC_HAND;
+        }
+        else if (Model is { HasSelection: true, Drag: DragKind.None } && Editor is { IsDragging: false } annotating && annotating.GripAt(p) is { } hit)
+        {
+            // Over an annotation that a press would pick up, or one of its handles.
+            id = hit.Grip switch
+            {
+                AnnotationGrip.Body => PInvoke.IDC_SIZEALL,
+                AnnotationGrip.Left or AnnotationGrip.Right => PInvoke.IDC_SIZEWE,
+                AnnotationGrip.Top or AnnotationGrip.Bottom => PInvoke.IDC_SIZENS,
+                AnnotationGrip.TopLeft or AnnotationGrip.BottomRight => PInvoke.IDC_SIZENWSE,
+                AnnotationGrip.TopRight or AnnotationGrip.BottomLeft => PInvoke.IDC_SIZENESW,
+                _ => PInvoke.IDC_CROSS,
+            };
+        }
         else if (Model is { HasSelection: true } model)
         {
             id = model.HitTest(p, GrabRadius(p)) switch
             {
+                _ when _whiteboard => PInvoke.IDC_CROSS,
                 _ when _editingPin is not null => Editor?.Tool is null ? PInvoke.IDC_ARROW : PInvoke.IDC_CROSS,
                 HitZone.Inside => Editor?.Tool is null ? PInvoke.IDC_SIZEALL : PInvoke.IDC_CROSS,
                 HitZone.Left or HitZone.Right => PInvoke.IDC_SIZEWE,
@@ -714,7 +871,13 @@ internal sealed partial class CaptureSession
     /// <summary>Arrow keys: move the selection; with Mod grow that edge, with Shift shrink it (spec 01 §1.4).</summary>
     private void Arrow(HitZone edge, int dx, int dy, bool ctrl, bool shift)
     {
-        if (Model is not { HasSelection: true } model || _editingPin is not null) return;
+        // An annotation that is picked up takes the plain arrow keys (spec 02 §2.2).
+        if (!ctrl && !shift && Editor?.NudgeSelected(dx, dy) == true)
+        {
+            InvalidateAll();
+            return;
+        }
+        if (Model is not { HasSelection: true } model || FixedRegion) return;
         if (ctrl) model.MoveEdge(edge, 1);
         else if (shift) model.MoveEdge(edge, -1);
         else model.Nudge(dx, dy);
@@ -731,17 +894,21 @@ internal sealed partial class CaptureSession
     /// <summary>Mod+A: the screen the pointer is on, then all screens, alternating (spec 01 §1.4).</summary>
     private void SelectScreen()
     {
-        if (Model is not { } model || _editingPin is not null) return;
+        if (Model is not { } model || FixedRegion) return;
         var screen = MonitorAt(Cursor).Bounds;
         model.Select(model.Selection == screen ? model.Bounds : screen);
         InvalidateAll();
     }
 
-    private void UpdateHover()
+    /// <param name="ask">Whether to ask again for the interface element under the pointer; false when its answer has just come in.</param>
+    private void UpdateHover(bool ask = true)
     {
         if (Model is not { } model) return;
-        model.SetHover(AppSettings.Current.DetectWindows ? _finder?.WindowAt(Cursor, MonitorAt(Cursor).Bounds) : null);
+        var window = AppSettings.Current.DetectWindows ? _finder?.WindowAt(Cursor, MonitorAt(Cursor).Bounds) : null;
+        model.SetHover(_elementMode && model is { HasSelection: false, Drag: DragKind.None } ? ElementUnderPointer(window, ask) : window);
     }
+
+    private AnnotationEditor NewEditor() => new() { ScaleAt = p => MonitorAt(p).Scale };
 
     private int GrabRadius(PointI p) => OverlayStyle.Px(OverlayStyle.GrabDip, Monitors.ScaleAt(_monitors, p));
 
@@ -763,6 +930,8 @@ internal sealed partial class CaptureSession
         _pendingFiles = [];
         _finder = null;
         _altDown = false;
+        ResetExtras();
+        AnnotationEditor.SaveStyles();
         ReleasePointer();
         ForgetHistoryFrame();
         foreach (var w in _windows) w.Hide();

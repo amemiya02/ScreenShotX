@@ -104,6 +104,7 @@ The same key means different things in different states. Implement it as a layer
 - Tab: before the selection is set, toggles window / element detection; while annotating, toggles the shape.
 - Space: confirms the area while auto-highlighting; moves the selection while dragging it; otherwise shows / hides the toolbar.
 - Alt: a single press toggles auxiliary lines, and it is also the key that shows the magnifier. How the two coexist [to verify].
+- [decision] Windows: Alt held shows the magnifier; Alt pressed and released on its own within 0.4 s toggles the auxiliary lines (01 section 1.13). `P` opens the region presets, `E` selects the eraser, F5 refreshes, Delete removes the annotation picked up, and the arrow keys move it instead of the selection.
 
 ## 4.4 Command-line interface
 
@@ -242,8 +243,8 @@ Rules:
 - [decision] `restore-pins` and the `group` commands work on both platforms. `group new` with a name that is empty or taken, and `group switch`, `close` or `rename` with a name that does not exist (or `close` of the last group), change nothing; Windows writes the reason to the log and the exit code stays 0, since the command was delivered. `group close` from the command line does not ask. `clear-group` destroys the pins of the current group only, closed ones included.
 - [decision] Windows: the `switchGroup` hotkey (`Mod+F3`) does what `group next` does; with a single group it only shows a hint.
 - [decision] Windows: an instance that runs as administrator takes commands only from callers that are elevated too; from an ordinary process the invocation exits with code 1 and a message. Otherwise any program could have an administrator's process write files where it may not itself.
-- Implemented on macOS only so far: `whiteboard`, and the output targets `ocr` and `print`.
 - [decision] `custom-capture` opens a small dialog (one at most; asking again brings it to the front) and, when it is confirmed, runs a `capture` with what was entered: the kind of region (position and size, a size at the pointer, the display under the pointer, all displays, the active window, or "choose on screen"; Windows also offers the region of the last capture), the numbers that kind needs, a delay in seconds, and "copy at once", which adds the clipboard as output target so that no capture screen is shown. Position and size start with the region of the last successful capture. The dialog steps aside before the screen is frozen and gives the focus back to the window that had it, so "the active window" is the one the user was working in. A value that cannot be used is pointed out and the dialog stays open. Windows: the numbers are whole physical pixels, as on the command line; the delay accepts `.` or `,` as decimal mark.
+- Every command in the list is implemented on both platforms. Implemented on macOS only so far: the output targets `ocr` and `print`.
 - Not implemented yet on either platform: run an external command, wait for annotation, "only mark as successful", color picking as a command, barcodes from an image file, a blocking option, popping up the tray menu.
 
 Hotkey actions and their setting keys: `capture` (F1), `captureAndCopy` (`Mod+F1`), `customCapture` (Shift+F1), `pin` (F3), `togglePins` (Shift+F3), `switchGroup` (`Mod+F3`), `toggleClickThrough` (unset). [decision] Both platforms register all of them.

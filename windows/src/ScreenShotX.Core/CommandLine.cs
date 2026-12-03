@@ -106,6 +106,8 @@ public sealed record CustomCaptureCommand : Command;
 
 /// <summary>Look for a newer release and always answer (spec 06 §6.7).</summary>
 public sealed record CheckUpdatesCommand : Command;
+/// <summary>A blank screen to draw on (spec 01 §1.9).</summary>
+public sealed record WhiteboardCommand : Command;
 
 public sealed record QuitCommand : Command;
 
@@ -136,6 +138,7 @@ public static class CommandLine
             -o, --output TARGETS          clipboard | pin | quick-save | file-dialog | file:PATH
                                           Several targets joined with ';'
           custom-capture                  Ask for a region and a delay, then capture
+          whiteboard                      A blank screen to draw on
           pin                             Pin the clipboard content
             --text TEXT                   Pin this text instead
             --file PATH [PATH...]         Pin these image files instead
@@ -184,6 +187,7 @@ public static class CommandLine
         {
             "capture" => ParseCapture(rest, baseDirectory),
             "pin" => ParsePin(rest, baseDirectory),
+            "whiteboard" => rest.End(new WhiteboardCommand()),
             "show-pins" => rest.End(new PinsCommand(Toggle.On)),
             "hide-pins" => rest.End(new PinsCommand(Toggle.Off)),
             "toggle-pins" => rest.End(new PinsCommand(Toggle.Flip)),
