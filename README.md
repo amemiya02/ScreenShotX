@@ -1,39 +1,40 @@
 # ScreenShotX
 
-一个截图 + 贴图工具：截屏、标注，以及把图像或文字钉成置顶的小窗口浮在屏幕上。功能上对标 Snipaste 2，代码、图标、名称、界面文案全部自有。
+A screenshot-and-pin tool: capture the screen, annotate, and pin images or text as small always-on-top windows that float on the screen. Functionally modeled on Snipaste 2; the code, icons, name and UI text are all our own.
 
-## 现状
+## Status
 
-处于规格阶段，还没有应用代码。
+The behavior spec is in its first draft. The macOS app exists and runs; the Windows app has not been started.
 
-| 部分 | 状态 |
+| Part | Status |
 |---|---|
-| 行为规格 | 初稿完成，约 50 处待实测确认 |
-| macOS 实现 | 未开始 |
-| Windows 实现 | 未开始，接手说明见 [docs/platform/windows.md](docs/platform/windows.md) |
+| Behavior spec | First draft complete. Interactive observation on macOS is partly done, with results in [docs/observations/macos-reference-2.11.3.md](docs/observations/macos-reference-2.11.3.md); about 35 items are still `[to verify]`, listed in [docs/observation-checklist.md](docs/observation-checklist.md) |
+| macOS implementation | Builds and runs as a menu-bar app: capture, annotation and pins are implemented. The capture screen has not been exercised end to end yet; see [docs/platform/macos.md](docs/platform/macos.md) |
+| Windows implementation | Not started; handover notes in [docs/platform/windows.md](docs/platform/windows.md) |
 
-## 结构
+## Layout
 
 ```
 docs/
-  README.md                 规格总览、来源标记、信息边界
-  spec/                     两个平台共同遵循的行为规格
-  platform/macos.md         macOS 实现说明
-  platform/windows.md       Windows 实现说明与接手指引
-  observation-checklist.md  macOS 上还要实测的条目
-macos/                      macOS 应用（Swift + AppKit），尚未创建
-windows/                    Windows 应用（C# + .NET），尚未创建
-AGENTS.md                   给编码助手和协作者的工作规则
+  README.md                 spec overview, source tags, information boundary
+  spec/                     behavior spec shared by both platforms
+  observations/             first-hand observation logs of the reference product
+  platform/macos.md         macOS implementation notes
+  platform/windows.md       Windows implementation notes and handover guide
+  observation-checklist.md  items still to be observed on macOS
+macos/                      macOS app (Swift + AppKit)
+windows/                    Windows app (C# + .NET), not created yet
+AGENTS.md                   working rules for coding assistants and collaborators
 ```
 
-两个平台各写各的原生实现，不共享代码。共享的是 `docs/spec/` 里的行为规格、数据格式和测试用例。
+Each platform has its own native implementation, with no shared code. What is shared is the behavior spec, the data formats and the test cases in `docs/spec/`.
 
-## 从哪里开始
+## Where to start
 
-- 做 Windows：读 [AGENTS.md](AGENTS.md)，再读 [docs/platform/windows.md](docs/platform/windows.md)。
-- 做 macOS：读 [AGENTS.md](AGENTS.md)，再读 [docs/platform/macos.md](docs/platform/macos.md)。
-- 想了解产品行为：从 [docs/README.md](docs/README.md) 进入。
+- Working on Windows: read [AGENTS.md](AGENTS.md), then [docs/platform/windows.md](docs/platform/windows.md).
+- Working on macOS: read [AGENTS.md](AGENTS.md), then [docs/platform/macos.md](docs/platform/macos.md).
+- To understand the product's behavior: start at [docs/README.md](docs/README.md).
 
-## 许可
+## License
 
-尚未确定开源许可。在确定之前，本仓库内容保留所有权利。
+No open-source license has been chosen yet. Until one is, all rights to the contents of this repository are reserved.

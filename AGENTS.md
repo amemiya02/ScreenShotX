@@ -1,51 +1,51 @@
-# 工作规则
+# Working rules
 
-本文件面向在这个仓库里工作的编码助手和协作者。开工前读完。
+This file is for coding assistants and collaborators working in this repository. Read all of it before you start.
 
-## 项目是什么
+## What the project is
 
-ScreenShotX 是独立开发的截图 + 贴图工具，功能上对标 Snipaste 2（文档里称“参照产品”）。只做 macOS 和 Windows。两端各自用原生技术实现，不共享代码。
+ScreenShotX is an independently developed screenshot-and-pin tool, functionally modeled on Snipaste 2 (called "the reference product" in the docs). It targets macOS and Windows only. Each platform is implemented with native technology, with no shared code.
 
-## 平台分工
+## Platform split
 
-这个仓库由两条开发线分别推进，各在各的机器上：
+The repository is driven by two development lines, each on its own machine:
 
-| 开发线 | 机器 | 负责的路径 |
+| Line | Machine | Owned paths |
 |---|---|---|
-| macOS | Mac | `macos/`、`docs/platform/macos.md`、`docs/observation-checklist.md` |
-| Windows | Windows PC | `windows/`、`docs/platform/windows.md` |
+| macOS | Mac | `macos/`, `docs/platform/macos.md`, `docs/platform/macos-manual-test.md`, `docs/observation-checklist.md`, and files in `docs/observations/` whose name starts with `macos-` |
+| Windows | Windows PC | `windows/`, `docs/platform/windows.md`; may add `windows-*.md` files in `docs/observations/` |
 
-先判断你在哪台机器上，再只动自己负责的路径。在 Windows 上不要改 `macos/`，在 Mac 上不要改 `windows/`，因为对方平台的代码你既编译不了也验证不了。
+First work out which machine you are on, then touch only the paths you own. On Windows do not change `macos/`; on the Mac do not change `windows/`. You can neither build nor verify the other platform's code.
 
-共享路径 `docs/spec/`、`docs/README.md`、`README.md`、`AGENTS.md` 两边都可以改，规则见下一节。
+The shared paths `docs/spec/`, `docs/README.md`, `README.md` and `AGENTS.md` can be changed by both lines; the rules are in the next section.
 
-## 规格是唯一依据
+## The spec is the only source of truth
 
-- `docs/spec/` 描述产品行为，两端都照它实现。行为有疑问先查规格，规格没写或写着 `[待测]` 的，不要自己猜一个然后悄悄实现。
-- 要改变或新增行为：先改规格，再改代码，放在同一次提交或同一个 PR 里。
-- 改规格时只描述行为，不写某个平台的实现细节。实现细节写进各自的 `docs/platform/*.md`。
-- 某个行为只在一个平台存在或两端有意不同，在规格里明确标出平台，不要只在代码里体现。
-- 你在自己的平台上实测确认了一条 `[待测]`，把结论写回规格，标记改成 `[实测]` 并注明平台和参照产品版本。
-- 来源标记（`[文档]`、`[日志]`、`[实测]`、`[待测]`、`[自定]`）的含义见 `docs/README.md`，新增条目必须带标记。
+- `docs/spec/` describes the product's behavior, and both platforms implement from it. When in doubt about a behavior, check the spec first. If the spec does not cover it, or marks it `[to verify]`, do not guess one and quietly implement it.
+- To change or add behavior: change the spec first, then the code, in the same commit or the same PR.
+- When changing the spec, describe only behavior, not one platform's implementation details. Implementation details go into the matching `docs/platform/*.md`.
+- If a behavior exists on only one platform, or the two platforms differ on purpose, mark the platform explicitly in the spec; do not leave it visible only in the code.
+- When you confirm a `[to verify]` item by observation on your platform, write the result back into the spec and change the tag to `[observed]`, naming the platform and the reference product version, for example `[observed macOS 2.11.3]`.
+- The meaning of the source tags (`[docs]`, `[changelog]`, `[observed]`, `[to verify]`, `[decision]`) is in `docs/README.md`. Every new entry must carry a tag.
 
-## 信息边界
+## Information boundary
 
-参照产品的许可协议禁止逆向工程、反编译、反汇编。因此：
+The reference product's license forbids reverse engineering, decompiling and disassembling. Therefore:
 
-- 可以：读它的公开文档和更新日志；作为普通用户运行它，观察界面和行为；读它写在用户目录下的配置和日志。
-- 不可以：把它的可执行文件或库加载进反汇编、反编译、调试、注入类工具；提取或复用它的图标、音效、翻译文件、界面文案。
-- 仓库里不放参照产品的任何文件，包括截图里带它完整界面的图片。需要记录它的界面时，用文字描述。
-- 参照产品 2.x 的免费版只限个人非商业使用。
+- Allowed: read its public documentation and changelog; run it as an ordinary user and observe its UI and behavior; read the config and logs it writes in the user's home folder.
+- Not allowed: load its executable or libraries into any disassembler, decompiler, debugger or injection tool; extract or reuse its icons, sounds, translation files or UI text.
+- The repository holds no files of the reference product, including screenshots that show its full UI. When its UI needs recording, describe it in words.
+- The free edition of the reference product 2.x is for personal, non-commercial use only.
 
-## 协作约定
+## Collaboration conventions
 
-- 共享数据格式（设置、贴图清单、标注数据）两端必须一致。格式定义放在 `docs/spec/` 下；要改格式先改定义，并在提交说明里点名“影响另一平台”。
-- 提交说明以平台开头：`macos:`、`windows:`、`spec:`、`docs:`。
-- 一次提交只涉及一个平台加上它需要的规格改动，方便对方查看哪些规格变化需要跟进。
-- 开工前先拉取最新代码，看一遍 `docs/spec/` 自上次以来的变化。
-- 不要提交构建产物、IDE 个人设置、签名证书、密钥。
+- Shared data formats (settings, pin manifest, annotation data) must be identical on both platforms. The format definitions live under `docs/spec/`. To change a format, change the definition first and say "affects the other platform" in the commit message.
+- Commit messages start with the platform: `macos:`, `windows:`, `spec:`, `docs:`.
+- One commit touches one platform plus the spec changes it needs, so the other line can see which spec changes it has to follow.
+- Before starting work, pull the latest code and read through the changes to `docs/spec/` since last time.
+- Do not commit build products, personal IDE settings, signing certificates or keys.
 
-## 文档写法
+## Writing docs
 
-- 文档用中文，代码标识符和提交说明前缀用英文。
-- 快捷键记法：`Mod` 表示主修饰键，macOS 为 ⌘，Windows 为 Ctrl。
+- Documentation, code comments and commit messages are written in English.
+- Shortcut notation: `Mod` is the primary modifier key, ⌘ on macOS and Ctrl on Windows.

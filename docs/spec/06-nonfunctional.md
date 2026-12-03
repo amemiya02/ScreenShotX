@@ -1,87 +1,88 @@
-# 06 非功能要求
+# 06 Non-functional requirements
 
-## 6.1 性能
+## 6.1 Performance
 
-参照产品在本机（8 核，内建 Retina 屏 1470×956 @2x）的日志里记录了自己的耗时，共 1032 次截屏、23 次启动：[实测]
+The reference product logs its own timings. On this machine (8 cores, built-in Retina display 1470×956 @2x) the log covers 1032 captures and 23 launches: [observed]
 
-| 指标 | 最小 | 中位 | 90 分位 | 最大 |
+| Metric | Min | Median | 90th percentile | Max |
 |---|---|---|---|---|
-| 按下截屏键到截屏界面就绪 | 46 ms | 96 ms | 181 ms | 975 ms |
-| 冷启动 | 391 ms | 578 ms | — | 1640 ms |
+| Capture hotkey pressed to capture screen ready | 46 ms | 96 ms | 181 ms | 975 ms |
+| Cold start | 391 ms | 578 ms | — | 1640 ms |
 
-ScreenShotX 的目标（同等硬件）：[自定]
+ScreenShotX targets (same hardware): [decision]
 
-| 指标 | 目标 |
+| Metric | Target |
 |---|---|
-| 截屏界面就绪，中位 | ≤ 80 ms |
-| 截屏界面就绪，90 分位 | ≤ 150 ms |
-| 冷启动到托盘图标可用 | ≤ 500 ms |
-| 常驻内存（无贴图） | [待定，先测参照产品] |
-| 每张贴图的额外内存 | 约等于解码后位图大小，不随缩放重复占用 |
+| Capture screen ready, median | ≤ 80 ms |
+| Capture screen ready, 90th percentile | ≤ 150 ms |
+| Cold start to tray icon usable | ≤ 500 ms |
+| Resident memory (no pins) | [to be decided; measure the reference product first] |
+| Extra memory per pin | About the size of the decoded bitmap; not duplicated by zooming |
 
-“就绪”的定义：冻结画面已显示且能响应鼠标。两端都要在日志里记录这个耗时，便于回归比较。
+"Ready" means: the frozen image is shown and responds to the mouse. Both platforms must log this timing so regressions can be compared.
 
-## 6.2 屏幕与像素
+## 6.2 Screens and pixels
 
-- 抓取用物理像素。本机逻辑分辨率 1470×956、缩放 2 倍，冻结画面为 2940×1912。[实测]
-- 多显示器：所有屏幕同时冻结，选区可以跨屏。坐标系以主屏左上角为原点，副屏按系统排列给出偏移。[实测：外接 2560×1440 @1x 屏位于 x=1470 处]
-- 混合缩放率（一块 2 倍屏加一块 1 倍屏）时，选区跨屏的输出尺寸如何确定。[待测]
-- 运行中接入或拔出显示器后，参照产品可能截图模糊，需要重启才恢复。[文档] ScreenShotX 必须监听显示器配置变化并即时重建，不允许出现这个问题。[自定]
-- HDR：参照产品在 2.11 加入了 HDR 色彩校正；本机日志显示不支持（内建屏未开 HDR）。[日志][实测] ScreenShotX 的策略：HDR 屏上抓取后映射到 SDR 输出，冻结画面看起来要与实时画面一致。[自定；具体做法待验证]
-- 色彩：macOS 上取色默认按 sRGB 给值。[日志]
-- 界面元素（工具条、尺寸标签、放大镜）在不同缩放率的屏幕上视觉大小一致。[日志]
-- 贴图跨不同缩放率的屏幕拖动时即时重算，不能卡住。[日志提到过跨屏卡死]
-- 选区尺寸的显示单位：物理像素为准，专业版可切换为与缩放无关的单位。
+- Capture uses physical pixels. This machine's logical resolution is 1470×956 at 2x scale, so the frozen image is 2940×1912. [observed]
+- Multiple displays: all screens freeze at once and the selection can span screens. The coordinate system has its origin at the top-left of the primary screen; secondary screens are offset according to the system arrangement. [observed] (an external 2560×1440 @1x display was at x=1470)
+- With mixed scale factors (one 2x screen and one 1x screen), how the output size of a selection spanning screens is determined. [to verify]
+- After a display is connected or disconnected while running, the reference product may produce blurry captures until it is restarted. [docs] ScreenShotX must watch for display configuration changes and rebuild at once; this problem must not occur. [decision]
+- HDR: the reference product added HDR color correction in 2.11; this machine's log shows it as unsupported (HDR is off on the built-in display). [changelog] [observed] ScreenShotX's approach: on HDR screens, map the capture to SDR output, and the frozen image must look the same as the live screen. [decision] Approach to be validated.
+- Color: on macOS picked colors are given in sRGB by default. [changelog] [observed macOS 2.11.3]
+- UI elements (toolbar, size label, magnifier) have the same visual size on screens with different scale factors. [changelog]
+- A pin dragged across screens with different scale factors is recomputed at once and must not freeze. [changelog] (mentions a cross-screen hang)
+- Unit of the displayed selection size: on macOS the reference product shows points, as `W × H pt`, with both end points included (a drag from (300, 300) to (800, 600) gives `501 × 301 pt`). [observed macOS 2.11.3] This corrects the earlier assumption that physical pixels are shown. On Windows the unit has not been observed. [to verify] Pro can switch to a unit independent of scaling.
 
-## 6.3 权限（macOS）
+## 6.3 Permissions (macOS)
 
-| 权限 | 用途 | 缺失时的表现 |
+| Permission | Used for | When missing |
 |---|---|---|
-| 屏幕录制 | 抓取屏幕画面 | 只能截到桌面壁纸，看不到其他窗口 [文档] |
-| 辅助功能 | 界面元素检测；用键盘移动鼠标指针 | 这两项功能不可用，其余正常 [文档] |
-| 桌面 / 文稿 / 下载 / 可移动卷 | 保存文件到这些位置 | 首次保存时系统弹窗 [实测] |
+| Screen recording | Capturing the screen image | Only the desktop wallpaper is captured; other windows are not visible [docs] |
+| Accessibility | UI element detection; moving the mouse pointer with the keyboard | These two features do not work; everything else does [docs] |
+| Desktop / Documents / Downloads / removable volumes | Saving files to these locations | The system asks on the first save [observed] |
 
-参照产品的已知毛病：屏幕录制权限已勾选仍无效时，要取消勾选、退出、重新勾选、再启动；辅助功能权限失效时要从列表里移除再重新添加。[文档] 这通常发生在应用更新后签名变化时，ScreenShotX 要保持签名身份稳定来避免。[自定]
+Known problems of the reference product: when the screen recording permission is ticked but has no effect, untick it, quit, tick it again and relaunch; when the accessibility permission stops working, remove it from the list and add it again. [docs] This usually happens when the signature changes after an app update; ScreenShotX keeps a stable signing identity to avoid it. [decision]
 
-要求：[自定]
+Requirements: [decision]
 
-- 首次启动引导用户授予屏幕录制权限，并说明用途；未授权时截屏键给出明确提示，而不是静默截到空画面。
-- 辅助功能权限只在用户打开元素检测时才请求。
-- 权限状态变化后不需要重启应用（系统限制导致必须重启的情况除外，那时要明确告知）。
+- On first launch, guide the user to grant the screen recording permission and explain why. Without it, the capture hotkey shows a clear message instead of silently capturing an empty image.
+- Request the accessibility permission only when the user turns on element detection.
+- A permission change does not require restarting the app (except where a system limitation forces a restart; then say so clearly).
 
-## 6.4 权限与环境（Windows，供后续开发参考）
+## 6.4 Permissions and environment (Windows, for later development)
 
-- 前台窗口以管理员身份运行而应用没有时，全局快捷键不响应。[文档]
-- 某些防截屏软件会结束已知截图工具的进程。[文档]
-- 配置文件放在需要管理员权限的目录时无法保存。[文档]
-- “拖动时显示窗口内容”关闭时，贴图无法拖出屏幕上边界。[文档]
+- When the foreground window runs as administrator and the app does not, global hotkeys do not respond. [docs]
+- Some anti-screenshot software kills the processes of known screenshot tools. [docs]
+- A config file placed in a folder that needs administrator rights cannot be saved. [docs]
+- With "show window contents while dragging" off, a pin cannot be dragged past the top edge of the screen. [docs]
 
-## 6.5 数据存放
+## 6.5 Data storage
 
-参照产品在 macOS 上的布局：[实测]
+The reference product's layout on macOS: [observed]
 
 ```
 ~/.snipaste/
-  config.ini        设置
-  splog.txt         日志
+  config.ini        settings
+  splog.txt         log
   history/
-    <组 ID>/        每个贴图组一个目录
-    snip/           截图记录，每次截图一个文件，按序号命名
+    <group ID>/     one folder per pin group
+    snip/           capture history, one file per capture, numbered
 ```
 
-ScreenShotX：[自定]
+ScreenShotX: [decision]
 
-- 设置、贴图备份、截图记录、日志分目录存放，位置见 05。
-- 截图记录和贴图备份包含用户屏幕内容，属于敏感数据：不上传、不同步，清空命令必须真正删除文件。
-- 日志不记录剪贴板内容和文件内容。
+- Settings, pin backups, capture history and logs are stored in separate folders; locations in 05.
+- Capture history and pin backups contain the user's screen content and are sensitive data: never uploaded, never synced, and the clear commands must really delete the files.
+- Logs do not record clipboard content or file content.
 
-## 6.6 进程模型
+## 6.6 Process model
 
-- 单实例。重复启动时把命令行参数转交给已有实例。[实测]
-- 常驻后台，macOS 上不显示 Dock 图标。[实测]
-- 启动时恢复上次的贴图；退出时处理仍处于“已关闭”状态的贴图（见 03）。
+- Single instance. A repeated launch hands its command-line parameters to the existing instance. [observed]
+- Stays resident in the background; on macOS no Dock icon. [observed]
+- At startup, restore the last pins; at quit, handle pins that are still "closed" (see 03).
+- On macOS the reference product's startup log shows, in order: settings import, clean-up of unreferenced history files, pin restore, silent update check. [observed macOS 2.11.3]
 
-## 6.7 更新
+## 6.7 Updates
 
-- 启动时静默检查更新，有新版本时提示。[实测]
-- [自定] macOS 用 Sparkle；Windows 待定。
+- Check for updates silently at startup and notify when a new version exists. [observed] macOS defaults: check on startup on, and check every 24 hours. [observed macOS 2.11.3]
+- [decision] macOS uses Sparkle; Windows to be decided.

@@ -1,50 +1,53 @@
-# ScreenShotX 行为规格
+# ScreenShotX behavior spec
 
-ScreenShotX 是一个独立开发的截图 + 贴图工具，功能上对标 Snipaste 2（下文称“参照产品”）。本目录是两个平台实现共同遵循的唯一行为依据：先改规格，再改代码。
+ScreenShotX is an independently developed screenshot-and-pin tool, functionally modeled on Snipaste 2 (called "the reference product" below). This folder is the single source of behavior that both platform implementations follow: change the spec first, then the code.
 
-## 范围
+## Scope
 
-- 平台：macOS（先做）、Windows（稍后，由另一条开发线按同一份规格实现）。
-- 技术栈：macOS 用 Swift + AppKit；Windows 用 C# + .NET。两端共享的是本规格、数据格式和测试用例，不共享代码。
-- 代码、图标、名称、界面文案全部自有，不复用参照产品的任何资源。
+- Platforms: macOS (first) and Windows (later, implemented from the same spec by a separate development line).
+- Tech stack: Swift + AppKit on macOS; C# + .NET on Windows. The two share this spec, the data formats and the test cases, not code.
+- Code, icons, name and UI text are all our own; no resources of the reference product are reused.
 
-## 信息来源与边界
+## Sources and boundaries
 
-参照产品的许可协议禁止对软件做逆向工程、反编译、反汇编。本规格只使用以下来源：
+The reference product's license forbids reverse engineering, decompiling and disassembling the software. This spec uses only the following sources:
 
-| 标记 | 来源 |
+| Tag | Source |
 |---|---|
-| `[文档]` | 参照产品的公开文档（基础操作、快捷键、高级设置、命令行、专业版对比、故障排除） |
-| `[日志]` | 参照产品的公开更新日志（v1.0 到 v2.11.3）。日志是逐版本的零散记录，早期行为可能已被后续版本改掉，这类条目的可靠度低于 `[文档]`，实现前以实测为准 |
-| `[实测]` | 在 macOS 上以普通用户身份运行 2.11.3 免费版看到的界面和行为，以及它写在用户目录下的配置和日志 |
-| `[待测]` | 文档没有说清、需要上手操作确认的细节，见 [observation-checklist.md](observation-checklist.md) |
-| `[自定]` | ScreenShotX 自己的决定，与参照产品无关或有意不同 |
+| `[docs]` | The reference product's public documentation (basic usage, shortcuts, advanced settings, command line, Pro comparison, troubleshooting) |
+| `[changelog]` | The reference product's public changelog (v1.0 to v2.11.3). It is a scattered per-version record, and early behavior may have been changed by later versions, so these entries are less reliable than `[docs]`; confirm by observation before implementing |
+| `[observed]` | UI and behavior seen by running the 2.11.3 free edition on macOS as an ordinary user, plus the config and logs it writes in the user's home folder. Entries confirmed during interactive observation name the platform and version, as `[observed macOS 2.11.3]`; the record is in [observations/macos-reference-2.11.3.md](observations/macos-reference-2.11.3.md) |
+| `[to verify]` | Details the docs do not make clear and that need hands-on confirmation; see [observation-checklist.md](observation-checklist.md) |
+| `[decision]` | ScreenShotX's own decision, unrelated to or deliberately different from the reference product |
 
-没有做、也不会做的事：把参照产品的可执行文件加载进反汇编或反编译工具，提取它的翻译文件、图标、音效。
+What has not been done and will not be done: loading the reference product's executable into a disassembler or decompiler, or extracting its translation files, icons or sounds.
 
-## 文档索引
+## Document index
 
-| 文件 | 内容 |
+| File | Content |
 |---|---|
-| [spec/01-capture.md](spec/01-capture.md) | 截屏：触发、选区、窗口与元素检测、放大镜、取色、截图记录、白板 |
-| [spec/02-annotation.md](spec/02-annotation.md) | 标注：工具、修饰键行为、文字、二次编辑、调色板、工具条 |
-| [spec/03-pin.md](spec/03-pin.md) | 贴图：内容来源、窗口操作、关闭与销毁、分组、备份恢复 |
-| [spec/04-commands-hotkeys.md](spec/04-commands-hotkeys.md) | 全局快捷键、内置按键表、命令行接口、托盘 |
-| [spec/05-settings-output.md](spec/05-settings-output.md) | 设置项、配置文件、输出格式与文件命名 |
-| [spec/06-nonfunctional.md](spec/06-nonfunctional.md) | 性能指标、多显示器与 DPI、权限、数据存放 |
-| [observation-checklist.md](observation-checklist.md) | 还需要上手观察的条目（macOS 开发线维护） |
-| [platform/macos.md](platform/macos.md) | macOS 的技术栈和里程碑 |
-| [platform/windows.md](platform/windows.md) | Windows 的技术栈、里程碑和接手指引 |
+| [spec/01-capture.md](spec/01-capture.md) | Capture: triggers, selection, window and UI element detection, magnifier, color picking, capture history, whiteboard |
+| [spec/02-annotation.md](spec/02-annotation.md) | Annotation: tools, modifier key behavior, text, re-editing, palette, toolbar |
+| [spec/03-pin.md](spec/03-pin.md) | Pin: content sources, window operations, close and destroy, groups, backup and restore |
+| [spec/04-commands-hotkeys.md](spec/04-commands-hotkeys.md) | Global hotkeys, built-in key table, command-line interface, tray |
+| [spec/05-settings-output.md](spec/05-settings-output.md) | Settings, config file, output formats and file naming |
+| [spec/06-nonfunctional.md](spec/06-nonfunctional.md) | Performance targets, multiple displays and DPI, permissions, data storage |
+| [observation-checklist.md](observation-checklist.md) | Items that still need hands-on observation (maintained by the macOS line) |
+| [observations/macos-reference-2.11.3.md](observations/macos-reference-2.11.3.md) | First-hand observation log of the reference product 2.11.3 on macOS |
+| [platform/macos.md](platform/macos.md) | macOS tech stack, toolchain and milestones |
+| [platform/macos-manual-test.md](platform/macos-manual-test.md) | Hands-on test pass for the macOS app |
+| [platform/windows.md](platform/windows.md) | Windows tech stack, milestones and handover guide |
 
-工作规则和两条开发线的分工见仓库根目录的 `AGENTS.md`。
+Working rules and the split between the two development lines are in `AGENTS.md` at the repository root.
 
-## 记号
+## Notation
 
-- `Mod`：主修饰键，macOS 为 ⌘，Windows 为 Ctrl。参照产品的文档以 Ctrl 书写，Mac 版统一换成 ⌘。
-- 层级：`免费` / `专业` 指该功能在参照产品里属于免费版还是专业版，只用来说明来源。ScreenShotX 是否分版本尚未决定。
-- 优先级：`P0` 最小可用闭环（热键 → 冻结截屏 → 选区 → 复制 / 保存 / 贴图）；`P1` 日常使用必需；`P2` 进阶功能。优先级是初稿建议，可调整。
+- `Mod`: the primary modifier key, ⌘ on macOS and Ctrl on Windows. The reference product's docs write Ctrl; for the Mac version it is replaced by ⌘ throughout.
+- Tier: `Free` / `Pro` says whether a feature belongs to the free or the Pro edition of the reference product. It is only used to describe the source. Whether ScreenShotX will have editions is not decided.
+- Priority: `P0` the minimal usable loop (hotkey → frozen capture → selection → copy / save / pin); `P1` needed for daily use; `P2` advanced features. Priorities are first-draft suggestions and can change.
 
-## 当前状态
+## Current status
 
-- 文档来源已全部读完并写入规格。
-- 实测只完成了不打扰使用的部分（应用元数据、配置与历史目录结构、日志里的耗时）。需要接管屏幕的交互观察（截屏界面、标注工具条、贴图操作、首选项各页）尚未进行，条目列在观察清单里。
+- All documentation sources have been read and written into the spec.
+- The non-intrusive observations are done (app metadata, structure of the config and history folders, timings in the log).
+- Interactive observation on macOS (the parts that take over the screen) is partly done: the capture screen, the annotation toolbar, pin placement and context menu, the tray menu, and every preferences page with its defaults. Results are in [observations/macos-reference-2.11.3.md](observations/macos-reference-2.11.3.md) and folded into the spec as `[observed macOS 2.11.3]`. The remaining items are listed in the observation checklist.

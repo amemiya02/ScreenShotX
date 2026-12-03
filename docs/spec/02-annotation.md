@@ -1,104 +1,123 @@
-# 02 标注
+# 02 Annotation
 
-标注在两个场景里可用，行为一致：截屏时对选区内的画面标注；对一张已贴出的贴图标注。
+Annotation is available in two places and behaves the same in both: on the selected image during capture, and on a pin that is already on screen.
 
-## 2.1 进入与退出
+## 2.1 Entering and leaving
 
-- 截屏：选区确定后在选区附近出现工具条；选中任一工具即进入编辑状态：鼠标拖拽改为画标注，选区仍可用快捷键调整，在选区外右键可重新框定。[日志；鼠标能否继续拖动锚点待测]
-- 贴图：按空格或从右键菜单打开工具条；Esc 先收起工具条，再按才关闭贴图。[文档]
-- 空格：显示 / 隐藏工具条（两个场景通用）。
-- 右键单击：结束当前正在画的图形。所有工具通用，包括结束文字输入。[文档]
+- Capture: once the selection is set, the toolbar appears near it. Selecting any tool enters the editing state: mouse drag now draws annotations, the selection can still be adjusted with keys, and a right click outside the selection frames it again. [changelog] Whether the mouse can still drag the anchors [to verify]. On macOS the toolbar appears below the selection (see 2.6). [observed macOS 2.11.3]
+- Pin: press Space or open the toolbar from the context menu. Esc first hides the toolbar; pressing it again closes the pin. [docs]
+- Space: show / hide the toolbar (both places).
+- Right click: finish the shape currently being drawn. Applies to every tool, including ending text input. [docs]
 
-## 2.2 工具
+## 2.2 Tools
 
-| 工具 | 基本行为 | 按住 Shift | 层级 | 优先级 |
+| Tool | Basic behavior | Holding Shift | Tier | Priority |
 |---|---|---|---|---|
-| 矩形 | 拖拽画矩形 | 正方形 | 免费 | P0 |
-| 椭圆 | 拖拽画椭圆 | 正圆 | 免费 | P0 |
-| 折线 / 箭头 | 拖拽画单段直线；多次点击画折线；Tab 在直线与箭头间切换 | 限制为水平 / 垂直 / 45° | 免费 | P0 |
-| 画笔 | 自由曲线 | 中途转为直线段 | 免费 | P0 |
-| 记号笔 | 半透明粗线；有独立的透明度 | 水平 / 垂直 / 45° | 免费 | P1 |
-| 马赛克 | 画笔或矩形填充两种模式 | 同画笔 / 矩形 | 免费 | P0 |
-| 高斯模糊 | 同马赛克 | 同上 | 免费 | P1 |
-| 文字 | 点击处出现输入框 | — | 免费 | P0 |
-| 橡皮擦 | 擦除标注，露出原始画面；画笔或矩形两种模式 | 同画笔 / 矩形 | 免费 | P1 |
-| 序号 | 点击放置递增编号 | — | 专业 | P2 |
-| 放大镜标注 | 圈出一块区域放大显示 | — | 专业 | P2 |
-| 圆角矩形 | — | — | 专业 | P2 |
+| Rectangle | Drag to draw a rectangle | Square | Free | P0 |
+| Ellipse | Drag to draw an ellipse | Circle | Free | P0 |
+| Polyline / arrow | Drag for a single straight line; multiple clicks for a polyline; Tab toggles between line and arrow | Constrain to horizontal / vertical / 45° | Free | P0 |
+| Pencil | Freehand curve | Switch to a straight segment mid-stroke | Free | P0 |
+| Marker | Translucent thick line; has its own opacity | Horizontal / vertical / 45° | Free | P1 |
+| Mosaic | Brush or rectangle-fill mode | As pencil / rectangle | Free | P0 |
+| Gaussian blur | Same as mosaic | Same | Free | P1 |
+| Text | An input box appears where you click | — | Free | P0 |
+| Eraser | Erases annotations to reveal the original image; brush or rectangle mode | As pencil / rectangle | Free | P1 |
+| Step number | Click to place increasing numbers | — | Pro | P2 |
+| Magnifier annotation | Circle an area and show it enlarged | — | Pro | P2 |
+| Rounded rectangle | — | — | Pro | P2 |
 
-工具条上的归并与快捷键：[日志]
+Grouping on the toolbar and shortcuts: [changelog]
 
-- 矩形和椭圆共用一个按钮，直线、折线、箭头共用一个按钮；Tab 在同一按钮下的两种形状间切换。
-- `T` 文字，`B` 画笔，`E` 橡皮擦；`Mod+1` / `2` / `3` 切换标注形状。
-- 专业版可自定义一部分应用内快捷键。
+- Rectangle and ellipse share one button; line, polyline and arrow share one button; Tab toggles between the two shapes under the same button. On macOS, mosaic and blur also share one button. [observed macOS 2.11.3]
+- `T` text, `B` pencil, `E` eraser; `Mod+1` / `2` / `3` switch the annotation shape.
+- Pro can customize some of the in-app shortcuts.
 
-各工具的细节：[日志]
+Tool details: [changelog]
 
-- 画笔：曲线自动平滑；光标图案反映当前粗细。
-- 箭头：箭头头部宽度不随线段长度变化，只随粗细变化；有镂空等多种样式。
-- 马赛克 / 模糊：强度单独可调；矩形填充模式下滚轮调强度。
-- 误操作保护：双击时意外多出来的那个标注自动取消。
-- `Shift` + 滚轮：缩放选中的矩形或椭圆。
-- 方向键：移动选中的标注；贴图被旋转后，方向键的方向仍以屏幕为准。
-- 折线、画笔、马赛克、橡皮擦画完后不能整体拖动（曾经支持，因为容易误触而取消）。
-- 专业：调整形状时按住 `Mod` 以中心点为基准，按住 Shift 等比例。
-- 序号：起始数字可改；`+` / `-` 调整当前序号；支持多组各自计数。专业
+- Pencil: curves are smoothed automatically; the cursor shape reflects the current stroke size.
+- Arrow: the arrowhead width does not change with the line length, only with the stroke size; there are several styles, including hollow.
+- Mosaic / blur: strength is adjustable on its own; in rectangle-fill mode the wheel adjusts strength. On macOS the strength slider defaults to 12. [observed macOS 2.11.3]
+- Mis-click protection: the extra annotation created by an accidental double-click is cancelled automatically.
+- `Shift` + wheel: scale the selected rectangle or ellipse.
+- Arrow keys: move the selected annotation; after a pin is rotated, arrow key directions still follow the screen.
+- Polyline, pencil, mosaic and eraser strokes cannot be dragged as a whole once finished (this used to be supported, but was removed because it was too easy to trigger by accident).
+- Pro: while adjusting a shape, hold `Mod` to scale around the center, hold Shift to keep proportions.
+- Step number: the starting number can be changed; `+` / `-` adjust the current number; several groups can count independently. Pro
 
-专业版扩展：
+Pro extensions:
 
-- 线型：实线 / 虚线 / 点线，适用于矩形、椭圆、直线、折线、箭头、画笔。
-- 记号笔、马赛克、模糊、橡皮擦增加椭圆 / 圆形填充形状。
-- 箭头：双向、反向、更多箭头样式。
-- 旋转：免费版只有文字可旋转；专业版除线条类外都可旋转。
+- Line styles: solid / dashed / dotted, for rectangle, ellipse, line, polyline, arrow and pencil.
+- Marker, mosaic, blur and eraser gain an ellipse / circle fill shape.
+- Arrows: double-headed, reversed, more arrow styles.
+- Rotation: in the free edition only text can be rotated; in Pro everything except line-type shapes can be rotated.
 
-## 2.3 画笔粗细与颜色
+## 2.3 Stroke size and color
 
-- 粗细：滚轮，或 `1` / `2`，或 `[` / `]`（编辑状态下）。
-- 专业：保存 1–5 个笔尖尺寸，每个可单独用滚轮调整。
-- 颜色：工具条上一排预设色块，外加一个大的当前颜色按钮，点开是完整的颜色对话框。
-- 透明度：在颜色对话框里改 Alpha（0–255）。记号笔单独记一个透明度，其余工具共用一个。[文档]
-- 专业：在大颜色按钮上滚轮直接调透明度；拖拽色块重新排序；每种工具分别记忆颜色；自定义调色板并可导出分享。
+- Stroke size: wheel, or `1` / `2`, or `[` / `]` (in the editing state).
+- Pro: save 1–5 brush sizes, each adjustable with the wheel.
+- Color: a row of preset swatches on the toolbar, plus a large current-color button that opens the full color dialog. On macOS: one large swatch showing the current color, with a small multi-color triangle in its corner that opens the full color dialog, followed by a 2 × 10 grid of preset swatches. [observed macOS 2.11.3]
+  - Row 1: black, gray, dark red, red, orange, yellow, green, sky blue, blue, purple.
+  - Row 2: white, light gray, brown, pink, gold, cream, lime, pale blue, slate blue, lavender.
+  - Default color: red.
+- Opacity: change Alpha (0–255) in the color dialog. The marker keeps its own opacity; all other tools share one. [docs]
+- Pro: adjust opacity directly with the wheel over the large color button; drag swatches to reorder; remember the color per tool; custom palettes that can be exported and shared.
 
-## 2.4 文字
+## 2.4 Text
 
-- 拖动文字框四角：调整字号。
-- 拖动文字框上方的小圆点：旋转。
-- 按住 Shift 拖动四角：恢复为水平。
-- 专业：文字背景填充；自定义描边颜色和宽度。
-- 字体默认用界面字体；默认不描边；支持斜体；字号可从下拉框选，也可用滚轮调。[日志；入口位置待测]
-- 描边文字带阴影；颜色半透明时不画描边阴影。[日志]
-- 输入中按 Esc 只结束输入。输入中鼠标中键粘贴。[日志]
-- 双击空的文字框可直接保存截图。[日志] 空的文字框不产生标注。[自定]
-- 输入法：中文、日文、韩文、越南文等组合输入必须正常，候选窗位置跟随光标。[日志提到多次修复，说明这是易错点]
-- 贴图上只有一个文字标注时，右键菜单可复制它的文字。[日志]
+- Drag the corners of the text box: change the font size.
+- Drag the small dot above the text box: rotate.
+- Hold Shift while dragging a corner: return to horizontal.
+- Pro: text background fill; custom outline color and width.
+- The font defaults to the interface font; no outline by default; italic is supported; the size can be picked from a drop-down or changed with the wheel. [changelog] On macOS the font and size drop-downs sit in the text tool's second bar (see 2.6), next to bold, italic and outline buttons. [observed macOS 2.11.3]
+- Outlined text has a shadow; when the color is translucent, no outline shadow is drawn. [changelog]
+- During input, Esc only ends the input. During input, middle click pastes. [changelog]
+- Double-clicking an empty text box saves the capture directly. [changelog] An empty text box does not create an annotation. [decision]
+- Input methods: composed input for Chinese, Japanese, Korean, Vietnamese and others must work, with the candidate window following the cursor. [changelog] (fixed several times there, so this is error-prone)
+- When a pin has exactly one text annotation, its context menu can copy that text. [changelog]
 
-## 2.5 撤销与二次编辑
+## 2.5 Undo and re-editing
 
-- `Mod+Z` 撤销，Windows 上 `Ctrl+Y` 重做。撤销 / 重做覆盖移动、旋转等修改，不只是新增。[文档][日志]
-- Windows 上 `Ctrl+Shift+Z` 清除全部标注，不可恢复。[文档]
-- macOS 上重做是 `⌘⇧Z`。[日志] 那么 macOS 上“清除全部标注”用哪个键，文档没有说。[待测]
-- 重做后自动切到该图形对应的工具并进入编辑。[日志]
-- 箭头尺寸和字号跨重启记忆；新贴出的贴图继承截屏时的工具条设置。[日志] 粗细和颜色是否也记忆待测；ScreenShotX 全部记忆。[自定]
-- 免费版没有直接的二次编辑：要改一个已结束的图形，只能撤销到它消失再重做。[文档]
-- 新建图形后默认保持选中，可立即调整（可关闭）。[文档]
-- 专业版二次编辑：
-  - 选中某个工具时，可点选同类型的已有图形继续编辑。
-  - “自由选中”：不限类型。
-  - Delete 删除；`Mod+Shift+C` 复制、`Mod+Shift+V` 粘贴图形；按住 `Mod` 拖拽克隆。
+- `Mod+Z` undoes; on Windows `Ctrl+Y` redoes. Undo / redo cover changes such as move and rotate, not only additions. [docs] [changelog]
+- On Windows `Ctrl+Shift+Z` clears all annotations; this cannot be undone. [docs]
+- On macOS redo is `⌘⇧Z`. [changelog] So the docs do not say which key clears all annotations on macOS. [to verify]
+- After redo, the tool for that shape is selected automatically and the shape enters editing. [changelog]
+- Arrow size and font size are remembered across restarts; a newly created pin inherits the toolbar settings from the capture. [changelog] Whether stroke size and color are remembered too [to verify]; ScreenShotX remembers all of them. [decision]
+- The free edition has no direct re-editing: to change a finished shape you can only undo until it disappears and then redo. [docs]
+- A newly created shape stays selected by default so it can be adjusted right away (can be turned off). [docs]
+- Pro re-editing:
+  - With a tool selected, click an existing shape of the same type to keep editing it.
+  - "Free select": any type.
+  - Delete removes; `Mod+Shift+C` copies and `Mod+Shift+V` pastes shapes; hold `Mod` and drag to clone.
 
-## 2.6 工具条
+## 2.6 Toolbar
 
-- 两段：上面一行是工具和动作按钮（撤销、重做、关闭、贴图、保存、复制），选中工具后下面展开该工具的属性（粗细、颜色、线型等）。[待测：确切布局与按钮顺序]
-- 位置跟随选区，选区贴近屏幕边缘时自动换到另一侧或选区内部。[待测]
-- 专业：工具条上有“输出选项”弹出菜单，可隐藏。[文档]
-- 工具条和尺寸标签在多块缩放率不同的屏幕上保持相同的视觉大小。[日志]
-- 预设色块只换颜色，不改变当前透明度。[日志]
-- 色块数量可自定义。[日志] 专业
-- 可禁用“滚轮调整画笔粗细”。[日志]
-- 贴图标注时如果工具条被隐藏，右键菜单里有“显示工具条”和“退出标注”。[日志]
-- 缩略图状态的贴图也能标注。[日志] 专业
+- Two parts: the top row holds tool and action buttons (undo, redo, close, pin, save, copy); when a tool is selected, its properties (stroke size, color, line style, etc.) open below.
+- Layout on macOS: [observed macOS 2.11.3]
+  - The toolbar appears below the selection, right-aligned with the selection's right edge, about 8 pt below it. A light rounded bar, about 32 pt high, with icon buttons about 32 pt apart.
+  - Buttons, left to right: shape (rectangle / ellipse), line (polyline / arrow), pencil, marker, mosaic / blur, text, eraser, separator, undo, redo, separator, close, pin, save, copy.
+  - A small red dot on a button's corner marks a control with a further choice behind it.
+  - The selected tool gets the theme color as background with a white icon.
+  - Selecting a tool opens a second bar directly below, left-aligned with the toolbar:
 
-## 2.7 ScreenShotX 的取舍
+| Tool | Second bar, left to right |
+|---|---|
+| Shape | stroke size dot · filled mode · separator · rectangle · ellipse · separator · color |
+| Line | stroke size dot · separator · line style drop-down · arrow on/off · separator · color |
+| Mosaic / blur | brush mode · rectangle mode · separator · effect type · strength slider with value (default 12) |
+| Text | bold · italic · outline · separator · font drop-down · size drop-down · separator · color |
+| Eraser | brush mode · rectangle mode |
 
-- [自定] 二次编辑从一开始就做进数据模型（每个标注是一个可寻址对象），不走“撤销再重做”的路。界面上是否开放由优先级决定，但模型不留这个债。
-- [自定] 标注数据用与平台无关的 JSON 描述，两端共用同一 schema；截图记录回放时由它重建标注。
+- Second bar for pencil and marker on macOS [to verify].
+- The position follows the selection. When the selection is near a screen edge, the toolbar moves to the other side or inside the selection. [to verify] (the default position on macOS is observed, see above; edge behavior is not)
+- Pro: the toolbar has an "output options" pop-up menu, which can be hidden. [docs]
+- The toolbar and size label keep the same visual size across screens with different scale factors. [changelog]
+- Preset swatches change only the color, not the current opacity. [changelog]
+- The number of swatches can be customized. [changelog] Pro
+- "Wheel adjusts stroke size" can be disabled. [changelog]
+- When annotating a pin with the toolbar hidden, the context menu has "Show toolbar" and "Exit annotation". [changelog] "Show toolbar" is in the macOS free-edition pin context menu. [observed macOS 2.11.3]
+- Pins in thumbnail mode can be annotated too. [changelog] Pro
+
+## 2.7 ScreenShotX choices
+
+- [decision] Re-editing is built into the data model from the start (each annotation is an addressable object), rather than relying on "undo then redo". Whether the UI exposes it depends on priority, but the model takes on no debt here.
+- [decision] Annotation data is described in platform-independent JSON, with one schema shared by both platforms; capture history replay rebuilds annotations from it.

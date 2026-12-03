@@ -1,200 +1,238 @@
-# 01 截屏
+# 01 Capture
 
-截屏是一个模态过程：触发后冻结当前所有屏幕的画面，铺满全屏显示，用户在冻结画面上确定选区、可选地做标注，然后输出或取消。
+Capture is a modal process. When triggered, it freezes the current image of every screen and shows it full screen. On the frozen image the user chooses a selection, optionally annotates it, and then outputs it or cancels.
 
-## 1.1 触发
+## 1.1 Triggers
 
-| 方式 | 说明 | 来源 | 优先级 |
+| Method | Description | Source | Priority |
 |---|---|---|---|
-| 全局快捷键 | 默认 F1，可改 | [文档] | P0 |
-| 单击托盘图标 | 左键单击开始截屏 | [文档] | P0 |
-| 命令行 | `snip` 及其参数，见 04 | [文档] | P1 |
-| 延时截屏 | 指定秒数后再冻结画面，用于截菜单等会消失的界面 | [文档] | P1 |
-| 自定义截屏对话框 | 开始前输入位置、尺寸、延时 | [文档] | P2 |
-| 按住修饰键拖拽直接截屏 | 不占用全局快捷键；参照产品称“超级截屏”，示例为 Win + 拖拽 | [文档] 专业 | P2 |
-| 屏幕触发角 | 鼠标停在屏幕四角时执行指定命令 | [文档] 专业 | P2 |
+| Global hotkey | Default F1, can be changed | [docs] [observed macOS 2.11.3] | P0 |
+| Single click on the tray icon | Left click starts a capture | [docs] [observed macOS 2.11.3] | P0 |
+| Command line | `snip` and its parameters, see 04 | [docs] | P1 |
+| Delayed capture | Freeze the screen after a given number of seconds, for capturing menus and other UI that disappears | [docs] | P1 |
+| Custom capture dialog | Enter position, size and delay before starting. On macOS it has its own global hotkey (default ⇧F1) and tray menu item | [docs] [observed macOS 2.11.3] | P2 |
+| Capture by holding a modifier and dragging | Does not use a global hotkey. The reference product calls it modifier-drag capture; its example is Win + drag | [docs] Pro | P2 |
+| Hot corners | Run a chosen command when the pointer rests in a screen corner | [docs] Pro | P2 |
 
-触发后的预设选区（命令行或绑定快捷键时指定）：
+Preset selections after triggering (given on the command line or when binding a hotkey):
 
-- 全屏（所有屏幕）
-- 光标所在屏幕
-- 当前活动窗口（参照产品里属于专业版）
-- 上一次成功截图的区域
-- 指定矩形 `X Y W H`
-- 指定尺寸 `W H`，以光标为中心，可选锁定长宽比
+- Full screen (all screens)
+- The screen under the pointer
+- The current active window (Pro in the reference product)
+- The area of the last successful capture
+- A given rectangle `X Y W H`
+- A given size `W H`, centered on the pointer, with optional locked aspect ratio
 
-## 1.2 “成功的截图”
+## 1.2 "Successful capture"
 
-这是一个贯穿全局的概念：只有成功的截图才进入截图记录、才触发自动保存。[文档]
+This concept is used throughout: only a successful capture enters capture history and triggers auto save. [docs]
 
-以下任一动作使本次截图成功：
+Any of the following actions makes the capture successful:
 
-| 动作 | 触发方式 |
+| Action | How |
 |---|---|
-| 复制到剪贴板 | 工具条复制按钮 / `Mod+C` / Enter / 在选区内左键双击 |
-| 保存到文件 | 工具条保存按钮 / `Mod+S`（弹出保存对话框） |
-| 快捷保存 | Shift + 保存按钮 / `Mod+Shift+S`（直接存入快捷保存目录，不弹框） |
-| 贴到屏幕 | 工具条贴图按钮 / `Mod+T` / 在选区内中键单击 |
+| Copy to clipboard | Toolbar copy button / `Mod+C` / Enter / left double-click inside the selection |
+| Save to file | Toolbar save button / `Mod+S` (opens the save dialog) |
+| Quick save | Shift + save button / `Mod+Shift+S` (saves straight into the quick save folder, no dialog) |
+| Pin to screen | Toolbar pin button / `Mod+T` / middle click inside the selection |
 
-打印（`Mod+P`）是否算成功，文档没有说。[待测]
+On macOS the defaults are: double-click copies to the clipboard, Enter copies to the clipboard, middle click pins to the screen, and each of the three then quits capture. Each of the three is configured as an action plus a separate "then quit capture" checkbox, so an action can also be performed while staying in capture. [observed macOS 2.11.3]
 
-可选的第五种：命令行可以“仅标记成功”，不输出到任何地方，只为了进记录和触发自动保存。[文档]
+The docs do not say whether print (`Mod+P`) counts as success. [to verify]
 
-## 1.3 取消
+An optional fifth one: the command line can "only mark as successful", with no output anywhere, just to enter history and trigger auto save. [docs]
 
-- 任何时刻按 Esc。
-- 任何时刻点工具条的关闭按钮。
-- 非编辑状态下右键单击：已有选区时回到“重新选择选区”，没有选区时退出截屏。
-- 其他程序的窗口被激活时自动取消（可在设置里关闭）。[文档][实测：日志显示截屏界面失焦即退出]
-- 可选：按 Esc 时二次确认。[实测：配置项 `ask_for_confirm_on_esc`]
+## 1.3 Cancel
 
-专业版可选“保留所有截图记录”，即取消的截图也进入记录，防止误按 Esc 丢失。[文档] 专业
+- Press Esc at any time.
+- Click the toolbar's close button at any time.
+- Right click outside the editing state: with a selection, go back to "choose the selection again"; without a selection, quit capture.
+- Cancel automatically when another program's window is activated (can be turned off in settings). [docs] [observed] (the log shows the capture screen quits when it loses focus)
+- Optional: ask for confirmation when Esc is pressed. [observed] (config key `ask_for_confirm_on_esc`) Default off on macOS. [observed macOS 2.11.3]
 
-## 1.4 选区
+Pro has an option "keep all capture history", so cancelled captures also enter history and a stray Esc loses nothing. [docs] Pro
 
-选区是冻结画面上的一个矩形。状态机：
+Right click and Esc on macOS, with "confirm on Esc" off: [observed macOS 2.11.3]
+
+| State | Input | Result |
+|---|---|---|
+| No region | Right click | Quits capture |
+| Region chosen, no tool selected | Right click | The region is discarded; back to "no region" |
+| Tool selected | Right click inside the region | Stays in editing, with the tool still selected |
+| Any | Esc | Quits capture immediately |
+| Region chosen | `Mod+T` (⌘T) | Pins the region and quits capture |
+
+## 1.4 Selection
+
+The selection is a rectangle on the frozen image. State machine:
 
 ```
-无选区 ──拖拽 / 点击检测到的窗口或元素──▶ 有选区（可调整）
-有选区 ──选中任一标注工具──▶ 编辑状态（鼠标拖拽改为画标注；选区仍可用快捷键调整）
-有选区 ──右键──▶ 无选区
-无选区 ──右键 / Esc──▶ 退出
+no selection ──drag / click a detected window or element──▶ selection (adjustable)
+selection ──select any annotation tool──▶ editing (mouse drag now draws annotations; the selection can still be adjusted with keys)
+selection ──right click──▶ no selection
+no selection ──right click / Esc──▶ quit
 ```
 
-### 建立选区
+### Creating the selection
 
-- 按下左键拖拽：自由矩形。
-- 鼠标移动时自动高亮光标下的窗口或界面元素（见 1.5），单击即采用。
-- 按住 Shift 拖拽：正方形选区。[日志]
-- 自动高亮状态下按空格：采用当前高亮的区域。[日志]
-- `Mod+A`：全屏。连续按在“当前屏幕”和“所有屏幕”之间切换。[日志]
-- `R`：上一次成功截图的区域。应用记住多个历史区域，连续按 `R` / `Shift+R` 向前 / 向后切换；数量上限和是否循环可设置。[日志]
-- 命名的预设区域：可把当前尺寸存为预设，之后从菜单直接选用。[日志]
-- 拖拽过程中不松开鼠标按住空格：切换为移动整个选区，松开空格回到调整大小。[文档]
+- Press and drag with the left button: a free rectangle.
+- While the mouse moves, the window or UI element under the pointer is highlighted automatically (see 1.5); a click takes it. On macOS a click without dragging while a window is highlighted takes the highlighted window as the region. [observed macOS 2.11.3]
+- Hold Shift while dragging: square selection. [changelog]
+- Press Space while something is auto-highlighted: take the highlighted area. [changelog]
+- `Mod+A`: full screen. Pressing it again toggles between "current screen" and "all screens". [changelog] The macOS key tips describe it as "select the active screen or the full screen". [observed macOS 2.11.3]
+- `R`: the area of the last successful capture. The app remembers several previous areas; pressing `R` / `Shift+R` repeatedly steps backward / forward through them. The maximum count and whether it loops are configurable. [changelog] On macOS the default maximum is 8 (range 1–100) and loop is off. [observed macOS 2.11.3]
+- Named preset areas: the current size can be saved as a preset and later picked from a menu. [changelog]
+- During a drag, without releasing the mouse, hold Space: switch to moving the whole selection; release Space to go back to resizing. [docs]
 
-### 调整选区
+### Adjusting the selection
 
-- 拖动 8 个锚点或边缘改变大小，拖动内部移动。
-- 选区宽或高小于阈值时锚点自动隐藏；默认阈值 80 × DPI 缩放率，设为 0 表示始终显示。[文档]
-- 像素级键盘控制（非编辑状态）：
+- Drag one of the 8 anchors or an edge to resize; drag the inside to move.
+- Anchors hide automatically when the selection's width or height is below a threshold. Default threshold 80 × DPI scale factor; 0 means always show. [docs]
+- Pixel-level keyboard control (outside the editing state):
 
-| 按键 | 作用 |
+| Key | Effect |
 |---|---|
-| ↑ ← ↓ → | 选区整体移动 1 像素 |
-| `Mod` + 方向键 | 对应边界向外扩 1 像素 |
-| Shift + 方向键 | 对应边界向内缩 1 像素 |
-| W A S D | 鼠标指针移动 1 像素 |
-| 按住左键 + W A S D | 以拖拽中的边为准做移动、扩大、缩小（参照产品文档推荐的方式） |
+| ↑ ← ↓ → | Move the whole selection by 1 pixel |
+| `Mod` + arrow key | Move that edge outward by 1 pixel |
+| Shift + arrow key | Move that edge inward by 1 pixel |
+| W A S D | Move the mouse pointer by 1 pixel |
+| Hold left button + W A S D | Move, grow or shrink relative to the edge being dragged (the method the reference product's docs recommend) |
 
-- 可选项：交换 WASD 与方向键的功能；带修饰键的组合不受影响。[文档]
-- 方向键和 WASD 按住不放时自动加速。[日志]
-- 缩小不允许把选区缩到负尺寸。[日志]
-- 按住 Shift 拖动选区：移动方向限制为水平或垂直。[日志]
-- 进入编辑状态后仍可用上述快捷键调整选区。[日志]
-- 标注过程中在选区外右键单击：重新框定选区。[日志；确切语义待测]
-- `V`：复制选区尺寸的文字。[日志]
-- 选区边框宽度可设置；是否显示锚点可设置。[日志]
-- 截屏界面显示操作提示，可关闭。[日志]
+- Option: swap the functions of WASD and the arrow keys; combinations with modifiers are not affected. [docs]
+- Arrow keys and WASD accelerate when held down. [changelog]
+- Shrinking cannot take the selection to a negative size. [changelog]
+- Hold Shift while moving the selection: movement is constrained to horizontal or vertical. [changelog]
+- The keys above still adjust the selection after entering the editing state. [changelog]
+- Right click outside the selection while annotating: frame the selection again. [changelog] Exact meaning [to verify]. On macOS, right click *inside* the region with a tool selected keeps editing with the tool still selected (see 1.3). [observed macOS 2.11.3]
+- `V`: copy the selection size as text. [changelog]
+- The selection border width is configurable; whether anchors are shown is configurable. [changelog] macOS defaults: 2 px border, anchors shown. [observed macOS 2.11.3]
+- The capture screen shows key tips; they can be turned off. [changelog] Default on (macOS). [observed macOS 2.11.3]
 
-### 尺寸与形状（专业）
+### Look of the capture screen on macOS
 
-- 选区旁显示尺寸，点击可直接输入宽高。
-- 尺寸单位可在 px 与 dip 之间切换。
-- 固定长宽比。
-- 圆角矩形截图。
-- 输出时带阴影或边框。
+All of this is [observed macOS 2.11.3].
 
-## 1.5 窗口与界面元素检测
+Entry:
 
-- 鼠标移动时自动框出光标下的顶层窗口；启用“自动检测界面元素”后进一步框出窗口内的控件。
-- Tab：在“检测窗口”和“检测界面元素”之间切换。
-- 滚轮：在父元素与子元素之间逐级切换。[文档] 专业（Linux 版不支持）
-- 高亮框在目标之间切换时有过渡动画，可关闭（默认开）。[文档]
-- macOS 上界面元素检测默认关闭，启用需要“辅助功能”权限；WASD 移动指针同样依赖这个权限。[文档]
-- 浏览器内的页面元素：Windows 上 Chrome / Edge 需要开启浏览器的无障碍支持才能细到页面元素（较新的版本不开也能检测到网页区域），Firefox 默认可用；缩放率非 100% 时浏览器给出的范围可能不准。[文档][日志]
-- Windows 专有：可按进程名把某些窗口排除出检测；可对指定进程改用更保守的检测方式（检测到的元素略少，但不会拖垮自己）。[文档]
+- All content freezes. One borderless window covers the screen, including the menu bar and the Dock.
+- Before a region is chosen, the window under the pointer is detected and shown as the candidate region: it is drawn at full brightness, and everything outside it is dimmed by a dark translucent mask.
 
-更新日志透露的检测规则：[日志]
+Selection:
 
-- 即使关闭了“自动检测界面元素”，按 Tab 仍可临时进入元素检测；滚轮进入是专业版。
-- 忽略不可点击的透明窗口。
-- 全屏窗口的范围包含任务栏区域，但不超出它所在的屏幕。
-- 窗口范围要贴合可见边界，不能比窗口“大一圈”（系统给出的窗口矩形常包含不可见的边框和阴影）。
-- 不对已失去响应的窗口做元素检测。元素检测会与目标程序交互，可能拖慢甚至弄崩对方，所以要有超时和隔离。
-- 自己的贴图（包括阴影区域和缩略图边框）也是可检测的目标。
+- Border: 2 pt, in the theme color (a medium blue).
+- Eight circular anchors, about 8 pt across, blue with a white outline, at the corners and edge midpoints.
+- Size label: a dark rounded rectangle with white monospaced text reading `W × H pt`, placed just above the top-left corner of the selection. When the selection touches the top of the screen, the label moves inside the selection at the top-left. Behavior at the other screen edges [to verify].
+- The unit on macOS is points, not pixels. Both end points are included: a drag from (300, 300) to (800, 600) gives `501 × 301 pt`.
 
-快速标注界面元素：选中矩形、椭圆，或矩形填充模式的记号笔 / 马赛克 / 模糊 / 橡皮擦时，右键单击即按光标下的界面元素自动画出该形状。前提是启用了“自动检测界面元素”。[文档]
+Key tips panel:
 
-## 1.6 放大镜与取色
+- Bottom-left of the screen, dark and translucent, one row per hint with key caps on the left. Its contents change with the state.
+- Before a region is chosen: W A S D move the pointer by 1 pixel; Tab toggles between window detection and element detection; ⌘A selects the active screen or the full screen; R / ⇧R reuse previous capture areas; `,` / `.` replay capture history; `` ` `` / `!` show or hide the captured pointer.
+- After a region is chosen: a row for the arrow keys (move the region by 1 pixel) appears, and the Tab and R rows go away.
 
-- 放大镜在“合理的时机”自动出现和隐藏；按 Alt 可随时唤出。[文档] 具体时机文档没有说，推测是建立选区前和拖动锚点时。[待测]
-- 放大镜显示：光标周围像素的放大图、中心十字、当前坐标、当前像素颜色值。[待测：具体布局]
-- 放大镜可见时：
-  - `C`：复制当前像素的颜色值。
-  - Shift：切换颜色格式（RGB / HEX）。
-- HEX 可选大写。[文档]
-- 复制的颜色值是文本，可以粘贴到其他程序，也可以再用“贴图”贴成颜色卡片（见 03）。[文档]
-- 专业：显示网格、调整放大倍数、完全关闭放大镜。
+### Size and shape (Pro)
 
-独立取色命令（不进入完整截屏流程，只取一个像素的颜色并复制）。[文档] 专业
+- The size label next to the selection is shown in the free edition too (see above) [observed macOS 2.11.3]; clicking it to type a width and height directly is Pro.
+- The size unit can be switched between px and dip.
+- Fixed aspect ratio.
+- Rounded-rectangle capture.
+- Output with a shadow or border.
 
-更新日志补充：[日志]
+## 1.5 Window and UI element detection
 
-- 放大倍数随当前屏幕的缩放率自动调整。
-- 放大镜自身不会出现在截到的图里。
-- 放大镜的操作提示、边框、遮罩可分别开关，提示默认开。
-- 颜色格式除 RGB / HEX 外还有 HSV、HSL、HSI（取色器里显示这些格式是专业版）；其中 S、V、L、I 的范围是 0–100，灰色的色相记为 0。
-- 可选“复制 HEX 时不带 #”。
-- 从贴图取色成功时放大镜闪一下作为反馈；在贴图上显示的坐标是贴图内的局部坐标。
-- 编辑状态下 `Alt+C`：从屏幕取色并设为当前画笔颜色。
-- macOS：取色的色彩空间可选，默认 sRGB。
-- 辅助线：单击 Alt 切换显示全屏十字线（早期是按住显示），可在设置里禁用，也可设为默认显示。
+- While the mouse moves, the top-level window under the pointer is framed automatically. With "auto detect UI elements" on, controls inside the window are framed as well. macOS defaults: window detection on, UI element detection off. [observed macOS 2.11.3]
+- Tab: toggle between "detect windows" and "detect UI elements". [observed macOS 2.11.3]
+- Mouse wheel: step between parent and child elements. [docs] Pro (not supported in the Linux version)
+- The highlight frame animates when moving between targets; this can be turned off (default on). [docs]
+- On macOS, UI element detection is off by default and needs the Accessibility permission; moving the pointer with WASD also depends on that permission. [docs] [observed macOS 2.11.3] (default off)
+- Page elements inside browsers: on Windows, Chrome / Edge need the browser's accessibility support turned on to reach page elements (newer versions detect the web page area without it); Firefox works by default. When the scale factor is not 100% the bounds reported by the browser can be wrong. [docs] [changelog]
+- Windows only: some windows can be excluded from detection by process name; for chosen processes a more conservative detection method can be used (detects slightly fewer elements, but does not bring the target down). [docs]
 
-## 1.7 捕获鼠标指针
+Detection rules revealed by the changelog: [changelog]
 
-- 冻结画面时同时记下指针图案和位置，作为独立图层。
-- `` ` `` 或 `!`：显示 / 隐藏指针图层。
-- 默认是否显示由设置决定。[待测]
-- 可完全禁用指针捕获，以换取更快的截屏响应。[日志]
+- Even with "auto detect UI elements" off, Tab still enters element detection temporarily; entering it with the wheel is Pro. The macOS hover help for the option confirms that Tab toggles it temporarily during capture. [observed macOS 2.11.3]
+- Ignore transparent windows that cannot be clicked.
+- The bounds of a full-screen window include the taskbar area but do not go beyond its screen.
+- Window bounds must fit the visible edges and not be "one size larger" than the window (the window rectangle reported by the system often includes invisible borders and shadow).
+- No element detection on windows that are not responding. Element detection interacts with the target program and can slow it down or even crash it, so it needs timeouts and isolation.
+- The app's own pins (including their shadow area and thumbnail border) are also detectable targets.
 
-## 1.8 截图记录
+Quick annotation of UI elements: with rectangle, ellipse, or the rectangle-fill mode of marker / mosaic / blur / eraser selected, a right click draws that shape around the UI element under the pointer. Requires "auto detect UI elements" to be on. [docs]
 
-- 进入截屏后按 `,` / `.` 在历史截图间前后切换。[文档] 选区和标注是否一起恢复、能否继续编辑，文档没有说。[待测]
-- 只有成功的截图进入记录（专业版可选全部保留）。
-- 记录条数上限可设置。[文档；默认值待测]
-- F5：重新抓取当前屏幕画面，保留选区和已有标注；长按持续刷新，松开时定格。[文档][日志] 专业
-- 启动时清理历史目录里不再被引用的文件。[日志][实测]
-- 写入历史文件要保证完整性（写到一半崩溃不能留下损坏的记录）。[日志]
-- 记录落盘保存，重启后仍可回放。[实测：历史目录下 `snip/` 内按序号存放，每次截图一个文件]
+## 1.6 Magnifier and color picking
 
-## 1.9 白板模式
+- The magnifier appears and hides automatically "at sensible times"; Alt shows it at any time. [docs] On macOS it is visible before a region is chosen and while the pointer is on an anchor. [observed macOS 2.11.3]
+- The magnifier shows the enlarged pixels around the pointer, a center cross, the current coordinates and the color value of the current pixel. Layout on macOS: [observed macOS 2.11.3]
+  - A panel that follows the pointer, offset about +8, +20 pt (below and to the right), about 177 × 222 pt in total.
+  - Top part, about 177 × 120 pt: the enlarged pixels around the pointer, with a translucent blue cross through the center and a small square marking the center pixel.
+  - Bottom part, dark background, white centered text: (1) the pointer position as `(x , y)`; (2) a color swatch followed by the color value, e.g. `255, 255, 255`; (3) two hint lines: press C to copy the color, press Shift to switch between RGB and HEX.
+  - Zoom factor and which side it flips to near a screen edge [to verify].
+- While the magnifier is visible:
+  - `C`: copy the color value of the current pixel.
+  - Shift: switch the color format (RGB / HEX). The exact cycle when more formats are configured [to verify].
+- HEX can be uppercase. [docs] Default off on macOS. [observed macOS 2.11.3]
+- The copied color value is text. It can be pasted into other programs, or pinned with "pin" as a color card (see 03). [docs]
+- Pro: show a grid, change the zoom factor, turn the magnifier off completely.
 
-- 白板：以纯色铺满屏幕代替冻结画面，直接进入标注。单按 Esc 不退出，双击 Esc 才退出；工具条默认隐藏，空格唤出；界面上多余的元素都隐藏。[文档][日志]
-- 专业：指定填充颜色；仅在光标所在屏幕启用；透明白板（屏幕内容不冻结，在实时画面上标注）。
+Standalone color picking command (does not enter the full capture flow; picks one pixel's color and copies it). [docs] Pro
 
-## 1.10 文字识别与条码（专业）
+Additions from the changelog: [changelog]
 
-- 对选区做文字识别并复制结果。
-- 识别屏幕上或指定图片里的二维码 / 条形码并复制结果；识别失败时清空剪贴板。
+- The zoom factor adjusts to the current screen's scale factor.
+- The magnifier itself never appears in the captured image.
+- The magnifier's usage tips, border and mask can each be turned on or off; tips are on by default. macOS defaults: usage tips on; magnifier shows the mask on; shows the selection border on; shows anchors off. [observed macOS 2.11.3]
+- Besides RGB / HEX there are HSV, HSL and HSI color formats (showing them in the color picker is Pro). S, V, L and I range 0–100; the hue of gray is 0. On macOS the list of color value formats defaults to RGB only, with add / remove buttons. [observed macOS 2.11.3]
+- Option: "copy HEX without #". Default off on macOS. [observed macOS 2.11.3]
+- When picking a color from a pin succeeds, the magnifier flashes once as feedback; coordinates shown over a pin are local to the pin.
+- `Alt+C` in the editing state: pick a color from the screen and make it the current pen color.
+- macOS: the color space for picking is selectable, default sRGB. Choices: Native / P3 / sRGB / Generic RGB / Adobe RGB. [observed macOS 2.11.3]
+- Auxiliary lines: a single press of Alt toggles full-screen cross lines (earlier it was hold-to-show). They can be disabled in settings, or set to show by default. macOS defaults: "show full-screen cross lines on start" off, "never show auxiliary lines" off. [observed macOS 2.11.3]
 
-## 1.11 输出
+## 1.7 Capturing the mouse pointer
 
-见 [05-settings-output.md](05-settings-output.md)。截屏阶段相关的要点：
+- When the screen is frozen, the pointer image and position are recorded too, as a separate layer.
+- `` ` `` or `!`: show / hide the pointer layer. [observed macOS 2.11.3]
+- Whether it is shown by default is set in settings. Default off on macOS. [observed macOS 2.11.3]
+- Pointer capture can be disabled completely, for a faster capture response. [changelog] Default off (pointer capture not disabled) on macOS. [observed macOS 2.11.3]
 
-- 输出目标可组合（专业）：指定文件 → 保存对话框 → 打印 → 快捷保存 → 剪贴板 → 贴图 → 仅标记成功 → 执行外部命令。执行顺序固定为此顺序，与书写顺序无关。
-- “确定选区后立即输出”与“等用户标注完再输出”两种模式；后者在用户点复制按钮时才结束。
-- 成功时播放提示音、弹出通知，可静默。[实测：应用自带截屏和贴图两种提示音]
-- 快捷保存的通知显示保存路径，点击在文件管理器里定位该文件。[日志]
-- 保存路径不存在时退回到它的上一层目录。[日志]
-- 自动保存和快捷保存在后台线程完成，不阻塞界面。[日志]
-- 按住 `Mod` 点击工具条的复制 / 贴图 / 保存按钮：输出带阴影的图。[日志] 专业
+## 1.8 Capture history
 
-## 1.12 截屏期间的系统交互
+- In capture, `,` / `.` step backward and forward through earlier captures. [docs] [observed macOS 2.11.3] The docs do not say whether the selection and annotations are restored with it, or whether they can be edited further. [to verify]
+- Only successful captures enter history (Pro can keep all).
+- The maximum number of records is configurable. [docs] Default 20 on macOS, stored under the history folder. [observed macOS 2.11.3]
+- F5: grab the current screen again, keeping the selection and existing annotations; hold to refresh continuously, release to freeze. [docs] [changelog] Pro
+- At startup, files in the history folder that are no longer referenced are cleaned up. [changelog] [observed]
+- Writing history files must be atomic (a crash halfway through must not leave a damaged record). [changelog]
+- History is stored on disk and can be replayed after a restart. [observed] (stored under `snip/` in the history folder, one numbered file per capture)
 
-- 截屏进行时，应用自己的其他全局快捷键不响应。[日志；确切范围待测]
-- 文字输入进行中按 Esc 只结束文字输入，不退出截屏；保存对话框打开时 Esc 只取消保存。[日志]
-- Enter、选区内左键双击、中键单击的动作可自定义。[日志]
-- 截屏界面显示期间点击托盘图标会强制结束截屏，作为界面卡死时的逃生口。[日志] ScreenShotX 必须保留一个不依赖截屏窗口自身的退出途径。[自定]
-- 截屏界面要盖在系统任务栏之上；对方是全屏程序（如正在播放的幻灯片）时也要能取得输入焦点；macOS 上菜单栏和 Dock 都设为自动隐藏时也要能正常截屏。[日志] 截屏界面同样要盖住 macOS 的菜单栏和 Dock。[自定]
-- 对方是网页全屏视频时，截屏后按 Esc 不能让视频退出全屏。[日志]
-- 触屏上用手指也能完成截屏。[日志]
+## 1.9 Whiteboard mode
+
+- Whiteboard: fill the screen with a solid color instead of the frozen image and go straight into annotation. A single Esc does not quit; a double Esc does. The toolbar is hidden by default and Space shows it; all other extra UI is hidden. [docs] [changelog]
+- Pro: choose the fill color; enable only on the screen under the pointer; transparent whiteboard (the screen does not freeze; annotate over the live image).
+
+## 1.10 Text recognition and barcodes (Pro)
+
+- Run text recognition on the selection and copy the result.
+- Recognize QR codes / barcodes on the screen or in a given image and copy the result; clear the clipboard when recognition fails.
+
+## 1.11 Output
+
+See [05-settings-output.md](05-settings-output.md). Points that matter at capture time:
+
+- Output targets can be combined (Pro): given file → save dialog → print → quick save → clipboard → pin → only mark as successful → run an external command. They always run in this order, whatever order they are written in.
+- Two modes: "output as soon as the selection is set" and "wait until the user finishes annotating". The latter ends only when the user clicks the copy button.
+- On success, play a sound and show a notification; both can be silenced. [observed] (the app ships two sounds, one for capture and one for pin) macOS defaults: sound on copy to clipboard off; sound on quick save off; quick save notification on. The sound file can be replaced with another `.wav`. [observed macOS 2.11.3]
+- The quick save notification shows the saved path; clicking it reveals the file in the file manager. [changelog]
+- If the save path does not exist, fall back to its parent folder. [changelog]
+- Auto save and quick save run on a background thread and do not block the UI. [changelog]
+- Hold `Mod` while clicking the toolbar's copy / pin / save button: output the image with a shadow. [changelog] Pro
+
+## 1.12 System interaction during capture
+
+- While capture is in progress, the app's other global hotkeys do not respond. [changelog] Exact scope [to verify].
+- During text input, Esc only ends text input and does not quit capture; while the save dialog is open, Esc only cancels the save. [changelog]
+- The actions of Enter, left double-click inside the selection and middle click can be customized. [changelog] Defaults on macOS are in 1.2. [observed macOS 2.11.3]
+- Clicking the tray icon while the capture screen is shown forces capture to end, as an escape hatch when the UI hangs. [changelog] ScreenShotX must keep a way out that does not depend on the capture window itself. [decision]
+- The capture screen must sit above the system taskbar. When the target is a full-screen program (such as a running slide show) it must still get input focus. On macOS, capture must work when both the menu bar and the Dock are set to auto-hide. [changelog] The capture screen must also cover the macOS menu bar and the Dock. [decision] The reference product does this on macOS. [observed macOS 2.11.3]
+- When the target is a full-screen web video, pressing Esc after capturing must not take the video out of full screen. [changelog]
+- Capture can also be done with a finger on a touch screen. [changelog]

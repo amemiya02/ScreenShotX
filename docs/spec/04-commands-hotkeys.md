@@ -1,161 +1,223 @@
-# 04 快捷键、命令与托盘
+# 04 Hotkeys, commands and tray
 
-## 4.1 设计原则
+## 4.1 Design principle
 
-所有功能先定义成**命令**，再由全局快捷键、托盘动作、触发角、命令行四种入口去调用同一套命令。这样“为任意功能绑定快捷键”就不需要额外实现。[自定，参照产品专业版的做法]
+Every feature is first defined as a **command**. Global hotkeys, tray actions, hot corners and the command line are four entry points that call the same set of commands. That way "bind a hotkey to any feature" needs no extra implementation. [decision] (this is how the reference product's Pro edition does it)
 
-## 4.2 全局快捷键
+## 4.2 Global hotkeys
 
-| 命令 | 默认 | 来源 |
+| Command | Default | Source |
 |---|---|---|
-| 截屏 | F1 | [文档] |
-| 贴图 | F3 | [文档][实测] |
-| 隐藏 / 显示所有贴图 | Shift+F3 | [文档] |
-| 截屏并复制 | Ctrl+F1 | [日志] |
-| 鼠标穿透开关 | 未设置 | [文档] |
-| 切换贴图组 | [待测] | [日志] |
-| 其余可设置项 | — | [待测：首选项“控制”页的完整列表] |
+| Capture | F1 | [docs] [observed macOS 2.11.3] |
+| Capture and copy | `Mod+F1`: Windows Ctrl+F1, macOS ⌘F1 | [changelog] [observed macOS 2.11.3] |
+| Custom capture | macOS ⇧F1; Windows [to verify] | [observed macOS 2.11.3] |
+| Pin | F3 | [docs] [observed macOS 2.11.3] |
+| Hide / show all pins | Shift+F3 | [docs] [observed macOS 2.11.3] |
+| Switch to another pin group | macOS ⌘F3; Windows [to verify] | [changelog] [observed macOS 2.11.3] |
+| Toggle mouse click-through | Unset | [docs] [observed macOS 2.11.3] |
 
-规则：
+On macOS these seven rows are the complete list on the Control / Global Hotkeys page of the free edition. Each row is a "press shortcut" field with a status icon beside it. [observed macOS 2.11.3]
 
-- 默认不允许把这些“简单按键”设为全局快捷键，需显式打开开关：单个字母、数字、标点、方向键、Esc、Enter 等常用键，以及 Shift + 字母 / 数字 / 标点。Shift + 方向键、Shift + Esc 这类不在限制之内。[文档]
-- Windows 上含 Win 键的组合很多已被系统占用；PrintScreen 可能被 OneDrive 或系统自带截图占用，要引导用户去关掉。[文档]
-- 支持“双击某个键”作为触发，双击间隔默认 400 ms，可改。[文档]
-- 与系统或其他程序冲突时注册失败，要明确提示失败原因。[文档][日志]
-- 设置界面：正在录入的快捷键框有高亮边框；按退格清除该快捷键。[日志]
-- Windows 上 PrintScreen 可以设为快捷键。[日志]
-- 内置按键按物理键位响应，在非英文键盘布局（如法语 AZERTY）下 WASD、`Mod+C` 等仍然可用。[日志]
-- 首选项里有一个“内置快捷键列表”窗口，带复制按钮。[日志]
-- 托盘菜单有“禁用快捷键”。[日志]
-- 专业：每个快捷键可带一个“忽略程序列表”，前台程序匹配时不触发，支持模糊匹配路径；可整体禁用 / 启用全局快捷键。
+Rules:
 
-平台注意：
+- By default these "simple keys" are not allowed as global hotkeys unless a switch is turned on explicitly: single letters, digits, punctuation, arrow keys, Esc, Enter and other common keys, and Shift + letter / digit / punctuation. Shift + arrow key, Shift + Esc and similar are not restricted. [docs]
+- On Windows many combinations with the Win key are taken by the system; PrintScreen may be taken by OneDrive or the built-in screenshot tool, and the user should be guided to turn those off. [docs]
+- "Double-press a key" is supported as a trigger; the double-press interval defaults to 400 ms and can be changed. [docs]
+- Registration fails when it conflicts with the system or another program, and the reason for the failure must be shown clearly. [docs] [changelog]
+- Settings UI: the hotkey field being recorded has a highlighted border; Backspace clears that hotkey. [changelog]
+- On Windows PrintScreen can be set as a hotkey. [changelog]
+- Built-in keys respond to physical key positions, so WASD, `Mod+C` and others still work under non-English keyboard layouts (such as French AZERTY). [changelog]
+- Preferences has a "built-in shortcut list" window with a copy button. [changelog] On macOS it opens from the "Key Bindings" button on the Control / In-App Shortcuts page. That page also has a row for "Send to printer" (⌘P), which cannot be edited in the free edition. [observed macOS 2.11.3]
+- The tray menu has "Disable hotkeys". [changelog] [observed macOS 2.11.3]
+- Pro: each hotkey can have an "ignored programs list"; it does not fire when the foreground program matches, with fuzzy path matching. Global hotkeys can be disabled / enabled as a whole.
 
-- macOS：F1–F12 默认是媒体键，是否需要配合 Fn 取决于系统设置。[实测：本机用户把截屏改成了 ⇧⌘A]
-- Windows：快捷键含 Alt 时会让已打开的菜单消失，截菜单要用不含 Alt 的键或延时截屏；应用未提权而前台窗口提权时快捷键不响应。[文档]
+Platform notes:
 
-## 4.3 内置按键
+- macOS: F1–F12 are media keys by default; whether Fn is needed depends on system settings. [observed] (the user on this machine changed capture to ⇧⌘A)
+- Windows: a hotkey containing Alt closes any open menu, so capturing a menu needs a key without Alt or a delayed capture. When the app is not elevated and the foreground window is elevated, hotkeys do not respond. [docs]
 
-`Mod` 在 macOS 为 ⌘，Windows 为 Ctrl。
+## 4.3 Built-in keys
 
-### 仅截屏
+`Mod` is ⌘ on macOS and Ctrl on Windows.
 
-| 按键 | 命令 |
+### Capture only
+
+| Key | Command |
 |---|---|
-| Tab | 切换检测窗口 / 检测界面元素 |
-| `` ` `` 或 `!` | 显示 / 隐藏捕获的鼠标指针 |
-| `Mod+A` | 选区设为全屏 |
-| R | 选区设为上一次成功截图的区域 |
-| `,` / `.` | 上一条 / 下一条截图记录 |
-| F5 | 刷新截图（专业） |
-| `Mod` + 方向键 | 对应边界扩大 1 像素 |
-| Shift + 方向键 | 对应边界缩小 1 像素 |
-| `Mod+T` | 贴到屏幕 |
-| Enter | 复制并退出 |
-| Esc | 中止 |
-| 右键单击 | 重新选择选区 / 中止 |
+| Tab | Toggle detect windows / detect UI elements |
+| `` ` `` or `!` | Show / hide the captured mouse pointer |
+| `Mod+A` | Set the selection to full screen (macOS key tips: active screen or full screen [observed macOS 2.11.3]) |
+| R | Set the selection to the area of the last successful capture (`Shift+R` steps the other way) |
+| `,` / `.` | Previous / next capture history record |
+| F5 | Refresh the capture (Pro) |
+| `Mod` + arrow key | Grow that edge by 1 pixel |
+| Shift + arrow key | Shrink that edge by 1 pixel |
+| `Mod+T` | Pin to screen (and quit capture [observed macOS 2.11.3]) |
+| Enter | Copy and quit |
+| Esc | Abort |
+| Right click | Choose the selection again / abort (full state table in 01, 1.3) |
 
-### 仅贴图
+### Pin only
 
-| 按键 | 命令 |
+| Key | Command |
 |---|---|
-| 1 / 2 | 顺时针 / 逆时针旋转 90° |
-| 3 / 4 | 水平 / 垂直翻转 |
-| 5 / 6 | 灰度 / 反色（专业） |
-| Esc | 收起标注工具条，或关闭贴图 |
-| Shift+Esc | 销毁贴图 |
-| `Mod+W` | 关闭贴图 |
-| `Mod+A` | 选中所有可见贴图（专业） |
-| `Mod+Shift+C` | 复制纯文本（贴图由文本转换而来时） |
-| `Mod+V` | 用剪贴板内容替换该贴图 |
-| `Mod+Shift+P`（macOS 为 `⌘,`） | 打开首选项 |
+| 1 / 2 | Rotate 90° clockwise / counterclockwise |
+| 3 / 4 | Flip horizontally / vertically |
+| 5 / 6 | Grayscale / invert (Pro) |
+| Esc | Hide the annotation toolbar, or close the pin |
+| Shift+Esc | Destroy the pin |
+| `Mod+W` | Close the pin |
+| `Mod+A` | Select all visible pins (Pro) |
+| `Mod+Shift+C` | Copy the plain text (when the pin was made from text); on macOS also Shift + right click [observed macOS 2.11.3] |
+| `Mod+V` | Replace the pin with the clipboard content |
+| `Mod+Shift+P` (macOS `⌘,`) | Open preferences |
 
-### 通用
+### Common
 
-| 按键 | 命令 |
+| Key | Command |
 |---|---|
-| Alt | 显示放大镜 |
-| Shift | 放大镜可见时切换颜色格式 |
-| C | 放大镜可见时复制颜色值 |
-| W A S D | 鼠标指针移动 1 像素 |
-| 方向键 | 非编辑状态下，选区或贴图移动 1 像素 |
-| 空格 | 显示 / 隐藏标注工具条 |
-| `Mod+Z` | 撤销 |
-| Windows `Ctrl+Y`；macOS `⌘⇧Z` | 重做 |
-| Windows `Ctrl+Shift+Z`；macOS [待测] | 清除所有标注（不可恢复） |
-| `Mod+C`（Windows 另有 Ctrl+Insert） | 复制图像 |
-| `Mod+Alt+C` | 复制图像为文件（专业） |
-| V | 截屏时复制选区尺寸文字 |
-| Alt+C | 编辑状态下从屏幕取色设为画笔颜色 |
-| T / B / E | 文字 / 画笔 / 橡皮擦 |
-| `Mod+1` `2` `3` | 切换标注形状 |
-| Tab | 标注时在同一按钮下的两种形状间切换 |
-| `Mod+S` | 保存为文件 |
-| `Mod+Shift+S` | 快捷保存 |
-| `Mod+P` | 打印 |
-| 右键单击 | 结束当前标注的编辑 |
-| 滚轮 / `1` `2` / `[` `]` | 编辑状态下调整画笔粗细 |
+| Alt | Show the magnifier |
+| Shift | Switch color format while the magnifier is visible |
+| C | Copy the color value while the magnifier is visible |
+| W A S D | Move the mouse pointer by 1 pixel |
+| Arrow keys | Outside the editing state, move the selection or pin by 1 pixel |
+| Space | Show / hide the annotation toolbar |
+| `Mod+Z` | Undo |
+| Windows `Ctrl+Y`; macOS `⌘⇧Z` | Redo |
+| Windows `Ctrl+Shift+Z`; macOS [to verify] | Clear all annotations (cannot be undone) |
+| `Mod+C` (Windows also Ctrl+Insert) | Copy image |
+| `Mod+Alt+C` | Copy image as a file (Pro) |
+| V | During capture, copy the selection size as text |
+| Alt+C | In the editing state, pick a color from the screen as the pen color |
+| T / B / E | Text / pencil / eraser |
+| `Mod+1` `2` `3` | Switch annotation shape |
+| Tab | While annotating, toggle between the two shapes under the same button |
+| `Mod+S` | Save to file |
+| `Mod+Shift+S` | Quick save |
+| `Mod+P` | Print |
+| Right click | Finish editing the current annotation |
+| Wheel / `1` `2` / `[` `]` | In the editing state, adjust stroke size |
 
-同一个键在不同状态下含义不同，实现时按“当前状态 → 键位表”分层查找，不要写成一张平表：
+The same key means different things in different states. Implement it as a layered lookup "current state → key table", not as one flat table:
 
-- `1` `2`：贴图未进入标注时是旋转，进入标注后是画笔粗细。
-- Tab：选区未确定时切换窗口 / 元素检测，标注时切换形状。
-- 空格：自动高亮时确认区域，拖拽选区时移动选区，其余时候显示 / 隐藏工具条。
-- Alt：单击切换辅助线，同时也是唤出放大镜的键。[两者如何共存待测]
+- `1` `2`: rotate on a pin that is not in annotation; stroke size once annotation is entered.
+- Tab: before the selection is set, toggles window / element detection; while annotating, toggles the shape.
+- Space: confirms the area while auto-highlighting; moves the selection while dragging it; otherwise shows / hides the toolbar.
+- Alt: a single press toggles auxiliary lines, and it is also the key that shows the magnifier. How the two coexist [to verify].
 
-## 4.4 命令行接口
+## 4.4 Command-line interface
 
-应用单实例运行。再次启动时带的参数会转交给已在运行的实例执行，然后新进程退出。[实测：日志里第二个实例的参数被转发]
+The app runs as a single instance. A second launch hands its parameters to the running instance to execute, and then the new process exits. [observed] (in the log, the second instance's parameters were forwarded)
 
-总规则：除“指定配置文件路径”这一个启动参数外，所有命令都只在应用已经运行时有效。[文档]
+General rule: except for the one startup parameter "config file path", all commands only work while the app is already running. [docs]
 
-参照产品的免费版只开放基础命令，专业版开放全部；下表里取色、条码、白板颜色、透明白板、调用外部程序、快捷键与触发角开关、清空记录、打开首选项、退出、组合输出、静默、阴影等属于专业版。活动窗口截屏在功能对比表里也列为专业版。[文档]
+The reference product's free edition opens only the basic commands; Pro opens all of them. In the tables below, color picking, barcodes, whiteboard color, transparent whiteboard, calling external programs, hotkey and hot corner switches, clearing history, opening preferences, quit, combined output, silent mode, shadow and so on are Pro. Active-window capture is also listed as Pro in the feature comparison table. [docs]
 
-ScreenShotX 的命令名自行定义，下表按语义列出需要覆盖的能力。
+ScreenShotX defines its own command names. The tables list, by meaning, the capabilities that must be covered.
 
-### 截屏类
+### Capture
 
-| 能力 | 参数语义 |
+| Capability | Parameter meaning |
 |---|---|
-| 开始截屏 | 无参数 |
-| 预设选区 | 指定矩形；指定尺寸（可锁长宽比）；全屏；上次区域；活动窗口；光标所在屏幕 |
-| 自定义截屏对话框 | — |
-| 延时 | 秒数，可为小数 |
-| 阴影 | 带 / 不带（专业） |
-| 输出目标 | 贴图；剪贴板；文字识别后复制（专业）；指定文件（支持变量）；快捷保存；保存对话框；打印；不触发自动保存（专业）；静默不通知（专业）；仅标记成功；成功后执行外部命令 |
-| 组合输出 | 多个目标一起指定，执行顺序固定（专业） |
-| 等待标注 | 指定了输出目标时，默认选区一确定就输出；加此选项后等用户标注完、点复制才输出。更新日志把它标为专业版，命令行文档没有标，归属待测 |
+| Start capture | No parameters |
+| Preset selection | Given rectangle; given size (aspect ratio can be locked); full screen; last area; active window; screen under the pointer |
+| Custom capture dialog | — |
+| Delay | Seconds, may be fractional |
+| Shadow | With / without (Pro) |
+| Output target | Pin; clipboard; copy after text recognition (Pro); given file (variables supported); quick save; save dialog; print; do not trigger auto save (Pro); silent, no notification (Pro); only mark as successful; run an external command after success |
+| Combined output | Several targets at once, fixed execution order (Pro) |
+| Wait for annotation | When an output target is given, output happens as soon as the selection is set by default; with this option, output waits until the user finishes annotating and clicks copy. The changelog marks it as Pro, the command-line docs do not; its tier [to verify] |
 
-给定了预设选区和输出目标的命令可以完全静默完成，不出现任何界面，例如“全屏截图并复制”。
+A command that gives both a preset selection and an output target can complete silently without any UI, for example "capture full screen and copy".
 
-### 贴图类
+### Pin
 
-| 能力 | 参数语义 |
+| Capability | Parameter meaning |
 |---|---|
-| 贴出剪贴板内容 | 无参数 |
-| 贴出指定纯文本 / HTML | 文本内容 |
-| 贴出图像文件 | 一个或多个文件；可先给目录再给相对路径 |
-| 指定位置 | 贴图左上角的屏幕坐标 |
+| Pin the clipboard content | No parameters |
+| Pin given plain text / HTML | The text content |
+| Pin image files | One or more files; a folder can be given first, then relative paths |
+| Given position | Screen coordinates of the pin's top-left corner |
 
-### 其他
+### Other
 
-显示 / 隐藏 / 切换所有贴图；新建组、切换组、切到上一个组、显示组列表、清空当前组、打开组管理；取消全部穿透、切换穿透；在光标处弹出托盘菜单；白板（可指定颜色、仅当前屏幕）、透明白板；调用外部程序；取色；识别屏幕或图片上的条码；启用 / 禁用 / 切换全局快捷键与触发角；清空截图记录；打开首选项；打开帮助；退出。
+Show / hide / toggle all pins; create a group, switch group, switch to the previous group, show the group list, clear the current group, open the group manager; turn click-through off for all, toggle click-through; pop up the tray menu at the pointer; whiteboard (color can be given, current screen only), transparent whiteboard; call an external program; color picking; recognize barcodes on the screen or in an image; enable / disable / toggle global hotkeys and hot corners; clear capture history; open preferences; open help; quit.
 
-启动参数：指定配置文件路径（唯一一个在应用未运行时也有意义的参数）。
+Startup parameter: config file path (the only parameter that means anything when the app is not running).
 
-阻塞选项：任何命令可附加“等待”参数，让调用方进程等到命令对应的界面结束（或指定秒数）再退出，便于脚本串联。
+Blocking option: any command can take a "wait" parameter, so the calling process waits until the UI for that command ends (or a given number of seconds) before exiting, which makes scripting easy.
 
-## 4.5 托盘图标
+## 4.5 Tray icon
 
-- macOS 上是菜单栏状态项，应用不在 Dock 显示。[实测]
-- 悬停提示显示：版本、截屏与贴图的当前快捷键、当前组的贴图数与组名。[实测]
-- 左键单击：截屏。中键单击：贴图。右键单击：菜单。三者可自定义（专业）。[文档]
-- 托盘图标可隐藏；隐藏后从任意贴图上用快捷键打开首选项。[文档]
-- 菜单已知条目：截屏、贴图、显示 / 隐藏所有贴图、贴图组列表（点击切换，右键关闭或重命名）、恢复屏幕外的贴图、禁用快捷键、首选项、帮助、重启、退出。[日志；完整列表与顺序待测]
-- 高级菜单：打开菜单时按住 Alt（macOS）或 Shift（Windows）显示更多条目。[日志]
-- 图标可选彩色或单色；随系统深浅色和缩放率变化自动更新。[日志]
-- macOS 上菜单栏被隐藏（全屏应用、自动隐藏菜单栏）时图标不可见，功能必须仍可通过快捷键使用。[实测：全屏应用下访问不到状态项]
+- On macOS it is a menu-bar status item, and the app does not show in the Dock. [observed]
+- The tooltip shows: version and edition, the current capture and pin hotkeys, and the pin count and name of the current group (as "Images: N [group name]"). [observed] [observed macOS 2.11.3]
+- Left click: capture. Middle click: pin. Right click: menu. All three can be customized (Pro). [docs] Left click and right click confirmed on macOS. [observed macOS 2.11.3]
+- The tray icon can be hidden; after hiding it, open preferences from any pin with the hotkey. [docs]
+- Known menu items: capture, pin, show / hide all pins, pin group list (click to switch, right click to close or rename), restore off-screen pins, disable hotkeys, preferences, help, restart, quit. [changelog]
+- Menu on macOS, free edition, in order: [observed macOS 2.11.3]
+  1. Capture
+  2. Capture and copy
+  3. Custom capture
+  4. Pin (from clipboard)
+  5. Hide/show all pins
+  6. Switch to another pin group
+  7. Clear capture history
+  8. — separator —
+  9. Disable hotkeys
+  10. — separator —
+  11. Images ▸ (list of groups with a check mark on the current one, separator, "Create new group…")
+  12. — separator —
+  13. Preferences…
+  14. Help
+  15. Check for updates…
+  16. Unlock PRO…
+  17. — separator —
+  18. Quit
 
-## 4.6 屏幕触发角（专业）
+  Items 2, 3, 6, 7 and 9 belong to the "enhanced tray menu" option, which is on by default. "Restore off-screen pins" and "restart" from the changelog were not in this menu.
+- Advanced menu: holding Alt (macOS) or Shift (Windows) while opening the menu shows more items. [changelog] On macOS, holding Option showed the same list in the free edition. [observed macOS 2.11.3]
+- The icon can be colored or monochrome, and updates automatically with the system light / dark mode and scale factor. [changelog] On macOS the tray icon setting offers Auto / default / custom color. [observed macOS 2.11.3]
+- On macOS the icon is not visible when the menu bar is hidden (full-screen apps, auto-hidden menu bar), so every feature must still be reachable by hotkey. [observed] (the status item could not be reached under a full-screen app)
 
-鼠标停在屏幕四个角之一时执行绑定的命令，四个角分别配置。典型用法：停在角上显示 / 隐藏全部贴图。可整体启用 / 禁用。
+## 4.6 Hot corners (Pro)
+
+When the mouse rests in one of the four screen corners, run the bound command; each corner is configured separately. Typical use: rest in a corner to show / hide all pins. Can be enabled / disabled as a whole.
+
+## 4.7 ScreenShotX command names
+
+[decision] The command line is the same on both platforms. The names below are implemented on macOS; a command that a platform has not implemented yet must fail with a clear message and a non-zero exit code, not be silently ignored.
+
+```
+screenshotx <command> [options]
+
+capture                         Start a capture
+  --area X Y W H                Preset region
+  --size W H                    Fixed size centered on the pointer
+  --full                        All displays
+  --screen                      The display under the pointer
+  --last                        Region of the last successful capture
+  --delay SECONDS               Wait before freezing the screen (0–3600, may be fractional)
+  -o, --output TARGETS          clipboard | pin | quick-save | file-dialog | file:PATH
+                                Several targets joined with ';'
+pin                             Pin the clipboard content
+  --text TEXT                   Pin this text instead
+  --file PATH [PATH...]         Pin these image files instead
+  --pos X Y                     Top-left corner of the pin
+show-pins | hide-pins | toggle-pins
+clear-group                     Destroy every pin in the current group
+clear-history                   Delete the capture history
+enable-hotkeys | disable-hotkeys | toggle-hotkeys
+preferences                     Open the settings
+quit
+--help, --version
+```
+
+Rules:
+
+- At most one region option per capture. Giving two is an error.
+- Coordinates and sizes are in the platform's logical units (points on macOS), with the origin at the top-left corner of the primary display and y growing downward. Displays to the left of or above the primary one have negative coordinates.
+- Output targets run in the fixed order of section 1.11 whatever order they are written in; a target named twice runs once.
+- A capture with a preset region and at least one output target completes without showing any UI.
+- `--text` always pins the text as text, even when it looks like a color value. Color detection applies to clipboard content only.
+- Exit codes: 0 when the command was accepted, 2 for a usage error. When the app is not running, the invocation starts it and then performs the command; `quit` with nothing running exits 0.
+- Not implemented yet on either platform: active-window region, custom capture dialog, print, run an external command, wait for annotation, group commands, whiteboard, color picking as a command, a blocking option.

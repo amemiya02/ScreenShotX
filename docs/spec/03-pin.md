@@ -1,157 +1,210 @@
-# 03 贴图
+# 03 Pin
 
-贴图是把一段内容转成图像，作为一个无边框、置顶的小窗口浮在屏幕上。它是这类工具区别于普通截图软件的核心功能，应用因此需要常驻后台。
+A pin turns a piece of content into an image and floats it on the screen as a small borderless, always-on-top window. This is the core feature that sets this kind of tool apart from ordinary screenshot software, and it is why the app has to stay resident in the background.
 
-## 3.1 触发
+## 3.1 Triggers
 
-| 方式 | 说明 | 来源 |
+| Method | Description | Source |
 |---|---|---|
-| 全局快捷键 | 默认 F3，把剪贴板内容贴出 | [文档][实测] |
-| 中键单击托盘图标 | 同上 | [文档] |
-| 截屏时选“贴到屏幕” | 贴图出现在选区原位置 | [文档] |
-| 命令行 | `paste` 及其参数，可指定位置，见 04 | [文档] |
-| 拖放 | 把图片拖到已有贴图上 | [日志] |
+| Global hotkey | Default F3; pins the clipboard content | [docs] [observed] |
+| Middle click on the tray icon | Same as above | [docs] |
+| Tray menu "Pin (from clipboard)" | Same as above | [observed macOS 2.11.3] |
+| Choosing "pin to screen" during capture | The pin appears at the selection's original position | [docs] [observed macOS 2.11.3] |
+| Command line | `paste` and its parameters, position can be given, see 04 | [docs] |
+| Drag and drop | Drag an image onto an existing pin | [changelog] |
 
-## 3.2 剪贴板内容如何变成贴图
+## 3.2 How clipboard content becomes a pin
 
-文档列出了以下几类内容，但没有说同时存在多种格式时的优先顺序；下面的顺序是初稿假设。[文档；顺序待测]
+The docs list the kinds of content below but do not say which one wins when several formats are present at once; the order below is a first-draft assumption. [docs] Order [to verify].
 
-1. **图像**：直接贴出。
-2. **颜色值**：贴成颜色卡片。识别两种写法：
-   - RGB：3 个 0–255 的整数，或 3 个 0–1 的小数。
-   - HEX：以 `#` 开头的合法色值。
-3. **HTML 文本**：按富文本渲染成图像（带语法高亮的代码能否保留高亮，取决于来源程序是否以 HTML 格式复制）。可选强制换行以符合“图片最大宽度”设置。
-4. **纯文本**：渲染成图像。
-5. **文件路径**（复制了文件）：
-   - 是图片文件：贴出图像，支持 GIF。同一内容再贴一次时，把路径当文本贴出。
-   - 不是图片：把路径当文本贴出；可在设置里关闭这个转换。
+1. **Image**: pinned as is.
+2. **Color value**: pinned as a color card. Two notations are recognized:
+   - RGB: 3 integers 0–255, or 3 decimals 0–1.
+   - HEX: a valid color value starting with `#`.
+3. **HTML text**: rendered as rich text into an image (whether syntax-highlighted code keeps its highlighting depends on whether the source program copies it as HTML). Optional forced wrapping to respect the "maximum image width" setting.
+4. **Plain text**: rendered into an image.
+5. **File path** (a file was copied):
+   - An image file: pin the image; GIF is supported. Pinning the same content again pins the path as text.
+   - Not an image: pin the path as text; this conversion can be turned off in settings.
+   - On macOS the option "Never pin file paths" is **on** by default, so the file-path conversion above is off by default there. Its hover help says that with the option off, copying an image file pins the image first and the path on the second pin, and copying a non-image file pins the path. [observed macOS 2.11.3] What happens to a copied image file with the default (option on) [to verify].
 
-补充规则：[日志]
+Additional rules: [changelog]
 
-- 文本转图像时去掉首尾空白，但保留的“原始文本”不变。
-- 文本转图像可整体关闭；页边距可设；可选“总是忽略 HTML 格式”。
-- 颜色识别要严格，普通文字不能被误判成颜色值。
-- 图片格式：除常见格式外支持 GIF、APNG 动画和 WebP。动图暂停时复制出去仍是动图。
-- 一次要贴出的数量过多时先弹框确认。
-- 截屏直接贴图时，贴图出现在截取时的原位置（可关）；贴出后自动成为活动贴图（可关）。
-- 判重：剪贴板内容与已贴出的某张相同时不重复贴出。[确切规则待测]
-- 可选：按贴图键时若有贴图正在闪烁提示，则改为隐藏所有贴图。
+- When turning text into an image, leading and trailing whitespace is trimmed, but the kept "original text" is unchanged.
+- Text-to-image can be turned off as a whole; the page margin is configurable; there is an option "always ignore HTML formats". macOS defaults: text to image on, always ignore HTML formats off, page margin 10 px, max width 600 px, font: system font 13. [observed macOS 2.11.3]
+- Color recognition must be strict: ordinary text must not be mistaken for a color value.
+- Image formats: besides the common ones, GIF, APNG animation and WebP are supported. Copying a paused animation still copies the animation.
+- If one action would create too many pins, ask for confirmation first.
+- When pinning straight from capture, the pin appears at the captured position (can be turned off); after pinning, it becomes the active pin automatically (can be turned off). macOS defaults: both on. [observed macOS 2.11.3]
+- Duplicate check: if the clipboard content is the same as a pin already shown, it is not pinned again. Exact rule [to verify].
+- Option: if a pin is flashing when the pin key is pressed, hide all pins instead. Default off on macOS. [observed macOS 2.11.3]
 
-专业：复制浏览器里的网页图片后贴出，或直接把网页图片拖到已有贴图上（需要联网下载，默认大小上限 20 MB）。
+Placement and look on macOS: [observed macOS 2.11.3]
 
-## 3.3 单张贴图的操作
+- A pin made from a capture appears exactly where the region was.
+- A pin made from clipboard content (text or a color value) appears centered on the primary screen, regardless of where the pointer is. With "use capture position" off, pins from a capture also appear at the center of the primary screen. How several pins pinned in a row are offset [to verify].
+- Text pin look: white background, system font 13, about 10 pt padding, a thin theme-color border and a soft shadow.
+- Color card: a strip of the color on top and a table of values underneath, one per row — RGB (0–255), RGB (0–1), HSV, HSL, HSI, HEX — in a monospaced font.
 
-| 操作 | 方式 | 层级 |
+Pro: copy an image in a web browser and pin it, or drag a web image straight onto an existing pin (needs a network download; default size limit 20 MB).
+
+## 3.3 Operations on a single pin
+
+| Operation | How | Tier |
 |---|---|---|
-| 移动 | 拖动；方向键每次 1 像素 | 免费 |
-| 缩放 | 滚轮；`+` / `-`；拖动窗口边缘（可禁用边缘缩放） | 免费 |
-| 透明度 | `Mod` + 滚轮；`Mod` + `+` / `-` | 免费 |
-| 旋转 | `1` 顺时针 90°，`2` 逆时针 90° | 免费 |
-| 翻转 | `3` 水平，`4` 垂直 | 免费 |
-| 灰度 / 反色 | `5` / `6` | 专业 |
-| 复位 | 中键单击：回到 100% 大小、100% 不透明（动作可自定义） | 免费 |
-| 缩略图模式 | Shift + 左键双击：收成固定尺寸的小图，再次操作还原（动作可自定义） | 免费 |
-| 自由缩略图 / 裁剪 | 右键拖拽框选出要保留的区域；可进一步裁剪 | 专业 |
-| 标注 | 空格打开工具条，规则同 02 | 免费 |
-| 复制图像 | `Mod+C` | 免费 |
-| 复制原始文本 | `Mod+Shift+C`（仅当贴图由文本转换而来） | 免费 |
-| 替换内容 | `Mod+V`：用剪贴板内容替换这张贴图 | 免费 |
-| 保存 / 快捷保存 / 打印 | `Mod+S` / `Mod+Shift+S` / `Mod+P` | 免费 |
-| 放大镜与取色 | 按住 Alt 出放大镜，`C` 复制颜色，同截屏 | 免费 |
-| 平滑缩放开关 | 关闭后放大的文字更锐利 | 免费 |
-| 置顶开关 | 单张取消或恢复置顶 | 专业 |
-| 输入尺寸 / 缩放比例 | 直接输入数值 | 专业 |
-| 编辑颜色卡片 | 修改卡片的颜色值 | 专业 |
+| Move | Drag; arrow keys move 1 pixel per press | Free |
+| Zoom | Wheel; `+` / `-`; drag the window edge (edge resizing can be disabled) | Free |
+| Opacity | `Mod` + wheel; `Mod` + `+` / `-` | Free |
+| Rotate | `1` 90° clockwise, `2` 90° counterclockwise | Free |
+| Flip | `3` horizontal, `4` vertical | Free |
+| Grayscale / invert | `5` / `6` | Pro |
+| Reset | Middle click: back to 100% size and 100% opacity (action can be customized) | Free |
+| Thumbnail mode | Shift + left double-click: shrink to a small image of fixed size; the same action restores it (action can be customized) | Free |
+| Free thumbnail / crop | Right-click drag to frame the area to keep; can be cropped further | Pro |
+| Annotate | Space opens the toolbar; rules as in 02 | Free |
+| Copy image | `Mod+C` | Free |
+| Copy original text | `Mod+Shift+C` (only when the pin was made from text); on macOS also Shift + right click | Free |
+| Replace content | `Mod+V`: replace this pin with the clipboard content | Free |
+| Save / quick save / print | `Mod+S` / `Mod+Shift+S` / `Mod+P` | Free |
+| Magnifier and color picking | Hold Alt for the magnifier, `C` copies the color, as in capture | Free |
+| Smooth scaling switch | When off, enlarged text looks sharper | Free |
+| Shadow switch | Turn the window shadow on or off for one pin, from its context menu [observed macOS 2.11.3] | Free |
+| Always-on-top switch | Turn always-on-top off or on for one pin | Pro |
+| Enter size / zoom ratio | Type the value directly | Pro |
+| Edit a color card | Change the card's color value | Pro |
 
-细节：[日志]
+Default mouse bindings on macOS (Preferences, Control / Mouse): [observed macOS 2.11.3]
 
-- 缩放和透明度的滚轮 / 按键绑定可自定义，也可禁用。
-- 可选“以鼠标指针为中心缩放”。
-- 复位连按两次：回到复位前的缩放级别。可选让复位对缩略图也生效。
-- 有“贴图最大尺寸”和“默认透明度”两个选项。
-- 很窄或很矮的贴图也要容易拖动（拖动热区不能被边缘缩放热区占满）；鼠标在贴图内部时不触发边缘缩放。
-- 按住左键 + W A S D：逐像素移动贴图。
-- 当前活动贴图的阴影用主题色，以示区分。
-- 鼠标穿透切换时显示一行文字提示。
-- 拖放图像到贴图上默认是替换；按住 Shift 则保留原贴图另开一张（默认行为可在设置里反过来）。
-- 已缩放的贴图可按原始大小复制；按原始大小保存是专业版。
-- macOS：触控板手势可用，捏合缩放、双指旋转、双指滑动、双指双击；手势灵敏度要偏低以免误触，并遵从“贴图操作”设置。
+| Operation | Default binding |
+|---|---|
+| Zoom | Wheel, or `+` / `-` |
+| Adjust opacity | ⌘ + wheel, or ⌘ `+` / `-` |
+| Close pin | Left double-click |
+| Reset pin | Middle click |
+| Fast thumbnail | ⇧ + left double-click |
+| Copy text | ⇧ + right click (same as ⌘⇧C) |
+| Selection thumbnail | Right-click drag |
 
-右键菜单里已知的条目：复制、复制原始大小图像、复制文字、保存、在文件夹中查看、缩放（含 33.3% 等预设档位）、图像处理（旋转 / 镜像 / 灰度 / 反色）、显示 / 隐藏标注、标注、缩略图、暂时隐藏、移动到分组、关闭、销毁。可选显示助记键。[日志；完整菜单项与顺序待测]
+- Each binding is one or two modifier choices plus a mouse action. When bindings conflict, the one higher in the list wins.
+- The free edition lists "selection thumbnail" (right-click drag) among its bindings. Whether it works in the free edition, given that free thumbnail / crop is Pro above, [to verify].
 
-多显示器变化：屏幕配置改变导致某些贴图落到可见范围之外时，不自动把它们移回来，这样配置恢复后布局不变；托盘菜单提供“恢复屏幕外的贴图”。[日志]
+Details: [changelog]
 
-### 吸附对齐
+- The wheel / key bindings for zoom and opacity can be customized or disabled.
+- Option "zoom at the mouse pointer". Default on on macOS; when off, zoom goes towards the top-left corner. [observed macOS 2.11.3]
+- Pressing reset twice in a row: back to the zoom level before the reset. Option to make reset also apply to thumbnails. Default on on macOS. [observed macOS 2.11.3]
+- There are two options, "maximum pin size" and "default opacity". macOS defaults: max window size 12000 (range 100–100000); default opacity 100% (range 10–100). [observed macOS 2.11.3]
+- Thumbnail size on macOS: 50 × 50 by default, each side 1–500. [observed macOS 2.11.3]
+- Very narrow or very short pins must still be easy to drag (the drag area must not be taken up entirely by the edge-resize area); edge resizing does not trigger while the mouse is inside the pin.
+- Hold left button + W A S D: move the pin pixel by pixel.
+- The shadow of the current active pin uses the theme color, to set it apart. On macOS the active pin has a theme-color glow and inactive pins have a neutral shadow; window shadow is on by default. [observed macOS 2.11.3]
+- Toggling click-through shows a one-line text hint.
+- Dropping an image onto a pin replaces it by default; holding Shift keeps the original pin and opens another one (the default can be reversed in settings). The macOS option "preserve the original window for drag-and-drop" defaults to off; when off, the original is hidden. [observed macOS 2.11.3]
+- A zoomed pin can be copied at its original size; saving at original size is Pro.
+- macOS: trackpad gestures work — pinch to zoom, two-finger rotate, two-finger swipe, two-finger double-tap. Gesture sensitivity must be low to avoid accidental triggers, and gestures follow the "pin operations" settings.
 
-按住 Shift 拖动贴图，靠近其他贴图或其他程序窗口的边缘时自动对齐。吸附距离默认 20 × DPI 缩放率，可改。[文档]
+Known context menu items: copy, copy image at original size, copy text, save, show in folder, zoom (with presets such as 33.3%), image processing (rotate / mirror / grayscale / invert), show / hide annotations, annotate, thumbnail, hide temporarily, move to group, close, destroy. Mnemonics can optionally be shown. [changelog]
 
-### 鼠标穿透
+Context menu on macOS, free edition, in order: [observed macOS 2.11.3]
 
-- 需要先为“鼠标穿透开关”设置全局快捷键，默认未设置。
-- 按下时：光标下有贴图，则切换那一张的穿透状态；光标下没有贴图，则取消所有贴图的穿透。[文档]
-- 穿透状态下贴图不响应任何鼠标操作，通常与降低透明度搭配，用作参考图或水印。
+1. Copy image
+2. Save image as…
+3. — separator —
+4. Show toolbar
+5. Shadow (checkable)
+6. — separator —
+7. Zoom ▸
+8. Image processing ▸
+9. — separator —
+10. Paste
+11. Replace by file…
+12. Move to group ▸
+13. View in folder
+14. — separator —
+15. Close
+16. Destroy
+17. — separator —
+18. `W × H` ▸ (the pin's current size)
 
-### 背景模式（专业）
+The contents of the Zoom, Image processing and size submenus, and the shortcut labels shown in the menu, [to verify].
 
-针对带透明通道的贴图，四选一，可设默认值，也可单张更改：
+Multi-display changes: when a change in screen configuration leaves some pins outside the visible area, they are not moved back automatically, so the layout is unchanged once the configuration comes back; the tray menu offers "restore off-screen pins". [changelog]
 
-- 透明：透明部分不绘制，也点不到。
-- 伪透明：看起来透明，但能点中，方便拖动。
-- 暗色棋盘 / 亮色棋盘：用棋盘格填充透明区域。
+### Snapping
 
-## 3.4 关闭、隐藏、销毁
+Hold Shift while dragging a pin; near the edges of other pins or other programs' windows it snaps into alignment. Snap distance defaults to 20 × DPI scale factor and can be changed. [docs]
 
-这三者是不同的行为，规格里严格区分：[文档]
+### Click-through
 
-| | 关闭 | 隐藏全部 | 销毁 |
+- A global hotkey for "toggle click-through" must be set first; it is unset by default. [docs] [observed macOS 2.11.3]
+- When pressed: if there is a pin under the pointer, toggle click-through for that pin; if there is none, turn click-through off for all pins. [docs]
+- A click-through pin ignores all mouse input. It is usually combined with lower opacity, as a reference image or watermark.
+
+### Background mode (Pro)
+
+For pins with an alpha channel, one of four; a default can be set, and each pin can be changed:
+
+- Transparent: transparent parts are not drawn and cannot be clicked.
+- Pseudo-transparent: looks transparent but can be clicked, which makes dragging easy.
+- Dark checkerboard / light checkerboard: fill transparent areas with a checkerboard.
+
+## 3.4 Close, hide, destroy
+
+These are three different behaviors and the spec keeps them strictly apart: [docs]
+
+| | Close | Hide all | Destroy |
 |---|---|---|---|
-| 触发 | Esc / 左键双击（可自定义）/ `Mod+W` | 全局快捷键，默认 Shift+F3，再按一次全部显示 | Shift+Esc / 右键菜单“销毁” |
-| 能否找回 | 能。按贴图键一次或多次恢复 | 一直都在，只是不显示 | 不能 |
-| 数量限制 | “可恢复的已关闭贴图数”，默认 1；超出后不可恢复 | 无 | — |
-| 退出应用时 | 仍处于关闭状态的被销毁 | 保留，下次启动仍在 | — |
+| Trigger | Esc / left double-click (customizable) / `Mod+W` | Global hotkey, default Shift+F3; press again to show all | Shift+Esc / context menu "Destroy" |
+| Can it come back | Yes. Press the pin key once or more to restore | It is always there, just not shown | No |
+| Count limit | "Max recoverable closed pins", default 1. When the limit is reached, the oldest closed pin is destroyed [observed macOS 2.11.3] (from the option's own description) | None | — |
+| On app quit | Pins still closed are destroyed | Kept; still there at next launch | — |
 
-补充：[日志]
+On macOS: the hide-all default Shift+F3 (⇧F3), double-click close and ⇧Esc destroy on the active pin are confirmed. [observed macOS 2.11.3]
 
-- 第一次用双击关闭贴图时弹一次说明，避免用户以为贴图丢了。
-- 一次关闭或销毁多张贴图前要二次确认。
-- Esc 和 Shift+Esc 的动作可自定义。专业
-- “显示所有贴图”不改变当前的窗口焦点。
-- 恢复显示后贴图之间的前后层级保持不变。
+Additional: [changelog]
 
-使用建议：只是暂时不想看到，就用“隐藏全部”或移到另一组，不要用关闭。[文档]
+- The first time a pin is closed by double-click, show a one-time explanation so the user does not think the pin is lost.
+- Ask for confirmation before closing or destroying several pins at once. On macOS both confirmations are on by default. [observed macOS 2.11.3]
+- The actions of Esc and Shift+Esc can be customized. Pro
+- "Show all pins" does not change the current window focus.
+- After showing again, the stacking order between pins is unchanged.
 
-贴图键的完整逻辑推测是：有已关闭且可恢复的贴图 → 恢复最近关闭的一张；否则 → 把剪贴板内容贴成新贴图。恢复顺序、与新剪贴板内容谁优先，文档没有说。[待测]销毁之后再按贴图键仍可能贴出同样的内容，因为它还在剪贴板里，这时是当作新内容处理。
+Usage advice: if you only want them out of sight for a while, use "hide all" or move them to another group, not close. [docs]
 
-## 3.5 分组
+The full logic of the pin key is presumably: if there is a closed, recoverable pin, restore the most recently closed one; otherwise pin the clipboard content as a new pin. The restore order, and which takes priority over new clipboard content, are not in the docs. [to verify] After destroying, pressing the pin key may still pin the same content, because it is still on the clipboard; it is then treated as new content.
 
-- 每张贴图属于一个贴图组，同一时刻只显示当前组。默认有一个组。[实测：托盘提示里显示当前组名和贴图数]
-- 操作：新建组（可指定名称，否则弹窗输入）、切换到指定组、切换到下一组、显示组列表、清空当前组、把贴图移到另一组。
-- 关闭一个组即销毁其中所有贴图；入口在托盘菜单里对组名右键。[文档]
-- 专业：组管理窗口（添加、删除、重命名、排序）；切换到上一次激活的组。
-- 托盘菜单里点组名切换，右键组名可关闭或重命名。[日志]
-- 切换组时该组的贴图闪一下作为提示（可关）。[日志]
-- 贴图移到另一组后的层级：日志原文是“位于原组的所有贴图之上”，含义不清。[待测]
-- 关闭“自动备份”后，切换组的快捷键也随之停用。[日志]
+## 3.5 Groups
 
-## 3.6 多选与 Solo（专业）
+- Every pin belongs to a pin group, and only the current group is shown at any time. There is one group by default. [observed] (the tray tooltip shows the current group name and pin count)
+- Operations: create a group (with a given name, or ask for one in a dialog), switch to a given group, switch to the next group, show the group list, clear the current group, move a pin to another group.
+- On macOS the tray menu has "Switch to another pin group" and an "Images ▸" submenu listing the groups, with a check mark on the current one, a separator and "Create new group…"; the pin context menu has "Move to group ▸". [observed macOS 2.11.3]
+- Closing a group destroys all its pins; the entry is a right click on the group name in the tray menu. [docs]
+- A command that empties the current group removes all its pins at once. [observed macOS 2.11.3]
+- Pro: group manager window (add, delete, rename, reorder); switch to the previously active group.
+- In the tray menu, clicking a group name switches to it; right-clicking it can close or rename it. [changelog]
+- When switching groups, that group's pins flash once as a hint (can be turned off). [changelog] Default on on macOS; pins are translucent while flashing (also default on). [observed macOS 2.11.3]
+- Stacking after moving a pin to another group: the changelog says "above all pins of the original group", which is unclear. [to verify]
+- With "auto backup" off, the group switch hotkey stops working too. [changelog] Auto backup is on by default on macOS. [observed macOS 2.11.3]
 
-- 按住 `Mod` 点击贴图多选；`Mod+A` 选中所有可见贴图。之后的移动、透明度等操作作用于全部选中项。
-- 可选：多选时自动包含当前激活的贴图（默认否）。
-- Solo：暂时只显示某一张或选中的几张，其余隐藏但不丢失。
+## 3.6 Multi-select and Solo (Pro)
 
-## 3.7 备份与恢复
+- Hold `Mod` and click pins to multi-select; `Mod+A` selects all visible pins. Following move, opacity and similar operations apply to all selected pins.
+- Option: include the currently active pin when multi-selecting (default no).
+- Solo: temporarily show only one pin or the selected ones; the rest are hidden but not lost.
 
-- 所有贴图自动落盘，应用重启后恢复，尺寸和前后层级保持。[日志][实测：启动日志有恢复贴图的步骤；历史目录下每个组一个子目录] 透明度、旋转、标注等状态是否一并恢复待测；ScreenShotX 全部恢复。[自定]
-- 恢复失败时不清理备份文件，留给下次重试或人工处理。[日志]
-- 存放位置可改，支持环境变量和相对路径；指定的目录不存在时退回默认位置。[文档]
+## 3.7 Backup and restore
 
-## 3.8 其他
+- All pins are saved to disk automatically and restored after the app restarts, keeping size and stacking order. [changelog] [observed] (the startup log has a pin-restore step; the history folder has one subfolder per group) The macOS option "Auto backup" (General page, default on) backs up the capture state and the pins so they can be recovered at the next launch. [observed macOS 2.11.3] Whether opacity, rotation, annotations and other state are restored too [to verify]; ScreenShotX restores all of them. [decision]
+- If restore fails, the backup files are not cleaned up; they are left for the next attempt or for manual handling. [changelog]
+- The storage location can be changed and supports environment variables and relative paths; if the given folder does not exist, the default location is used. [docs]
 
-- 虚拟桌面：macOS 上贴图默认在所有桌面显示，有选项“在所有桌面固定贴图”；Windows 上可固定到指定或所有虚拟桌面（专业）。[日志；macOS 上与全屏应用空间的关系待测]
-- Windows：贴图窗口不出现在 Alt-Tab 列表里。[日志] macOS 上同样不进入应用切换和调度中心的窗口列表。[自定；参照产品的表现待测]
-- 专业：批量保存选中的贴图；批量设置阴影和置顶；自定义贴图背景色，复制 / 保存时保留。[日志]
-- Windows 专有：把剪贴板里的文字转成图像后直接粘贴到当前程序；把 HTML 内容转成无格式纯文本后粘贴。[文档] 专业
+## 3.8 Other
 
-## 3.9 ScreenShotX 的取舍
+- Virtual desktops: on macOS pins show on all desktops by default, with an option "pin on all virtual desktops" (default on [observed macOS 2.11.3]); on Windows pins can be fixed to a given desktop or to all virtual desktops (Pro). [changelog] Relation to full-screen app spaces on macOS [to verify].
+- Windows: pin windows do not appear in the Alt-Tab list. [changelog] On macOS they likewise stay out of the app switcher and Mission Control's window list. [decision] The reference product's behavior [to verify].
+- Pro: save selected pins in bulk; set shadow and always-on-top in bulk; custom pin background color, kept when copying / saving. [changelog]
+- Windows only: turn clipboard text into an image and paste it straight into the current program; turn HTML content into unformatted plain text and paste it. [docs] Pro
 
-- [自定] 贴图的持久化用公开的 JSON 清单 + 标准图片文件，两端格式相同，方便迁移和备份；不采用私有容器格式。
+## 3.9 ScreenShotX choices
+
+- [decision] Pins are persisted as a public JSON manifest plus standard image files, with the same format on both platforms, for easy migration and backup; no private container format.

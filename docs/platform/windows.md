@@ -1,128 +1,128 @@
-# Windows 实现说明与接手指引
+# Windows implementation notes and handover guide
 
-这份文档写给在 Windows 机器上接手开发的人或编码助手。读完它和 `AGENTS.md`，就可以开始第一个里程碑。
+This document is for the person or coding assistant who takes over development on a Windows machine. Once you have read it and `AGENTS.md`, you can start the first milestone.
 
-## 你接手时的状态
+## State at handover
 
-- 仓库里没有任何 Windows 代码，`windows/` 目录由你创建。
-- 行为规格在 `docs/spec/`，初稿完成。它主要依据参照产品的公开文档和更新日志写成，实测只在 macOS 上做过一小部分。
-- 规格里凡是标了 Windows 专有的行为，都只有文档依据，没有人在 Windows 上验证过。
-- macOS 开发线在另一台机器上并行推进，不会碰 `windows/`。
+- There is no Windows code in the repository. You create the `windows/` folder.
+- The behavior spec is in `docs/spec/`, first draft complete. It is based mainly on the reference product's public docs and changelog. First-hand observation has only been done on macOS, and only partly.
+- Every behavior marked Windows-only in the spec has only a docs source; nobody has verified it on Windows.
+- The macOS line works in parallel on another machine and does not touch `windows/`.
 
-## 技术栈
+## Tech stack
 
-下面是已经做出的决定和理由。标了“未验证”的是在没有 Windows 机器的情况下定的，你的第一件事就是验证它们。
+Below are the decisions made so far and the reasons. Items marked "unverified" were decided without a Windows machine; verifying them is your first task.
 
-| 方面 | 选择 | 理由 |
+| Area | Choice | Reason |
 |---|---|---|
-| 语言与运行时 | C# + .NET 的最新正式版，启用 NativeAOT | 启动快、内存小；新项目没有迁移包袱 |
-| 截屏遮罩、贴图窗口 | 直接创建 Win32 窗口，自绘 | 要求按下热键瞬间出现，贴图可能同时开几十个；无边框、置顶、分层窗口用 Win32 最可控 |
-| Win32 互操作 | CsWin32 源生成器 | 不手写 P/Invoke 声明，对 NativeAOT 友好 |
-| 绘制 | Direct2D，经 Win2D 或直接调用 | 标注、马赛克、模糊、贴图缩放都需要硬件加速 |
-| 设置等常规界面 | WinUI 3（Windows App SDK） | 现代、原生外观；只用于普通窗口，不用于遮罩和贴图 |
-| 截屏 | Windows.Graphics.Capture 为主，DXGI Desktop Duplication 作后备 | 前者支持 HDR 和逐显示器抓取；后者覆盖旧系统 |
-| 窗口与元素检测 | 窗口用 Win32 枚举，元素用 UI Automation | 对应规格 01 的 1.5 节 |
-| 全局快捷键 | `RegisterHotKey` | 标准做法；“按住修饰键拖拽截屏”需要低级钩子，属于 P2 |
-| 文字识别 | Windows.Media.Ocr | 系统自带，离线 |
-| 分发 | 非打包的便携版为主 | 规格要求支持把配置放在程序目录的便携模式 |
+| Language and runtime | C# + the latest stable .NET, with NativeAOT | Fast startup, small memory; a new project has no migration burden |
+| Capture overlay, pin windows | Plain Win32 windows, custom drawn | The overlay must appear the instant the hotkey is pressed, and there may be dozens of pins at once; borderless, always-on-top, layered windows are most controllable in Win32 |
+| Win32 interop | CsWin32 source generator | No hand-written P/Invoke declarations; NativeAOT friendly |
+| Drawing | Direct2D, through Win2D or directly | Annotation, mosaic, blur and pin scaling all need hardware acceleration |
+| Settings and other ordinary UI | WinUI 3 (Windows App SDK) | Modern, native look; used only for ordinary windows, not for the overlay or pins |
+| Screen capture | Windows.Graphics.Capture first, DXGI Desktop Duplication as fallback | The former supports HDR and per-display capture; the latter covers older systems |
+| Window and element detection | Win32 enumeration for windows, UI Automation for elements | Matches spec 01, section 1.5 |
+| Global hotkeys | `RegisterHotKey` | The standard way; "capture by holding a modifier and dragging" needs a low-level hook and is P2 |
+| Text recognition | Windows.Media.Ocr | Built into the system, offline |
+| Distribution | Mainly an unpackaged portable build | The spec requires a portable mode that keeps the config in the program folder |
 
-不选 WPF，是因为它不支持 NativeAOT；不选 Avalonia、Qt、Tauri、Electron，是因为项目已决定两端各用原生。
+WPF is not chosen because it does not support NativeAOT. Avalonia, Qt, Tauri and Electron are not chosen because the project has decided that each platform uses native technology.
 
-### 开工前必须验证（未验证）
+### Must verify before starting (unverified)
 
-1. **.NET 版本**：确认当前最新正式版是哪个（写这份文档时预计是 .NET 11 + C# 15）。用它建项目。
-2. **NativeAOT 兼容性**：WinUI 3、Win2D、CsWin32 在该版本的 NativeAOT 下能否编译并运行。任何一个不行，就把目标框架退回上一个 LTS，其余不变，并把结论写回本文档。
-3. **WinUI 3 与 Win32 自绘窗口共存**：同一个进程里既有 WinUI 3 的设置窗口，又有自己创建的 Win32 窗口和消息循环，确认可行。不行的话，设置窗口也可以改成别的方案，遮罩和贴图用 Win32 这一点不变。
-4. **最低系统版本**：初步定为 Windows 10 1903。确认 Windows.Graphics.Capture 在目标版本上的能力差异（去掉捕获黄框、抓取鼠标指针开关在哪个版本可用），定下最终数字。
+1. **.NET version**: confirm which is the latest stable release (when this was written, expected to be .NET 11 + C# 15). Create the project with it.
+2. **NativeAOT compatibility**: whether WinUI 3, Win2D and CsWin32 compile and run under NativeAOT on that version. If any of them does not, move the target framework back to the previous LTS, keep everything else, and write the result back into this document.
+3. **WinUI 3 alongside custom Win32 windows**: confirm that one process can have both a WinUI 3 settings window and its own Win32 windows and message loop. If not, the settings window can use another approach; the overlay and pins stay on Win32.
+4. **Minimum system version**: provisionally Windows 10 1903. Confirm how Windows.Graphics.Capture differs across target versions (in which version removing the yellow capture border and the pointer capture switch become available), and fix the final number.
 
-验证结果直接改进上面的表格，把“未验证”去掉。
+Write the results straight into the table above and remove "unverified".
 
-## 目录约定
+## Folder layout
 
 ```
 windows/
   ScreenShotX.sln
   src/
-    ScreenShotX.App/        入口、托盘、单实例、命令分发
-    ScreenShotX.Capture/    截屏、遮罩窗口、选区、窗口与元素检测、放大镜
-    ScreenShotX.Annotate/   标注模型与渲染
-    ScreenShotX.Pin/        贴图窗口、分组、备份恢复
-    ScreenShotX.Settings/   设置读写、WinUI 3 设置界面
+    ScreenShotX.App/        entry point, tray, single instance, command dispatch
+    ScreenShotX.Capture/    capture, overlay window, selection, window and element detection, magnifier
+    ScreenShotX.Annotate/   annotation model and rendering
+    ScreenShotX.Pin/        pin windows, groups, backup and restore
+    ScreenShotX.Settings/   settings read/write, WinUI 3 settings UI
   tests/
 ```
 
-这是建议的起点，你可以按实际情况调整，调整后更新这里。
+This is a suggested starting point. Adjust it as needed and update this section when you do.
 
-## 第一个里程碑：最小闭环
+## First milestone: the minimal loop
 
-目标：按下全局快捷键 → 所有屏幕画面冻结并铺满 → 拖出选区 → 回车复制到剪贴板，或按 `Ctrl+T` 贴成一个置顶小窗口。
+Goal: press the global hotkey → all screens freeze and fill the display → drag out a selection → press Enter to copy to the clipboard, or press `Ctrl+T` to pin it as a small always-on-top window.
 
-需要完成：
+To do:
 
-1. 常驻托盘的单实例进程；重复启动时把命令行参数交给已有实例（规格 04 的 4.4 节、06 的 6.6 节）。
-2. 一个全局快捷键触发截屏，默认 F1。
-3. 抓取所有显示器的当前画面，按物理像素。
-4. 每块显示器一个无边框置顶窗口显示冻结画面，选区外加暗色遮罩。
-5. 鼠标拖拽建立选区，可拖动锚点调整，显示尺寸标签。
-6. 回车或 `Ctrl+C`：选区图像写入剪贴板。Esc 或右键：取消。
-7. `Ctrl+T`：在选区原位置创建贴图窗口，可拖动，滚轮缩放，Esc 关闭。
-8. 在日志里记录“从快捷键触发到遮罩可交互”的耗时。
+1. A single-instance process resident in the tray; a repeated launch hands its command-line parameters to the existing instance (spec 04 section 4.4, 06 section 6.6).
+2. One global hotkey triggers capture, default F1.
+3. Grab the current image of every display, in physical pixels.
+4. One borderless always-on-top window per display shows the frozen image, with a dark mask outside the selection.
+5. Drag with the mouse to create the selection; anchors can be dragged to adjust it; a size label is shown.
+6. Enter or `Ctrl+C`: write the selected image to the clipboard. Esc or right click: cancel.
+7. `Ctrl+T`: create a pin window at the selection's original position; it can be dragged, zoomed with the wheel, and closed with Esc.
+8. Log the time from hotkey to overlay interactive.
 
-完成标准：
+Done criteria:
 
-- 在一块 100% 缩放和一块 150% 或 200% 缩放的双屏上，选区、尺寸标签、输出图像的像素都正确，选区能跨屏。
-- 遮罩就绪耗时中位不超过 80 ms，90 分位不超过 150 ms（规格 06 的 6.1 节）。
-- 贴图窗口不出现在 Alt-Tab 列表里。
-- 前台是全屏程序时仍能触发并正常显示。
+- On a dual-display setup with one screen at 100% and one at 150% or 200%, the selection, size label and output image pixels are all correct, and the selection can span screens.
+- Overlay ready time median no more than 80 ms, 90th percentile no more than 150 ms (spec 06 section 6.1).
+- Pin windows do not appear in the Alt-Tab list.
+- It can still be triggered and displays correctly when the foreground is a full-screen program.
 
-这个里程碑刻意包含了最容易出问题的两点：混合缩放率多显示器，以及遮罩的出现速度。它们不过关，后面的功能都建立在错的基础上。
+This milestone deliberately includes the two things most likely to go wrong: multiple displays with mixed scale factors, and how fast the overlay appears. If they do not pass, every later feature is built on a wrong foundation.
 
-## 之后的顺序
+## Order after that
 
-| 里程碑 | 内容 | 规格 |
+| Milestone | Content | Spec |
 |---|---|---|
-| 2 | 窗口检测与高亮、放大镜与取色、像素级键盘控制、保存到文件与快捷保存 | 01、05 |
-| 3 | 标注：矩形、椭圆、直线与箭头、画笔、马赛克、文字，撤销重做 | 02 |
-| 4 | 贴图完整功能：剪贴板各类内容、透明度、旋转翻转、关闭与恢复、分组、重启后恢复 | 03 |
-| 5 | 设置界面、全部全局快捷键、命令行接口 | 04、05 |
-| 6 | 界面元素检测、截图记录回放、白板、其余 P1 | 01 |
+| 2 | Window detection and highlight, magnifier and color picking, pixel-level keyboard control, save to file and quick save | 01, 05 |
+| 3 | Annotation: rectangle, ellipse, line and arrow, pencil, mosaic, text, undo and redo | 02 |
+| 4 | Full pin features: all kinds of clipboard content, opacity, rotate and flip, close and restore, groups, restore after restart | 03 |
+| 5 | Settings UI, all global hotkeys, command-line interface | 04, 05 |
+| 6 | UI element detection, capture history replay, whiteboard, remaining P1 | 01 |
 
-P2 功能在这之后再排。优先级标在规格各表里，是初稿建议，产品负责人还没有逐项确认。
+P2 features are scheduled after that. Priorities are marked in the spec tables; they are first-draft suggestions that the product owner has not yet confirmed item by item.
 
-## Windows 上要特别注意的规格条目
+## Spec items that need special care on Windows
 
-这些行为在规格里有，但只对 Windows 成立或在 Windows 上有特殊情况：
+These behaviors are in the spec but hold only on Windows, or have special cases on Windows:
 
-- 快捷键含 Alt 时会让已打开的菜单消失；应用未提权而前台窗口提权时，全局快捷键不响应（04 的 4.2 节）。
-- 含 Win 键的组合常被系统占用；PrintScreen 可能被 OneDrive 或系统截图占用（04 的 4.2 节）。
-- 截屏时可选屏蔽 Win 键单击，但不影响 Win 组合键（05 的截屏设置）。
-- 可按进程名把窗口排除出检测；对会被元素检测拖垮的程序改用保守方式（01 的 1.5 节）。
-- 窗口检测范围要贴合可见边界：系统返回的窗口矩形常包含不可见边框，要用 DWM 的扩展边界修正（01 的 1.5 节）。
-- 剪贴板可选写入传统位图格式以兼容个别程序，这时要写对 DPI（05 的 5.4 节）。
-- 贴图固定到指定或所有虚拟桌面（03 的 3.8 节）。
-- 把剪贴板文字转成图像后直接粘贴到当前程序；把 HTML 转成纯文本后粘贴（03 的 3.8 节）。
-- 配置放在需要管理员权限的目录时写不进去，要提示而不是静默丢失；便携模式（05 的 5.2 节、06 的 6.4 节）。
-- 开机启动，可选以管理员身份（05 的常规设置）。
-- “拖动时显示窗口内容”关闭时贴图拖动的表现（06 的 6.4 节）。
-- 某些防截屏软件会结束已知截图工具的进程（06 的 6.4 节）。这一条只是了解，不需要对抗。
+- A hotkey containing Alt closes any open menu; when the app is not elevated and the foreground window is elevated, global hotkeys do not respond (04 section 4.2).
+- Combinations with the Win key are often taken by the system; PrintScreen may be taken by OneDrive or the built-in screenshot tool (04 section 4.2).
+- During capture a single Win key press can optionally be blocked, without affecting Win combinations (05, capture settings).
+- Windows can be excluded from detection by process name; programs that element detection would bring down get the conservative method (01 section 1.5).
+- Window detection bounds must fit the visible edges: the window rectangle the system returns often includes invisible borders, so correct it with DWM's extended frame bounds (01 section 1.5).
+- The clipboard can optionally be written in the legacy bitmap format for compatibility with a few programs; the DPI must then be written correctly (05 section 5.4).
+- Pins fixed to a given virtual desktop or to all of them (03 section 3.8).
+- Turn clipboard text into an image and paste it straight into the current program; turn HTML into plain text and paste it (03 section 3.8).
+- When the config is placed in a folder that needs administrator rights it cannot be written; show a message instead of losing it silently; portable mode (05 section 5.2, 06 section 6.4).
+- Run on startup, optionally as administrator (05, general settings).
+- How pin dragging behaves when "show window contents while dragging" is off (06 section 6.4).
+- Some anti-screenshot software kills the processes of known screenshot tools (06 section 6.4). This is for awareness only; do not fight it.
 
-## 在 Windows 上实测参照产品
+## Observing the reference product on Windows
 
-规格里大量 `[待测]` 条目，以及所有 Windows 专有行为，需要有人在 Windows 上实际操作参照产品来确认。参照产品起源于 Windows，Windows 版的功能比 macOS 版全，所以这部分观察很有价值。
+Many `[to verify]` items in the spec, and all Windows-only behaviors, need someone to actually use the reference product on Windows to confirm them. The reference product started on Windows, and the Windows version has more features than the macOS version, so these observations are valuable.
 
-- 边界见 `AGENTS.md` 的“信息边界”一节：只做用户层面的操作和观察，不分析它的可执行文件。
-- 观察条目可以直接复用 `docs/observation-checklist.md` 的 A 到 F 各节，它们大多与平台无关。那个文件由 macOS 开发线维护，你不要改它；Windows 上的观察结论直接写回 `docs/spec/` 对应条目，标 `[实测 Windows]` 和参照产品版本号。
-- 两个平台实测结果不一致时，不要覆盖对方的结论，在规格里并列写出两个平台各自的表现。
-- 优先观察第一个里程碑要用到的：遮罩的外观、选区边框和锚点、尺寸标签的位置和格式、贴图窗口的阴影和默认位置。
+- The boundaries are in the "Information boundary" section of `AGENTS.md`: only user-level operation and observation, no analysis of its executable.
+- The observation items can reuse sections A to F of `docs/observation-checklist.md`; most of them are platform independent. That file is maintained by the macOS line, so do not edit it. Write Windows observations straight back into the matching items in `docs/spec/`, tagged `[observed Windows]` plus the reference product's version number.
+- When the two platforms' results differ, do not overwrite the other platform's result. Write both platforms' behavior side by side in the spec.
+- Observe first what the first milestone needs: the look of the overlay, the selection border and anchors, the position and format of the size label, the pin window's shadow and default position.
 
-## 共享数据格式
+## Shared data formats
 
-设置文件、贴图清单、标注数据的格式两端必须相同，但目前都还没有定义。规则是：哪一端先需要某个格式，就由它在 `docs/spec/` 下起草定义（带版本号的 JSON），提交说明里注明“影响另一平台”，另一端照此实现。第一个里程碑不需要任何持久化格式，所以不会被这个卡住。
+The formats of the settings file, the pin manifest and the annotation data must be the same on both platforms, but none of them is defined yet. The rule: whichever platform needs a format first drafts its definition under `docs/spec/` (versioned JSON), says "affects the other platform" in the commit message, and the other platform implements it as written. The first milestone needs no persisted format, so it is not blocked by this.
 
-Windows 上的存放位置：设置和数据默认在 `%APPDATA%\ScreenShotX\`；便携模式下放在程序所在目录。
+Storage location on Windows: settings and data default to `%APPDATA%\ScreenShotX\`; in portable mode they go in the program's folder.
 
-## 遇到规格没覆盖的情况
+## When the spec does not cover a case
 
-1. 先看参照产品在 Windows 上怎么做，写进规格并标 `[实测 Windows]`。
-2. 参照产品的做法明显不好或不适用，就自己定一个，写进规格并标 `[自定]`，说明理由。
-3. 涉及两端都要遵守的行为（不是 Windows 专有），在提交说明里点名，让 macOS 开发线看到。
+1. First see how the reference product does it on Windows, write it into the spec and tag it `[observed Windows]`.
+2. If the reference product's way is clearly bad or does not fit, decide one yourself, write it into the spec tagged `[decision]`, and give the reason.
+3. If it is a behavior both platforms must follow (not Windows-only), name it in the commit message so the macOS line sees it.

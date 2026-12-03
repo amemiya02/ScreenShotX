@@ -1,0 +1,85 @@
+# macOS manual test pass
+
+The capture screen needs a person at the keyboard: it takes over the display and the input devices, and the app needs the screen recording permission, which only the user can grant. Nothing in this list has been run yet. Work through it once and note every item that fails.
+
+## Before you start
+
+1. Stop any automation that is using the screen.
+2. Quit the reference product if it is running, so the two apps do not both react to F1 and F3.
+3. Build and start the app:
+   ```
+   cd macos
+   Scripts/bundle.sh
+   open build/ScreenShotX.app
+   ```
+4. A bracket-shaped icon appears in the menu bar. Hover it: the tooltip lists the hotkeys. If one says "unavailable", another app owns that key; change it under Settings… → Hotkeys.
+5. On a Mac keyboard F1 and F3 are media keys unless "Use F1, F2, etc. keys as standard function keys" is on. Either hold Fn, or change the hotkeys.
+
+## 1. Permission
+
+- [ ] Press the capture hotkey. An alert explains the screen recording permission and offers to open System Settings. No capture screen appears.
+- [ ] Turn the permission on for ScreenShotX, quit it from the menu, start it again.
+- [ ] Press the capture hotkey. The screen freezes and dims, and other apps' windows are visible in the frozen picture (not just the desktop).
+
+## 2. Choosing a region
+
+- [ ] Before clicking, the window under the pointer is shown at full brightness with a border; moving the pointer changes which window.
+- [ ] The magnifier follows the pointer and shows the pixels under it, the position and the color. Near the right and bottom edges of the screen it flips to the other side of the pointer.
+- [ ] Click without dragging: the highlighted window becomes the region.
+- [ ] Right click: the region is discarded. Right click again: the capture screen closes.
+- [ ] Drag: a region appears with a size label above its top-left corner. Dragging from (300, 300) to (800, 600) reads `501 × 301 pt`.
+- [ ] Hold Shift while dragging: the region is square.
+- [ ] Drag a corner and an edge: the region resizes. Drag inside it: it moves and stops at the screen edges.
+- [ ] Arrow keys move it by one point; ⌘ + arrow grows that edge; ⇧ + arrow shrinks it, never below one point.
+- [ ] W A S D move the pointer by one pixel.
+- [ ] ⌘A selects the current screen; ⌘A again selects all screens.
+- [ ] After one successful capture, start another and press R: the previous region comes back.
+- [ ] Esc closes the capture screen at any point, and the app that was in front is in front again.
+
+## 3. Output
+
+- [ ] Return, ⌘C, the copy button and a double-click inside the region each copy the region. Paste into Preview (File → New from Clipboard): the picture matches the screen, is sharp, and has the size shown on the label times the display's scale factor.
+- [ ] ⌘T, the pin button and a middle click each pin the region exactly where it was.
+- [ ] ⌘S opens a save panel with a name from the template. Cancelling the panel returns to the capture screen. Saving writes the file.
+- [ ] ⇧⌘S writes a file to the Desktop without asking.
+- [ ] With the magnifier visible, C copies the color value; tapping Shift alone switches between RGB and HEX.
+- [ ] From Terminal, `…/ScreenShotX capture --full -o clipboard` copies the whole screen without showing anything.
+- [ ] `…/ScreenShotX capture --area 100 100 400 300 -o file:/tmp/test.png` writes a 400 × 300 pt image of that area.
+
+## 4. Annotation
+
+For each tool: pick it, draw inside the region, then copy and check the pasted picture shows the same thing as the screen did.
+
+- [ ] Rectangle, ellipse (Shift: square, circle).
+- [ ] Line, arrow (Shift: snaps to 45° steps). The arrow head keeps its size on a long arrow.
+- [ ] Pencil, marker. The marker is translucent and text stays readable under it.
+- [ ] Mosaic, blur. They hide what is underneath, in the right place.
+- [ ] Text: click, type, press Return. Esc while typing ends the text but stays in the capture screen. A Chinese or Japanese input method works and its candidate window sits next to the text.
+- [ ] The wheel and the keys 1 / 2 change the stroke size; the second bar shows the value.
+- [ ] Color presets change the color of the next shape.
+- [ ] ⌘Z undoes, ⇧⌘Z redoes; the toolbar arrows dim when there is nothing to undo or redo.
+- [ ] Clicking the active tool again puts it away, and the region can be moved with the mouse again.
+
+## 5. Pins
+
+- [ ] Copy some text anywhere, press the pin hotkey: a text pin appears in the middle of the screen.
+- [ ] Copy `#1E90FF`, press the pin hotkey: a color card appears.
+- [ ] Copy an image in Preview, press the pin hotkey: the image appears.
+- [ ] Drag a pin. Scroll over it: it zooms around the pointer. ⌘ + scroll: opacity changes. Middle click: back to 100 % and opaque.
+- [ ] Keys on the active pin: 1 / 2 rotate, 3 / 4 flip. After rotating and flipping, ⌘C and paste into Preview: the pasted picture matches what the pin shows.
+- [ ] Right click: the context menu. Every item does what it says.
+- [ ] Esc or a double-click closes a pin. Press the pin hotkey: the closed pin comes back. Close two pins: only the last one comes back (the limit is 1 by default).
+- [ ] ⇧Esc destroys a pin; the pin hotkey does not bring it back (it pins the clipboard instead).
+- [ ] The hide/show hotkey hides and shows all pins, and the app in front keeps the keyboard focus.
+- [ ] Quit and restart: the pins that were open are back in the same place, size, rotation and opacity.
+- [ ] Pins stay visible over a full-screen app and on every desktop.
+
+## 6. Displays
+
+- [ ] With a second display at a different scale factor: a capture freezes both; a region can span both; the copied picture is seamless and sharp.
+- [ ] Plug or unplug a display while the app is running, then capture: still sharp and correctly placed, without restarting the app.
+- [ ] With a full-screen app in front: the hotkey still starts a capture and the keyboard works in it.
+
+## 7. Timing
+
+- [ ] Choose "Open Log" from the menu. Each capture logs `Capture ready [N ms]`. On the built-in display the target is a median at or below 80 ms and a 90th percentile at or below 150 ms (spec 06, 6.1).

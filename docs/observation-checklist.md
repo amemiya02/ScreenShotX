@@ -1,99 +1,111 @@
-# 观察清单
+# Observation checklist
 
-规格里标了 `[待测]` 的条目，以及文档没有覆盖、必须上手才能确定的细节。观察对象是 macOS 上的参照产品 2.11.3 免费版；专业版功能和 Windows 专有行为只能以文档为准。
+Items marked `[to verify]` in the spec, plus details the docs do not cover and that can only be settled hands-on. The subject is the reference product 2.11.3 free edition on macOS; Pro features and Windows-only behavior can only follow the docs.
 
-## 观察方式与前提
+Results of the first interactive session (2026-12-03) are recorded in [observations/macos-reference-2.11.3.md](observations/macos-reference-2.11.3.md) and folded into the spec as `[observed macOS 2.11.3]`. Ticked items below are answered there. Unticked items with a "Partly answered" note have part of the answer recorded; the rest is still open.
 
-- 只做用户层面的操作：按键、点击、看界面、读它写在用户目录下的配置和日志。不分析它的可执行文件。
-- 截屏界面会接管整个屏幕和键盘鼠标，观察期间这台 Mac 不能同时做别的事。需要先约定一段空闲时间，并且不要处在全屏应用里（全屏时菜单栏图标访问不到）。
-- 屏幕上会被截到的内容会进入观察用的截图，开始前关掉不想被截到的窗口。
-- 每条观察记录：操作步骤、看到的结果、截图或录屏文件名，回填到对应规格条目，把 `[待测]` 改成 `[实测]`。
+## Method and preconditions
 
-## A. 截屏界面
+- User-level actions only: pressing keys, clicking, looking at the UI, reading the config and logs it writes in the user's home folder. No analysis of its executable.
+- The capture screen takes over the whole screen, keyboard and mouse, so this Mac cannot do anything else during observation. Agree an idle period first, and do not be inside a full-screen app (the menu-bar icon cannot be reached in full screen).
+- Whatever is on the screen will end up in the observation screenshots; close windows you do not want captured before starting.
+- For each observation, record: the steps, the result seen, and the screenshot or recording file name. Write it back into the matching spec item and change `[to verify]` to `[observed]` with platform and version, e.g. `[observed macOS 2.11.3]`.
 
-- [ ] 冻结画面出现的方式：有无淡入动画、遮罩的颜色和不透明度
-- [ ] 选区边框的颜色、宽度，8 个锚点的形状和大小
-- [ ] 尺寸标签的位置、格式（`W × H`？是否带坐标）、贴近屏幕边缘时如何避让
-- [ ] 窗口 / 元素高亮框的样式，切换目标时的过渡动画时长
-- [ ] 放大镜：尺寸、放大倍数、显示的行数和内容、十字线样式、靠近屏幕边缘时翻到哪一侧
-- [ ] 放大镜何时自动出现、何时自动隐藏的确切条件
-- [ ] Alt 的两个作用（唤出放大镜、切换辅助线）如何共存
-- [ ] 颜色格式按 Shift 的切换顺序，各格式的文字写法
-- [ ] 操作提示的内容和位置
-- [ ] 选区外右键、选区内右键、无选区时右键，三种情况各自的结果
-- [ ] 标注中在选区外右键的确切语义
-- [ ] 跨两块屏幕拖选区：能否跨屏、混合缩放率下输出图的像素尺寸
-- [ ] 截屏期间按应用自己的其他全局快捷键（如贴图键）是否有反应
-- [ ] macOS 上“清除全部标注”的快捷键
-- [ ] 鼠标指针捕获默认是否开启，指针图层的显示效果
-- [ ] 截图记录回放时，选区和标注是否一并恢复，能否继续编辑旧标注
-- [ ] 截图记录数量上限的默认值
-- [ ] 最大历史区域数的默认值
+## A. Capture screen
 
-## B. 标注工具条
+- [ ] How the frozen image appears: fade-in animation or not, color and opacity of the mask. Partly answered: dark translucent mask outside the candidate window; animation and exact values not recorded.
+- [x] Color and width of the selection border; shape and size of the 8 anchors. Answer: 2 pt theme blue border; circular anchors about 8 pt, blue with white outline.
+- [ ] Position and format of the size label (`W × H`? with coordinates?), and how it avoids screen edges. Partly answered: `W × H pt`, no coordinates, above the top-left corner, moves inside when touching the top edge; other edges not observed.
+- [ ] Style of the window / element highlight frame, duration of the transition animation when the target changes. Partly answered: the candidate window is shown at full brightness with the rest dimmed; animation not observed.
+- [ ] Magnifier: size, zoom factor, number and content of rows, cross style, which side it flips to near a screen edge. Partly answered: about 177 × 222 pt at +8, +20 pt; position, color value and two hint rows; translucent blue cross with center square. Zoom factor and edge flip still open.
+- [x] Exact conditions under which the magnifier appears and hides automatically. Answer: visible before a region is chosen and while the pointer is on an anchor.
+- [ ] How the two roles of Alt (show magnifier, toggle auxiliary lines) coexist
+- [ ] Order of color formats when pressing Shift, and how each format is written. Partly answered: RGB written as `255, 255, 255`; hint says Shift switches RGB / HEX; full cycle still open.
+- [x] Content and position of the key tips. Answer: bottom-left panel, one row per key; rows change once a region is chosen (spec 01, 1.4).
+- [ ] Result of right click outside the selection, inside the selection, and with no selection. Partly answered: no region → quits; region without tool → region discarded; tool selected, inside → stays in editing. Inside vs outside without a tool not distinguished.
+- [ ] Exact meaning of right click outside the selection while annotating
+- [ ] Dragging a selection across two screens: whether it can span screens, pixel size of the output with mixed scale factors
+- [ ] Whether the app's other global hotkeys (such as the pin key) react during capture
+- [ ] The macOS shortcut for "clear all annotations"
+- [ ] Whether mouse pointer capture is on by default, and how the pointer layer looks. Partly answered: off by default; look not observed.
+- [ ] When replaying capture history, whether the selection and annotations are restored, and whether old annotations can still be edited
+- [x] Default maximum number of capture history records. Answer: 20.
+- [x] Default maximum number of history areas. Answer: 8 (range 1–100), loop off.
 
-- [ ] 工具条的按钮顺序、图标含义、分隔方式
-- [ ] 选中每种工具后第二行出现哪些属性控件
-- [ ] 预设色块的数量和默认颜色
-- [ ] 颜色对话框是系统的还是自绘的
-- [ ] 工具条相对选区的默认位置，选区贴底、贴右、占满全屏时分别放在哪
-- [ ] 各工具的默认粗细、粗细的最小值和最大值、每格滚轮的步长
-- [ ] 马赛克的块大小与粗细的关系，模糊半径的范围
-- [ ] 文字工具：默认字号、字体入口、文字框的边框和手柄样式、换行规则
-- [ ] 箭头的默认样式和头部比例
-- [ ] 免费版里已结束的图形能否再点选
+## B. Annotation toolbar
 
-## C. 贴图
+- [x] Toolbar button order, icon meanings, how they are separated. Answer: shape, line, pencil, marker, mosaic / blur, text, eraser | undo, redo | close, pin, save, copy.
+- [ ] Which property controls appear in the second row for each tool. Partly answered: shape, line, mosaic / blur, text and eraser recorded (spec 02, 2.6); pencil and marker still open.
+- [x] Number of preset swatches and the default color. Answer: 20 (2 × 10 grid); default red.
+- [ ] Whether the color dialog is the system one or custom drawn
+- [ ] Default position of the toolbar relative to the selection, and where it goes when the selection touches the bottom, touches the right, or fills the screen. Partly answered: below the selection, right-aligned, about 8 pt gap; edge cases still open.
+- [ ] Default stroke size of each tool, minimum and maximum, wheel step per notch
+- [ ] Relation between mosaic block size and stroke size; range of the blur radius. Partly answered: strength slider defaults to 12; block size not observed.
+- [ ] Text tool: default font size, font entry point, text box border and handle style, wrapping rules. Partly answered: font and size drop-downs in the second bar; the rest still open.
+- [ ] Default arrow style and head proportions
+- [ ] Whether finished shapes can be clicked to select again in the free edition
 
-- [ ] 贴图窗口的外观：阴影大小、活动与非活动的区别、边框
-- [ ] 新贴图出现的位置规则（剪贴板贴图时放在哪、多张连贴时如何错开）
-- [ ] 贴出和关闭有无动画
-- [ ] 滚轮缩放每格的步长、最小和最大比例、缩放时显示的比例提示
-- [ ] 透明度每格的步长和下限
-- [ ] 缩略图的默认尺寸，缩略图显示的是哪一块区域
-- [ ] 右键菜单的完整条目、顺序、分组、快捷键标注
-- [ ] 文本贴图的默认字体、字号、背景色、页边距、最大宽度
-- [ ] 颜色卡片的布局和显示的文字
-- [ ] 判重规则：同一内容连按两次贴图键的结果
-- [ ] 关闭后恢复的顺序，超过可恢复数量时的表现
-- [ ] 吸附对齐的手感：吸附到哪些边、是否显示参考线
-- [ ] 贴图与全屏应用空间、调度中心、多桌面的关系
-- [ ] 贴图在屏幕配置变化（接入、拔出外接屏）后的位置
-- [ ] 触控板手势的实际表现
+## C. Pins
 
-## D. 托盘与首选项
+- [ ] Pin window look: shadow size, difference between active and inactive, border. Partly answered: active pin has a theme-color glow, inactive a neutral shadow; text pins have a thin theme-color border; shadow size not recorded.
+- [ ] Where a new pin appears (where a clipboard pin goes, how several pins in a row are offset). Partly answered: from capture at the captured position; from clipboard centered on the primary screen; offset of consecutive pins still open.
+- [ ] Whether pinning and closing are animated
+- [ ] Wheel zoom step per notch, minimum and maximum scale, the scale hint shown while zooming
+- [ ] Opacity step per notch and lower limit
+- [ ] Default thumbnail size, and which part of the image the thumbnail shows. Partly answered: 50 × 50 by default; shown part not observed.
+- [ ] Full context menu: items, order, grouping, shortcut labels. Partly answered: items, order and grouping recorded (spec 03, 3.3); submenus and shortcut labels still open.
+- [x] Default font, font size, background color, page margin and maximum width of text pins. Answer: system font 13, white background, 10 px margin, 600 px max width.
+- [x] Layout and text of the color card. Answer: color strip on top, then rows RGB (0–255), RGB (0–1), HSV, HSL, HSI, HEX in a monospaced font.
+- [ ] Duplicate rule: result of pressing the pin key twice with the same content
+- [ ] Order of restoring after close, and what happens beyond the recoverable count. Partly answered: when the limit is reached the oldest closed pin is destroyed (option description); restore order still open.
+- [ ] Feel of snapping: which edges it snaps to, whether guide lines are shown
+- [ ] Pins and full-screen app spaces, Mission Control, multiple desktops
+- [ ] Pin positions after the screen configuration changes (connecting or disconnecting an external display)
+- [ ] How trackpad gestures actually behave
 
-- [ ] 托盘菜单的完整条目和顺序，按住 Alt 时多出的条目
-- [ ] 首选项每一页的全部选项、默认值、悬停说明的要点
-- [ ] 可设置的全局快捷键的完整列表和默认值
-- [ ] 保存对话框的格式列表、默认文件名模板、可用变量
-- [ ] 快捷保存和自动保存的默认目录
-- [ ] 免费版里专业功能的呈现方式（灰掉、带标记、点击后提示）
+## D. Tray and preferences
 
-## E. 权限与首次启动
+- [x] Full items and order of the tray menu, and the extra items when holding Alt. Answer: 18 entries recorded (spec 04, 4.5); holding Option shows the same list in the free edition.
+- [x] All options on every preferences page, their defaults, and the main points of the hover help. Answer: eight pages recorded in the observations file, section 2.
+- [x] Complete list of configurable global hotkeys and their defaults. Answer: seven commands (spec 04, 4.2).
+- [ ] Format list of the save dialog, default file name template, available variables. Partly answered: default template `<Product>_$yyyy-MM-dd_HH-mm-ss$.png`; format list and variables still open.
+- [x] Default folders for quick save and auto save. Answer: quick save on the Desktop; auto save in Pictures (auto save off by default).
+- [ ] How Pro features are presented in the free edition (grayed out, marked, a message on click)
 
-- [ ] 首次启动的引导流程
-- [ ] 未授予屏幕录制权限时按截屏键的表现
-- [ ] 未授予辅助功能权限时打开元素检测的表现
-- [ ] 授权后是否需要重启
+## E. Permissions and first launch
 
-## F. 资源占用
+- [ ] First-launch onboarding flow
+- [ ] Behavior when pressing the capture key without the screen recording permission
+- [ ] Behavior when turning on element detection without the accessibility permission
+- [ ] Whether a restart is needed after granting
 
-- [ ] 空闲时的内存和 CPU
-- [ ] 贴出 10 张全屏截图后的内存
-- [ ] 截屏界面打开期间的内存峰值
+## F. Resource use
 
-## 已完成的观察
+- [ ] Memory and CPU when idle
+- [ ] Memory after pinning 10 full-screen captures
+- [ ] Peak memory while the capture screen is open
 
-| 内容 | 结论 | 写入 |
+## Completed observations
+
+| Content | Result | Written into |
 |---|---|---|
-| 应用元数据 | 2.11.3，最低系统 macOS 10.13，不显示 Dock 图标 | 04、06 |
-| 托盘悬停提示 | 显示版本、截屏和贴图快捷键、当前组贴图数与组名 | 04 |
-| 用户目录下的数据布局 | 配置、日志、历史目录（每组一个子目录，截图记录单独一个目录） | 05、06 |
-| 配置文件写入方式 | 只写入与默认值不同的项 | 05 |
-| 截屏界面就绪耗时 | 1032 次：中位 96 ms，90 分位 181 ms | 06 |
-| 冷启动耗时 | 23 次：中位 578 ms | 06 |
-| 抓取分辨率 | 按物理像素抓取，副屏按系统排列偏移 | 06 |
-| 单实例与命令转发 | 第二个实例把参数交给第一个 | 04、06 |
-| 失焦即取消 | 日志显示截屏界面失焦后退出 | 01 |
-| 全屏应用下的菜单栏图标 | 访问不到，只能靠快捷键 | 04 |
+| App metadata | 2.11.3, minimum system macOS 10.13, no Dock icon | 04, 06 |
+| Tray tooltip | Shows version, capture and pin hotkeys, pin count and name of the current group | 04 |
+| Data layout in the home folder | Config, log, history folder (one subfolder per group, capture history in its own folder) | 05, 06 |
+| How the config file is written | Only values that differ from the defaults | 05 |
+| Capture screen ready time | 1032 captures: median 96 ms, 90th percentile 181 ms | 06 |
+| Cold start time | 23 launches: median 578 ms | 06 |
+| Capture resolution | Captured in physical pixels; secondary screens offset by system arrangement | 06 |
+| Single instance and command forwarding | The second instance hands its parameters to the first | 04, 06 |
+| Cancel on focus loss | The log shows the capture screen quits when it loses focus | 01 |
+| Menu-bar icon under full-screen apps | Not reachable; only hotkeys work | 04 |
+| Tray menu (interactive, 2026-12-03) | 18 entries in order; enhanced tray menu on by default; Option adds nothing in the free edition | 04 |
+| Preferences (interactive) | Eight pages, every option with its default | 05, also 01, 03 |
+| Global hotkeys (interactive) | F1, ⌘F1, ⇧F1, F3, ⇧F3, ⌘F3, click-through unset | 04 |
+| Capture screen look (interactive) | Mask, 2 pt border, round anchors, `W × H pt` label (points, end points inclusive), key tips panel | 01, 06 |
+| Magnifier (interactive) | Size, offset, layout, when it is visible | 01 |
+| Right click / Esc (interactive) | State table | 01 |
+| Annotation toolbar (interactive) | Button order, second bars, 2 × 10 palette, default red | 02 |
+| Pins (interactive) | Placement from capture and clipboard, text pin and color card look, context menu, mouse bindings | 03 |
+
+Full record: [observations/macos-reference-2.11.3.md](observations/macos-reference-2.11.3.md).

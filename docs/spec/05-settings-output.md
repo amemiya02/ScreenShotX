@@ -1,141 +1,167 @@
-# 05 设置与输出
+# 05 Settings and output
 
-## 5.1 设置项
+## 5.1 Settings
 
-参照产品的首选项分若干页（常规、界面、截屏、贴图、输出、控制等）。下面是从文档能确定的选项；每页的完整清单要等实测补齐。[待测]
+On macOS the reference product's preferences window has eight top-level pages: General, Interface, Snip (capture), Paste (pin), Output, Control, Update, About. Several pages have sub-pages. The window title carries the edition. Every page has a "Restore Defaults" button that resets that page only. Most options have hover help. [observed macOS 2.11.3]
 
-### 常规
+The tables below combine what the docs and changelog establish with the defaults observed on macOS. Defaults on Windows have not been observed.
 
-| 选项 | 说明 | 来源 |
+### General
+
+| Option | Description | Source |
 |---|---|---|
-| 语言 | 界面语言 | [实测] |
-| 开机启动 | Windows 可选以管理员身份 | [文档] |
-| 配置文件存储位置 | 可打开所在目录 | [文档] |
-| 历史记录目录 | 贴图备份和截图记录的存放位置 | [文档] |
-| 隐藏托盘图标 | | [文档] |
-| 自动检查更新 | 启动时静默检查；可设启动后延时、定期检查、是否包含测试版 | [实测][日志] |
-| 代理服务器 | 日志只提到有这个选项；推测用于更新检查和网页图片下载 | [日志] |
-| 恢复默认 | 一键恢复所有设置 | [日志] |
-| 设置窗口 | 记住上次的位置和所在页；切换语言后立即生效，不需要重启 | [日志] |
-| 配置不可写时 | 弹通知告知，而不是静默丢失设置 | [日志] |
-| 日志 | 文件名、级别、刷新间隔、轮转数量（默认 1）、轮转大小（默认 2 MB） | [文档] |
+| Language | Interface language. macOS default: system language; 24 languages listed | [observed] [observed macOS 2.11.3] |
+| Run on system startup | Windows can optionally run as administrator. macOS default: off | [docs] [observed macOS 2.11.3] |
+| Configuration storage location | Can open the containing folder. macOS default `~/.snipaste/config.ini`, with buttons to open the containing folder, open the file in a text editor, and change the location | [docs] [observed macOS 2.11.3] |
+| History folder | Where pin backups and capture history are stored | [docs] |
+| Auto backup | Backs up the capture state and the pins so they can be recovered at next launch. macOS default: on | [observed macOS 2.11.3] |
+| Enhanced tray menu | Adds more commands to the tray menu (see 04, 4.5). macOS default: on | [observed macOS 2.11.3] |
+| Hide tray icon | | [docs] |
+| Automatic update check | Silent check at startup; a delay after startup, periodic checks and whether to include beta versions can be set. macOS defaults (Update page): check on startup on; check every N hours on, 24 (range 1–100) | [observed] [changelog] [observed macOS 2.11.3] |
+| Proxy server | The changelog only mentions that this option exists; presumably used for update checks and web image downloads. macOS (Update page): proxy type system proxy (or none), or a manual server and port with optional user name and password | [changelog] [observed macOS 2.11.3] |
+| Restore defaults | One click restores all settings [changelog]. On macOS each page has its own "Restore Defaults" button that resets that page only [observed macOS 2.11.3] | [changelog] [observed macOS 2.11.3] |
+| Settings window | Remembers its last position and page; switching language takes effect immediately, no restart needed | [changelog] |
+| When the config cannot be written | Show a notification instead of losing settings silently | [changelog] |
+| Log | File name, level, flush interval, rotation count (default 1), rotation size (default 2 MB). macOS: log level default Normal (Off / Trace / Debug / Normal); a button opens the log file | [docs] [observed macOS 2.11.3] |
 
-### 界面
+### Interface
 
-| 选项 | 说明 | 来源 |
+| Option | Description | Source |
 |---|---|---|
-| 主题色 | 专业版可跟随系统主题 | [文档] |
-| 界面字体 | | 官网功能介绍 |
-| 托盘图标样式 | 彩色或单色 | [日志] |
-| 放大镜样式 | 网格、倍数、完全隐藏（专业） | [文档] |
-| 调色板 | 自定义与分享（专业） | [文档] |
+| Theme color | Pro can follow the system theme. macOS: a color picker; the default theme color is a medium blue (used for the selection border and active pin glow) | [docs] [observed macOS 2.11.3] |
+| Interface font | macOS default: system font, 13 | Official feature overview [observed macOS 2.11.3] |
+| Tray icon style | Colored or monochrome [changelog]. macOS: Auto / default / custom color [observed macOS 2.11.3] | [changelog] [observed macOS 2.11.3] |
+| Magnifier style | Grid, zoom factor, hide completely (Pro) | [docs] |
+| Magnifier: color value formats | macOS default: RGB; a list with add / remove buttons, more formats can be added | [observed macOS 2.11.3] |
+| Magnifier: no `#` | macOS default: off | [observed macOS 2.11.3] |
+| Magnifier: HEX in uppercase | macOS default: off | [observed macOS 2.11.3] |
+| Magnifier: color space | macOS default: sRGB. Choices: Native / P3 / sRGB / Generic RGB / Adobe RGB | [observed macOS 2.11.3] |
+| Magnifier: show usage tips | macOS default: on | [observed macOS 2.11.3] |
+| Palette | Customize and share (Pro) | [docs] |
 
-### 截屏
+### Capture
 
-| 选项 | 默认 | 来源 |
+| Option | Default | Source |
 |---|---|---|
-| 自动检测窗口 | [待测] | [日志] |
-| 自动检测界面元素 | macOS 关 | [文档] |
-| 检测框过渡动画 | 开 | [文档] |
-| 其他窗口激活时取消截屏 | 开 | [文档] |
-| Esc 退出前确认 | [待测] | [实测] |
-| 捕获鼠标指针 | [待测] | [文档] |
-| 截图记录最大数量 | [待测] | [文档] |
-| 保留所有截图记录（含未成功的） | 关（专业） | [文档] |
-| 锚点自动隐藏阈值 | 80 × DPI 缩放率 | [文档] |
-| 新建标注后自动选中 | 开 | [文档] |
-| 交换 WASD 与方向键 | 关 | [文档] |
-| 超级截屏的修饰键 | —（专业） | [文档] |
-| 完全禁用指针捕获 | [待测] | [日志] |
-| 选区边框宽度、是否显示锚点 | [待测] | [日志] |
-| 显示操作提示 | 开 | [日志] |
-| 默认显示全屏十字线 / 禁用辅助线 | [待测] | [日志] |
-| 最大历史区域数、是否循环切换 | [待测] | [日志] |
-| Enter、左键双击、中键单击的动作 | 复制、复制、贴图 | [文档][日志] |
-| 滚轮调整画笔粗细 | 开 | [日志] |
-| 忽略其他程序模拟的复制命令 | 开 | [日志] |
-| 默认标注 | —（专业） | [日志] |
-| 截屏时屏蔽 Win 键单击 | Windows 专有 | [日志] |
+| Auto detect windows | On (macOS) | [changelog] [observed macOS 2.11.3] |
+| Auto detect UI elements | Off on macOS; Tab toggles it temporarily during capture | [docs] [observed macOS 2.11.3] |
+| Detection frame transition animation | On | [docs] |
+| Cancel capture when another window is activated | On | [docs] |
+| Confirm before quitting with Esc | Off (macOS) | [observed] [observed macOS 2.11.3] |
+| Capture the mouse pointer | Off (macOS); `` ` `` or `!` toggles the captured pointer during capture | [docs] [observed macOS 2.11.3] |
+| Max number of history records | 20 (macOS); stored under the history folder | [docs] [observed macOS 2.11.3] |
+| Keep all capture history (including unsuccessful ones) | Off (Pro) | [docs] |
+| Anchor auto-hide threshold | 80 × DPI scale factor | [docs] |
+| Auto-select a new annotation | On | [docs] |
+| Swap WASD and arrow keys | Off | [docs] |
+| Modifier for modifier-drag capture | — (Pro) | [docs] |
+| Disable cursor capture completely | Off (macOS); faster entry into capture | [changelog] [observed macOS 2.11.3] |
+| Selection border width, show anchors | 2 px; on (macOS) | [changelog] [observed macOS 2.11.3] |
+| Mask color, anchor border color | Color pickers (macOS) | [observed macOS 2.11.3] |
+| Magnifier shows mask / selection border / anchors | On / on / off (macOS) | [observed macOS 2.11.3] |
+| Hide 1×1 | On (macOS); hides the 1×1 region indicator before a region is chosen | [observed macOS 2.11.3] |
+| Show key tips | On | [changelog] [observed macOS 2.11.3] |
+| Show full-screen cross lines by default / never show auxiliary lines | Off / off (macOS) | [changelog] [observed macOS 2.11.3] |
+| Max number of history areas, loop through them | 8 (range 1–100); off (macOS) | [changelog] [observed macOS 2.11.3] |
+| Actions of Enter, left double-click, middle click | Copy, copy, pin. On macOS each is "action + then quit capture", and all three default to quitting capture after the action | [docs] [changelog] [observed macOS 2.11.3] |
+| Wheel adjusts stroke size | On | [changelog] |
+| Disable mouse scrolling | Off (macOS) | [observed macOS 2.11.3] |
+| Ignore simulated "copy" commands from other programs | On | [changelog] [observed macOS 2.11.3] |
+| Sound effect file | Bundled sound; another `.wav` can be chosen (macOS) | [observed macOS 2.11.3] |
+| Play sound on copy to clipboard / on quick save | Off / off (macOS) | [observed macOS 2.11.3] |
+| Default annotation | — (Pro) | [changelog] |
+| Block a single Win key press during capture | Windows only | [changelog] |
 
-### 贴图
+Whether "Disable mouse scrolling" is the same switch as "Wheel adjusts stroke size" [to verify].
 
-| 选项 | 默认 | 来源 |
+### Pin
+
+| Option | Default | Source |
 |---|---|---|
-| 可恢复的已关闭贴图数 | 1 | [文档] |
-| 文本转贴图的最大宽度 | [待测] | [文档] |
-| HTML 强制换行 | [待测] | [文档] |
-| 把文件路径转成贴图 | 开 | [文档] |
-| 平滑缩放 | 开 | [文档] |
-| 默认背景模式 | —（专业） | [文档] |
-| 吸附距离 | 20 × DPI 缩放率 | [文档] |
-| 禁用边缘缩放 | 关 | [文档] |
-| 多选时包含当前激活贴图 | 关 | [文档] |
-| 鼠标动作自定义 | 双击关闭、Shift+双击缩略图、中键复位 | [文档] |
-| 网页图片自动下载上限 | 20 MB | [文档] |
-| 默认透明度 | [待测] | [日志] |
-| 贴图最大尺寸 | [待测] | [日志] |
-| 缩略图大小 | [待测] | [日志] |
-| 以鼠标指针为中心缩放 | [待测] | [日志] |
-| 复位对缩略图也生效 | [待测] | [日志] |
-| 拖放时保留原贴图 | 关 | [日志] |
-| 切换组时闪烁提示 | [待测] | [日志] |
-| 右键菜单显示助记键 | [待测] | [日志] |
-| 总是忽略 HTML 格式 | 关 | [日志] |
-| 文字转图片（开关、页边距） | 开 | [日志] |
-| 截屏贴图使用截取时的位置 | [待测] | [日志] |
-| 贴出后自动激活 | [待测] | [日志] |
-| 在所有桌面固定贴图 | macOS | [日志] |
-| 自动备份 | [待测] | [日志] |
+| Max recoverable closed pins | 1. When the limit is reached, the oldest closed pin is destroyed | [docs] [observed macOS 2.11.3] |
+| Max width for text-to-pin | 600 px (macOS) | [docs] [observed macOS 2.11.3] |
+| HTML forced wrapping | [to verify] | [docs] |
+| Turn file paths into pins | On [docs]. On macOS off: the option "Never pin file paths" is on by default [observed macOS 2.11.3] | [docs] [observed macOS 2.11.3] |
+| Smooth scaling | On; also per pin | [docs] [observed macOS 2.11.3] |
+| Window shadow | On (macOS); also per pin, in its context menu | [observed macOS 2.11.3] |
+| Default background mode | — (Pro) | [docs] |
+| Snap distance | 20 × DPI scale factor | [docs] |
+| Disable edge resizing | Off | [docs] |
+| Include the active pin when multi-selecting | Off | [docs] |
+| Custom mouse actions | Double-click closes, Shift + double-click thumbnail, middle click resets. Full macOS default list in 03, 3.3 | [docs] [observed macOS 2.11.3] |
+| Auto-download limit for web images | 20 MB | [docs] |
+| Default opacity | 100% (range 10–100) (macOS) | [changelog] [observed macOS 2.11.3] |
+| Max pin size | 12000 (range 100–100000) (macOS) | [changelog] [observed macOS 2.11.3] |
+| Thumbnail size | 50 × 50, each side 1–500 (macOS) | [changelog] [observed macOS 2.11.3] |
+| Zoom at the mouse pointer | On (macOS); when off, zooms towards the top-left corner | [changelog] [observed macOS 2.11.3] |
+| Reset also applies to thumbnails | On (macOS) | [changelog] [observed macOS 2.11.3] |
+| Keep the original pin on drag and drop | Off; when off the original is hidden | [changelog] [observed macOS 2.11.3] |
+| Flash when switching groups | On (macOS) | [changelog] [observed macOS 2.11.3] |
+| Translucent when flashing | On (macOS) | [observed macOS 2.11.3] |
+| Hide all pins if you pin while any pin is flashing | Off (macOS) | [changelog] [observed macOS 2.11.3] |
+| Show mnemonics in the context menu | [to verify] | [changelog] |
+| Always ignore HTML formats | Off | [changelog] [observed macOS 2.11.3] |
+| Text to image (switch, page margin) | On; page margin 10 px (macOS) | [changelog] [observed macOS 2.11.3] |
+| Text-to-image font, background and text colors | System font 13; colors from color pickers with a live preview; observed text pins have a white background (macOS) | [observed macOS 2.11.3] |
+| Pins from a capture use the capture position | On (macOS); when off, at the center of the primary screen | [changelog] [observed macOS 2.11.3] |
+| Activate after pinning (take keyboard focus) | On (macOS) | [changelog] [observed macOS 2.11.3] |
+| New pin flashes its border | On (macOS) | [observed macOS 2.11.3] |
+| Confirm on closing / destroying multiple pins | On / on (macOS) | [changelog] [observed macOS 2.11.3] |
+| Pin on all virtual desktops | macOS; default on | [changelog] [observed macOS 2.11.3] |
+| Auto backup | On (macOS; on the General page) | [changelog] [observed macOS 2.11.3] |
 
-### 输出
+### Output
 
-| 选项 | 说明 | 来源 |
+| Option | Description | Source |
 |---|---|---|
-| 自动保存 | 每次成功截图自动存一份到指定目录 | [文档] |
-| 快捷保存目录 | | [文档] |
-| 文件名模板 | | [日志] |
-| 图片质量 | −1 自动，0 最低，100 最高（100 会让文件很大）；只作用于保存的文件，复制到剪贴板的图像不受它影响 | [文档] |
-| 发送到其他程序 / 系统分享 | 通过自定义命令把截图交给外部程序；Windows 10 以上可用系统分享（专业） | [文档] |
-| 自动移除无用的透明通道 | 保存时若没有半透明像素则去掉 alpha，减小体积；默认开 | [文档] |
-| 写入软件元数据 | 默认开（专业可关） | [文档] |
-| 复制图像时同时复制为文件 | 剪贴板里同时放图像和一个文件引用，可直接粘贴进文件管理器（专业） | [文档] |
-| 带阴影 / 边框保存 | 专业 | [文档] |
-| HEX 颜色大写 | | [文档] |
-| 提示音与通知 | | [实测] |
+| Auto save | Save a copy of every successful capture into a given folder. macOS default: off; the default path would be Pictures, with the same name template | [docs] [observed macOS 2.11.3] |
+| Quick save folder | macOS default: the Desktop, with the same name template; buttons open the folder and change it. "Quick save: show notification" defaults to on | [docs] [observed macOS 2.11.3] |
+| File name template | macOS default for manual save: `<Product>_$yyyy-MM-dd_HH-mm-ss$.png` (product name, then a date pattern between `$…$`, then `.png`), with a live preview; a "Naming rules" button opens the list of variables | [changelog] [observed macOS 2.11.3] |
+| Remember last used image extension | macOS default: on | [observed macOS 2.11.3] |
+| Image quality | −1 automatic, 0 lowest (small files), 100 highest (uncompressed, very large files); affects saved files only, not images copied to the clipboard. macOS default: −1 | [docs] [observed macOS 2.11.3] |
+| Send to other programs / system share | Hand the capture to an external program through a custom command; on Windows 10 and later the system share can be used (Pro) | [docs] |
+| Remove useless alpha channel automatically | When saving, drop alpha if there are no translucent pixels, to reduce size; default on | [docs] |
+| Write software metadata | Default on (Pro can turn it off) | [docs] |
+| Also copy as file when copying an image | Put both the image and a file reference on the clipboard, so it can be pasted straight into the file manager (Pro) | [docs] |
+| Save with shadow / border | Pro | [docs] |
+| Uppercase HEX colors | macOS default off; on macOS this option is on the Interface / Magnifier page | [docs] [observed macOS 2.11.3] |
+| Sounds and notifications | macOS defaults: sound on copy off, sound on quick save off, quick save notification on | [observed] [observed macOS 2.11.3] |
 
-### 控制
+### Control
 
-全局快捷键列表、托盘图标鼠标动作、触发角、允许简单按键作为全局快捷键、双击间隔（默认 400 ms）。见 04。
+Global hotkey list, tray icon mouse actions, hot corners, allowing simple keys as global hotkeys, double-press interval (default 400 ms). See 04.
 
-### 性能
+On macOS the Control page has three sub-pages: Global Hotkeys (defaults in 04, 4.2), In-App Shortcuts (a "Key Bindings" button and the non-editable "Send to printer" ⌘P row) and Mouse (pin operations, defaults in 03, 3.3). [observed macOS 2.11.3]
 
-| 选项 | 说明 | 来源 |
+### Performance
+
+| Option | Description | Source |
 |---|---|---|
-| GPU 加速 | 禁用 / 启用 / 自动，默认自动；用于马赛克、模糊、阴影等效果的绘制。参照产品在 Windows 上遇到部分显卡驱动会崩溃，自动模式下对这些显卡不启用 | [文档] |
-| 进程优先级 | Windows 专有 | [文档] |
+| GPU acceleration | Disabled / enabled / auto, default auto; used to draw mosaic, blur, shadows and similar effects. On Windows the reference product crashed with some graphics drivers, so auto mode does not enable it for those cards | [docs] |
+| Process priority | Windows only | [docs] |
 
-## 5.2 配置文件
+## 5.2 Config file
 
-- 参照产品用一个 INI 文件保存所有设置，按功能分组；未在界面上暴露的高级选项通过手工编辑它来设置，修改需在应用退出状态下进行。[文档]
-- macOS 上位于用户主目录下的专用隐藏目录，同目录下还有历史目录和日志文件。[实测]
-- 只写入与默认值不同的项。[实测：一个只改了语言和截屏快捷键的配置文件只有几行]
+- The reference product keeps all settings in one INI file, grouped by feature. Advanced options not exposed in the UI are set by editing it by hand, which must be done while the app is not running. [docs]
+- On macOS it is in a dedicated hidden folder in the user's home folder (`~/.snipaste/config.ini` by default; the location can be changed from the General page). The history folder and the log file are in the same folder. [observed] [observed macOS 2.11.3]
+- Only values that differ from the defaults are written. [observed] (a config file where only the language and capture hotkey were changed had just a few lines)
 
-[自定] ScreenShotX 用带版本号的 JSON 配置文件，两端 schema 相同。macOS 放在 `~/Library/Application Support/ScreenShotX/`，Windows 放在 `%APPDATA%\ScreenShotX\`；便携模式（配置放在程序目录）作为 Windows 的可选项。
+[decision] ScreenShotX uses a versioned JSON config file with the same schema on both platforms. On macOS it lives in `~/Library/Application Support/ScreenShotX/`, on Windows in `%APPDATA%\ScreenShotX\`; a portable mode (config in the program folder) is an option on Windows.
 
-## 5.3 文件输出
+## 5.3 File output
 
-- 格式：PNG、JPEG、WebP。[日志；保存对话框的完整格式列表待测]
-- 文件名模板支持变量：日期时间、活动窗口标题等；标题里不能用于文件名的字符要过滤掉。[日志；变量清单与默认模板待测]
-- 自动保存和快捷保存的目录也支持变量，可按日期分文件夹（专业）；支持环境变量和相对路径。[日志]
-- 手动保存时文件名同样套用模板，但扩展名沿用上一次手动保存选的格式。[日志]
-- 保存对话框打开期间可选隐藏截屏 / 贴图窗口。[日志] 专业
-- macOS：保存的 PNG / WebP 颜色必须与屏幕所见一致，要正确处理显示器色彩配置。[日志提到过色差缺陷]
-- 参照产品给截图写入元信息，供 iCloud 分类。[日志，未标平台] ScreenShotX 在 macOS 上写入系统能识别为“截屏”的元数据。[自定；具体字段待定]
+- Formats: PNG, JPEG, WebP. [changelog] Full format list of the save dialog [to verify].
+- The file name template supports variables: date and time, active window title, etc.; characters in the title that cannot be used in file names are filtered out. [changelog] Default template on macOS: `<Product>_$yyyy-MM-dd_HH-mm-ss$.png`, with the date pattern between `$…$`. [observed macOS 2.11.3] Full list of variables [to verify].
+- The auto save and quick save folders also support variables and can be split into folders by date (Pro); environment variables and relative paths are supported. [changelog] Default folders on macOS: quick save on the Desktop, auto save in Pictures. [observed macOS 2.11.3]
+- Manual save also applies the template to the file name, but the extension follows the format chosen at the last manual save. [changelog] On macOS this is the option "remember last used image extension", default on. [observed macOS 2.11.3]
+- While the save dialog is open, the capture / pin windows can optionally be hidden. [changelog] Pro
+- macOS: saved PNG / WebP colors must match what is seen on screen, with correct handling of display color profiles. [changelog] (mentions a color shift bug)
+- The reference product writes metadata into captures for iCloud categorization. [changelog] (platform not stated) On macOS ScreenShotX writes metadata that the system recognizes as "screenshot". [decision] Exact fields to be decided.
 
-## 5.4 剪贴板输出
+## 5.4 Clipboard output
 
-- 复制图像时写入位图；截图带透明（如圆角）时保留 alpha。[待测]
-- Windows：可选改用传统位图格式写入剪贴板，兼容个别不认带透明通道图像的程序，代价是丢失透明；这种格式下要写对 DPI。[日志]
-- 应用自己写入剪贴板的内容不应被自己的“贴图判重”或剪贴板监听误处理。[自定]
-- 复制颜色值时写入文本。
-- 贴图由文本转换而来时，可复制回原始文本。
+- Copying an image writes a bitmap; when the capture has transparency (such as rounded corners), alpha is kept. [to verify]
+- Windows: optionally write the clipboard in the legacy bitmap format, for compatibility with the few programs that do not accept images with an alpha channel, at the cost of transparency; in this format the DPI must be written correctly. [changelog]
+- Content the app itself writes to the clipboard must not be mishandled by its own "pin duplicate check" or clipboard monitoring. [decision]
+- Copying a color value writes text.
+- When a pin was made from text, the original text can be copied back.
