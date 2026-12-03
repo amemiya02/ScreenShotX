@@ -1,0 +1,317 @@
+using System.Globalization;
+
+namespace ScreenShotX.Core;
+
+/// <summary>A command: what hotkeys, the tray, and the command line all end up running (spec 04 §4.1).</summary>
+public abstract record Command;
+
+public enum CaptureRegion
+{
+    /// <summary>The user selects.</summary>
+    Interactive,
+    /// <summary>An explicit rectangle in screen pixels.</summary>
+    Area,
+    /// <summary>A fixed size centred on the pointer.</summary>
+    Size,
+    /// <summary>The whole virtual screen.</summary>
+    Full,
+    /// <summary>The monitor the pointer is on.</summary>
+    Screen,
+    /// <summary>The region of the last successful capture.</summary>
+    Last,
+    /// <summary>The active window (Windows only).</summary>
+    Window,
+}
+
+/// <summary>
+/// Where a capture goes. The values are in the fixed order of spec 01 §1.11, which is the
+/// order they run in whatever order they were asked for.
+/// </summary>
+[Flags]
+public enum CaptureOutputs
+{
+    None = 0,
+    File = 1,
+    FileDialog = 2,
+    QuickSave = 4,
+    Clipboard = 8,
+    Pin = 16,
+}
+
+public sealed record CaptureCommand : Command
+{
+    public CaptureRegion Region { get; init; }
+
+    /// <summary>The rectangle for <see cref="CaptureRegion.Area"/>; for <see cref="CaptureRegion.Size"/> only its size counts.</summary>
+    public RectI Area { get; init; }
+    public CaptureOutputs Outputs { get; init; }
+
+    /// <summary>Full paths for <see cref="CaptureOutputs.File"/>, each once.</summary>
+    public IReadOnlyList<string> Files { get; init; } = [];
+    public double DelaySeconds { get; init; }
+
+    /// <summary>A preset region with an output needs no user interface at all (spec 04 §4.7).</summary>
+    public bool IsSilent => Region != CaptureRegion.Interactive && Outputs != CaptureOutputs.None;
+}
+
+public sealed record PinCommand : Command
+{
+    /// <summary>Pin this text, always as text, never as a colour card (spec 04 §4.7).</summary>
+    public string? Text { get; init; }
+    public IReadOnlyList<string> Files { get; init; } = [];
+    public PointI? Position { get; init; }
+}
+
+public enum Toggle
+{
+    On,
+    Off,
+    Flip,
+}
+
+/// <summary>Show, hide or toggle all pins.</summary>
+public sealed record PinsCommand(Toggle Visible) : Command;
+
+/// <summary>Destroy every pin of the current group.</summary>
+public sealed record ClearGroupCommand : Command;
+
+/// <summary>Delete the capture record and the remembered regions.</summary>
+public sealed record ClearHistoryCommand : Command;
+
+/// <summary>Enable, disable or toggle the global hotkeys.</summary>
+public sealed record HotkeysCommand(Toggle Enabled) : Command;
+
+/// <summary>The click-through switch: the pin under the pointer, or all pins back to normal.</summary>
+public sealed record ClickThroughCommand : Command;
+
+public sealed record PreferencesCommand : Command;
+
+public sealed record QuitCommand : Command;
+
+/// <summary>Print the usage. Answered by the invoking process itself.</summary>
+public sealed record HelpCommand : Command;
+
+/// <summary>Print the version. Answered by the invoking process itself.</summary>
+public sealed record VersionCommand : Command;
+
+/// <summary>One command line: the settings file to start with, if given, and the command, if any.</summary>
+public sealed record Invocation(string? ConfigPath, Command? Command);
+
+/// <summary>The command-line interface (spec 04 §4.7).</summary>
+public static class CommandLine
+{
+    public const string Usage = """
+        Usage: ScreenShotX [--config PATH] <command> [options]
+
+        Commands:
+          capture                         Start a capture
+            --area X Y W H                Preset region (physical pixels, primary screen's top-left is 0 0)
+            --size W H                    Fixed size centred on the pointer
+            --full                        All displays
+            --screen                      The display under the pointer
+            --last                        Region of the last successful capture
+            --window                      The active window
+            --delay SECONDS               Wait before freezing the screen (0-3600, may be fractional)
+            -o, --output TARGETS          clipboard | pin | quick-save | file-dialog | file:PATH
+                                          Several targets joined with ';'
+          pin                             Pin the clipboard content
+            --text TEXT                   Pin this text instead
+            --file PATH [PATH...]         Pin these image files instead
+            --pos X Y                     Top-left corner of the pin
+          show-pins | hide-pins | toggle-pins
+          clear-group                     Destroy every pin in the current group
+          clear-history                   Delete the capture history
+          enable-hotkeys | disable-hotkeys | toggle-hotkeys
+          click-through                   Toggle click-through on the pin under the pointer, or turn it off on all
+          preferences                     Open the settings
+          quit
+          --help, --version
+
+        --config PATH names the settings file when the app starts; pins and history live next to it.
+        """;
+
+    /// <param name="args">The program's arguments.</param>
+    /// <param name="baseDirectory">Directory relative paths are resolved against: the caller's, not the app's.</param>
+    /// <param name="error">Why parsing failed, in English, for the log and the caller's console.</param>
+    /// <returns>Null on a usage error.</returns>
+    public static Invocation? Parse(IReadOnlyList<string> args, string baseDirectory, out string? error)
+    {
+        error = null;
+        string? config = null;
+        int i = 0;
+        if (i < args.Count && args[i] == "--config")
+        {
+            if (i + 1 >= args.Count || args[i + 1].Length == 0)
+            {
+                error = "--config needs the path of a settings file";
+                return null;
+            }
+            config = Path.GetFullPath(args[i + 1], baseDirectory);
+            i += 2;
+        }
+        if (i >= args.Count) return new Invocation(config, null);
+
+        var rest = new Reader(args, i + 1);
+        Command? command = args[i] switch
+        {
+            "capture" => ParseCapture(rest, baseDirectory),
+            "pin" => ParsePin(rest, baseDirectory),
+            "show-pins" => rest.End(new PinsCommand(Toggle.On)),
+            "hide-pins" => rest.End(new PinsCommand(Toggle.Off)),
+            "toggle-pins" => rest.End(new PinsCommand(Toggle.Flip)),
+            "clear-group" => rest.End(new ClearGroupCommand()),
+            "clear-history" => rest.End(new ClearHistoryCommand()),
+            "enable-hotkeys" => rest.End(new HotkeysCommand(Toggle.On)),
+            "disable-hotkeys" => rest.End(new HotkeysCommand(Toggle.Off)),
+            "toggle-hotkeys" => rest.End(new HotkeysCommand(Toggle.Flip)),
+            "click-through" => rest.End(new ClickThroughCommand()),
+            "preferences" => rest.End(new PreferencesCommand()),
+            "quit" => rest.End(new QuitCommand()),
+            "--help" or "-h" => rest.End(new HelpCommand()),
+            "--version" => rest.End(new VersionCommand()),
+            "--config" => rest.Fail("--config must come before the command"),
+            _ => rest.Fail($"unknown command '{args[i]}'"),
+        };
+        error = rest.Error;
+        return command is null ? null : new Invocation(config, command);
+    }
+
+    private static CaptureCommand? ParseCapture(Reader r, string baseDirectory)
+    {
+        var command = new CaptureCommand();
+        var files = new List<string>();
+        bool regionSet = false;
+
+        bool SetRegion(string option)
+        {
+            if (regionSet) { r.Fail($"{option}: only one region option can be given"); return false; }
+            regionSet = true;
+            return true;
+        }
+
+        while (r.Next() is { } option)
+        {
+            switch (option)
+            {
+                case "--area":
+                    if (!SetRegion(option) || r.Ints(option, 4) is not { } a) return null;
+                    if (a[2] < 1 || a[3] < 1) return r.Fail<CaptureCommand>("--area needs a positive width and height");
+                    command = command with { Region = CaptureRegion.Area, Area = new RectI(a[0], a[1], a[2], a[3]) };
+                    break;
+                case "--size":
+                    if (!SetRegion(option) || r.Ints(option, 2) is not { } s) return null;
+                    if (s[0] < 1 || s[1] < 1) return r.Fail<CaptureCommand>("--size needs a positive width and height");
+                    command = command with { Region = CaptureRegion.Size, Area = new RectI(0, 0, s[0], s[1]) };
+                    break;
+                case "--full": if (!SetRegion(option)) return null; command = command with { Region = CaptureRegion.Full }; break;
+                case "--screen": if (!SetRegion(option)) return null; command = command with { Region = CaptureRegion.Screen }; break;
+                case "--last": if (!SetRegion(option)) return null; command = command with { Region = CaptureRegion.Last }; break;
+                case "--window": if (!SetRegion(option)) return null; command = command with { Region = CaptureRegion.Window }; break;
+                case "--delay":
+                    if (!double.TryParse(r.Next(), NumberStyles.Float, CultureInfo.InvariantCulture, out double delay) ||
+                        !double.IsFinite(delay) || delay < 0 || delay > 3600)
+                        return r.Fail<CaptureCommand>("--delay needs a number of seconds from 0 to 3600");
+                    command = command with { DelaySeconds = delay };
+                    break;
+                case "-o":
+                case "--output":
+                    if (r.Next() is not { } list) return r.Fail<CaptureCommand>($"{option} needs one or more targets");
+                    var outputs = command.Outputs;
+                    int targets = 0;
+                    foreach (string item in list.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        targets++;
+                        switch (item)
+                        {
+                            case "clipboard": outputs |= CaptureOutputs.Clipboard; break;
+                            case "pin": outputs |= CaptureOutputs.Pin; break;
+                            case "quick-save": outputs |= CaptureOutputs.QuickSave; break;
+                            case "file-dialog": outputs |= CaptureOutputs.FileDialog; break;
+                            default:
+                                if (!item.StartsWith("file:", StringComparison.Ordinal) || item.Length == 5)
+                                    return r.Fail<CaptureCommand>($"unknown output target '{item}'");
+                                string path = Path.GetFullPath(item[5..], baseDirectory);
+                                // The same target named twice runs once.
+                                if (!files.Contains(path, StringComparer.OrdinalIgnoreCase)) files.Add(path);
+                                outputs |= CaptureOutputs.File;
+                                break;
+                        }
+                    }
+                    if (targets == 0) return r.Fail<CaptureCommand>($"{option} needs one or more targets");
+                    command = command with { Outputs = outputs };
+                    break;
+                default:
+                    return r.Fail<CaptureCommand>($"unknown option '{option}' for capture");
+            }
+        }
+        return command with { Files = files };
+    }
+
+    private static PinCommand? ParsePin(Reader r, string baseDirectory)
+    {
+        var command = new PinCommand();
+        bool sourceSet = false;
+        while (r.Next() is { } option)
+        {
+            switch (option)
+            {
+                case "--text":
+                    if (sourceSet) return r.Fail<PinCommand>("only one of --text and --file can be given");
+                    // The text is taken as it is, even when it starts with "--".
+                    if (r.Next() is not { } text) return r.Fail<PinCommand>("--text needs the text");
+                    command = command with { Text = text };
+                    sourceSet = true;
+                    break;
+                case "--file":
+                    if (sourceSet) return r.Fail<PinCommand>("only one of --text and --file can be given");
+                    var files = new List<string>();
+                    while (r.Peek() is { } next && !next.StartsWith("--", StringComparison.Ordinal))
+                        files.Add(Path.GetFullPath(r.Next()!, baseDirectory));
+                    if (files.Count == 0) return r.Fail<PinCommand>("--file needs at least one path");
+                    command = command with { Files = files };
+                    sourceSet = true;
+                    break;
+                case "--pos":
+                    if (r.Ints(option, 2) is not { } p) return null;
+                    command = command with { Position = new PointI(p[0], p[1]) };
+                    break;
+                default:
+                    return r.Fail<PinCommand>($"unknown option '{option}' for pin");
+            }
+        }
+        return command;
+    }
+
+    /// <summary>Walks the words after the command name and remembers the first error.</summary>
+    private sealed class Reader(IReadOnlyList<string> args, int start)
+    {
+        private int _next = start;
+
+        public string? Error { get; private set; }
+
+        public string? Next() => _next < args.Count ? args[_next++] : null;
+
+        public string? Peek() => _next < args.Count ? args[_next] : null;
+
+        /// <summary>The command takes no options: anything left over is an error.</summary>
+        public Command? End(Command command) => Peek() is { } extra ? Fail($"unexpected argument '{extra}'") : command;
+
+        public T? Fail<T>(string message) where T : class
+        {
+            Error ??= message;
+            return null;
+        }
+
+        public Command? Fail(string message) => Fail<Command>(message);
+
+        /// <summary>Whole numbers of physical pixels (spec 04 §4.7).</summary>
+        public int[]? Ints(string option, int count)
+        {
+            var values = new int[count];
+            for (int k = 0; k < count; k++)
+                if (!int.TryParse(Next(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out values[k]))
+                    return Fail<int[]>($"{option} needs {count} whole numbers of pixels");
+            return values;
+        }
+    }
+}

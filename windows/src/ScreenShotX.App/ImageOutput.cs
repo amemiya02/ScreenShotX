@@ -1,0 +1,89 @@
+using Windows.Win32.UI.Controls.Dialogs;
+
+namespace ScreenShotX.App;
+
+/// <summary>
+/// Writing images to files (spec 05 §5.3, §5.5): the save dialog, quick save, automatic saving
+/// and the file name. The template's extension chooses the format. Encoding and disk access
+/// happen off the UI thread.
+/// </summary>
+internal static unsafe class ImageOutput
+{
+    public static string QuickSaveDirectory => AppSettings.Folder(AppSettings.Current.QuickSaveFolder);
+
+    /// <summary>File name from the template in the settings, extension included.</summary>
+    /// <param name="windowTitle">Title of the window that was active when the capture started.</param>
+    public static string DefaultFileName(DateTime now, string? windowTitle) =>
+        FileNameTemplate.Render(AppSettings.Current.FileNameTemplate, now, windowTitle);
+
+    /// <summary>Saves a copy of a successful capture if the user turned automatic saving on.</summary>
+    public static void AutoSave(byte[] bgra, int width, int height, string? windowTitle)
+    {
+        var settings = AppSettings.Current;
+        if (!settings.AutoSave) return;
+        SaveInBackground(Path.Combine(AppSettings.Folder(settings.AutoSaveFolder), DefaultFileName(DateTime.Now, windowTitle)),
+            bgra, width, height, "Auto-saved", unique: true);
+    }
+
+    public static void QuickSave(byte[] bgra, int width, int height, string? windowTitle) =>
+        SaveInBackground(Path.Combine(QuickSaveDirectory, DefaultFileName(DateTime.Now, windowTitle)),
+            bgra, width, height, "Capture succeeded: quick-saved", unique: true);
+
+    /// <param name="unique">Add " (2)", " (3)" … instead of overwriting a file of the same name.</param>
+    public static void SaveInBackground(string path, byte[] bgra, int width, int height, string what, bool unique = false)
+    {
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                // A folder that does not exist yet is created when first used.
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                string target = unique ? FileNameTemplate.Unique(path, File.Exists) : path;
+                ImageCodec.Save(target, bgra, width, height);
+                // The path can contain the user name; the log only notes that a file was written.
+                Log.Info($"{what} {width}×{height}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Saving the image failed", ex);
+            }
+        });
+    }
+
+    /// <summary>Shows the system save dialog. Returns null if the user cancels.</summary>
+    public static string? AskSavePath(HWND owner, string? windowTitle)
+    {
+        const int capacity = 1024;
+        char* buffer = stackalloc char[capacity];
+        string name = DefaultFileName(DateTime.Now, windowTitle);
+        name.AsSpan(0, Math.Min(name.Length, capacity - 1)).CopyTo(new Span<char>(buffer, capacity - 1));
+        buffer[Math.Min(name.Length, capacity - 1)] = '\0';
+
+        // The filter shown first matches the template's extension.
+        uint filterIndex = FileNameTemplate.ExtensionOf(name) switch
+        {
+            "jpg" or "jpeg" => 2u,
+            "bmp" => 3u,
+            _ => 1u,
+        };
+        fixed (char* filter = "PNG\0*.png\0JPEG\0*.jpg;*.jpeg\0BMP\0*.bmp\0\0")
+        fixed (char* extension = "png")
+        fixed (char* directory = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures))
+        {
+            var dialog = new OPENFILENAMEW
+            {
+                lStructSize = (uint)sizeof(OPENFILENAMEW),
+                hwndOwner = owner,
+                lpstrFilter = filter,
+                nFilterIndex = filterIndex,
+                lpstrFile = buffer,
+                nMaxFile = capacity,
+                lpstrDefExt = extension,
+                lpstrInitialDir = directory,
+                Flags = OPEN_FILENAME_FLAGS.OFN_OVERWRITEPROMPT | OPEN_FILENAME_FLAGS.OFN_PATHMUSTEXIST |
+                        OPEN_FILENAME_FLAGS.OFN_NOCHANGEDIR | OPEN_FILENAME_FLAGS.OFN_EXPLORER,
+            };
+            return PInvoke.GetSaveFileName(ref dialog) ? new string(buffer) : null;
+        }
+    }
+}

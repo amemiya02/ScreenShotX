@@ -1,59 +1,60 @@
-# Windows implementation notes and handover guide
+# Windows implementation notes
 
-This document is for the person or coding assistant who takes over development on a Windows machine. Once you have read it and `AGENTS.md`, you can start the first milestone.
+This document describes how the Windows app is built and what state it is in. How to build, run and test it is in `windows/README.md`.
 
-## State at handover
+## Current state
 
-- There is no Windows code in the repository. You create the `windows/` folder.
-- The behavior spec is in `docs/spec/`, first draft complete. It is based mainly on the reference product's public docs and changelog. First-hand observation has only been done on macOS, and only partly.
-- Every behavior marked Windows-only in the spec has only a docs source; nobody has verified it on Windows.
-- The macOS line works in parallel on another machine and does not touch `windows/`.
-
+- The app is in `windows/`. It covers milestones 1 to 5 below and part of 6; what is missing is listed under "Not done yet".
+- Three layers of tests: unit tests for the pure logic, a self-test that runs the real app in-process (`ScreenShotX.exe --selftest <folder>`), and a real-input smoke test that drives a published build with injected mouse and keyboard input (`windows/tools/smoke-test.ps1`).
+- Verified on one machine only: Windows 11, one 1920 × 1080 screen at 100 %. Screens with mixed scale factors and a full-screen foreground program have not been tried.
+- Observation of the reference product on Windows covers only the capture screen right after the trigger: [../observations/windows-reference-2.11.3.md](../observations/windows-reference-2.11.3.md). The reference product runs elevated on the development machine, so injected input cannot drive it; anything further needs a person at the keyboard.
 ## Tech stack
 
-Below are the decisions made so far and the reasons. Items marked "unverified" were decided without a Windows machine; verifying them is your first task.
+What is in use, and why. Where the plan made before there was a Windows machine turned out differently, the reason is given.
 
 | Area | Choice | Reason |
 |---|---|---|
-| Language and runtime | C# + the latest stable .NET, with NativeAOT | Fast startup, small memory; a new project has no migration burden |
-| Capture overlay, pin windows | Plain Win32 windows, custom drawn | The overlay must appear the instant the hotkey is pressed, and there may be dozens of pins at once; borderless, always-on-top, layered windows are most controllable in Win32 |
-| Win32 interop | CsWin32 source generator | No hand-written P/Invoke declarations; NativeAOT friendly |
-| Drawing | Direct2D, through Win2D or directly | Annotation, mosaic, blur and pin scaling all need hardware acceleration |
-| Settings and other ordinary UI | WinUI 3 (Windows App SDK) | Modern, native look; used only for ordinary windows, not for the overlay or pins |
-| Screen capture | Windows.Graphics.Capture first, DXGI Desktop Duplication as fallback | The former supports HDR and per-display capture; the latter covers older systems |
-| Window and element detection | Win32 enumeration for windows, UI Automation for elements | Matches spec 01, section 1.5 |
-| Global hotkeys | `RegisterHotKey` | The standard way; "capture by holding a modifier and dragging" needs a low-level hook and is P2 |
-| Text recognition | Windows.Media.Ocr | Built into the system, offline |
-| Distribution | Mainly an unpackaged portable build | The spec requires a portable mode that keeps the config in the program folder |
+| Language and runtime | C# on .NET 11, NativeAOT, `win-x64`, target `net11.0-windows10.0.19041.0` | Fast startup, small memory, one self-contained exe |
+| Capture overlay, pin windows, preferences | Plain Win32 windows; overlay and pins custom drawn, preferences built from standard controls | The overlay must appear the instant the hotkey is pressed, and there may be dozens of pins; a second UI framework for one small window is not worth its startup cost and size |
+| Win32 interop | CsWin32 source generator, `allowMarshaling: false` | No hand-written P/Invoke declarations; NativeAOT friendly. The APIs in use are listed in `NativeMethods.txt` |
+| Drawing | Direct2D and DirectWrite, called directly | The same renderer draws annotations on screen and into the output image |
+| Image files | WIC for reading and for JPEG / BMP, our own writer for PNG | No dependency beyond the system |
+| Screen capture | GDI `BitBlt` into a DIB, about 13 ms per megapixel | Simple and fast enough: the overlay is ready in about 35 ms (median) on the test machine. Windows.Graphics.Capture or DXGI duplication is the next step when HDR or speed asks for it |
+| Window detection | Win32 enumeration with DWM extended frame bounds | Matches spec 01, section 1.5. UI element detection (UI Automation) is not done |
+| Global hotkeys | `RegisterHotKey` | The standard way |
+| Settings and manifests | System.Text.Json with source generation | Reflection-free, as NativeAOT needs |
+| Distribution | Unpackaged, one exe | `--config PATH` gives a portable setup: all data lives next to that file |
 
-WPF is not chosen because it does not support NativeAOT. Avalonia, Qt, Tauri and Electron are not chosen because the project has decided that each platform uses native technology.
+WinUI 3 and Win2D were planned but not used: everything they were meant for is covered by Win32 and Direct2D, and they would have needed their own NativeAOT verification.
 
-### Must verify before starting (unverified)
+Things that turned out to matter:
 
-1. **.NET version**: confirm which is the latest stable release (when this was written, expected to be .NET 11 + C# 15). Create the project with it.
-2. **NativeAOT compatibility**: whether WinUI 3, Win2D and CsWin32 compile and run under NativeAOT on that version. If any of them does not, move the target framework back to the previous LTS, keep everything else, and write the result back into this document.
-3. **WinUI 3 alongside custom Win32 windows**: confirm that one process can have both a WinUI 3 settings window and its own Win32 windows and message loop. If not, the settings window can use another approach; the overlay and pins stay on Win32.
-4. **Minimum system version**: provisionally Windows 10 1903. Confirm how Windows.Graphics.Capture differs across target versions (in which version removing the yellow capture border and the pointer capture switch become available), and fix the final number.
-
-Write the results straight into the table above and remove "unverified".
-
+- Per-monitor-v2 DPI awareness is declared in the manifest. All geometry is in physical pixels of the virtual screen.
+- Keys are matched by scan code, so shortcuts do not move on other keyboard layouts. Input from tools that send no scan code is mapped from the virtual key.
+- The capture and pin windows turn the input method off for themselves, otherwise a Chinese input method swallows the letter shortcuts. The text annotation's edit box keeps it.
+- A multi-line edit control does nothing with Esc; the text box is subclassed so Esc ends typing only.
+- Hiding the capture windows raises a deactivation notice, so the capture state is cleared before the windows are hidden.
 ## Folder layout
 
 ```
 windows/
   ScreenShotX.sln
   src/
-    ScreenShotX.App/        entry point, tray, single instance, command dispatch
-    ScreenShotX.Capture/    capture, overlay window, selection, window and element detection, magnifier
-    ScreenShotX.Annotate/   annotation model and rendering
-    ScreenShotX.Pin/        pin windows, groups, backup and restore
-    ScreenShotX.Settings/   settings read/write, WinUI 3 settings UI
+    ScreenShotX.Core/       pure logic without Win32: geometry, selection, annotations, toolbar layout,
+                            image operations, hotkeys, settings, command line, pin manifest
+    ScreenShotX.App/        the app: entry point, tray, single instance, command dispatch,
+      Capture/              screen grab, overlay windows, capture session, annotation editor and renderer
+      Pin/                  pin windows, clipboard content, pin store
   tests/
+    ScreenShotX.Core.Tests/ unit tests for Core
+  tools/
+    smoke-test.ps1          real-input test of a published build
 ```
 
-This is a suggested starting point. Adjust it as needed and update this section when you do.
-
+The split is by testability, not by feature: whatever can be decided without a window lives in Core and is unit-tested.
 ## First milestone: the minimal loop
+
+Status: done, except that the dual-display and full-screen criteria below have not been checked (no such setup at hand).
 
 Goal: press the global hotkey → all screens freeze and fill the display → drag out a selection → press Enter to copy to the clipboard, or press `Ctrl+T` to pin it as a small always-on-top window.
 
@@ -79,16 +80,21 @@ This milestone deliberately includes the two things most likely to go wrong: mul
 
 ## Order after that
 
-| Milestone | Content | Spec |
-|---|---|---|
-| 2 | Window detection and highlight, magnifier and color picking, pixel-level keyboard control, save to file and quick save | 01, 05 |
-| 3 | Annotation: rectangle, ellipse, line and arrow, pencil, mosaic, text, undo and redo | 02 |
-| 4 | Full pin features: all kinds of clipboard content, opacity, rotate and flip, close and restore, groups, restore after restart | 03 |
-| 5 | Settings UI, all global hotkeys, command-line interface | 04, 05 |
-| 6 | UI element detection, capture history replay, whiteboard, remaining P1 | 01 |
+| Milestone | Content | Spec | Status |
+|---|---|---|---|
+| 2 | Window detection and highlight, magnifier and color picking, pixel-level keyboard control, save to file and quick save | 01, 05 | Done |
+| 3 | Annotation: rectangle, ellipse, line and arrow, pencil, mosaic, text, undo and redo | 02 | Done, plus marker and blur |
+| 4 | Full pin features: all kinds of clipboard content, opacity, rotate and flip, close and restore, groups, restore after restart | 03 | Done except groups and HTML |
+| 5 | Settings UI, all global hotkeys, command-line interface | 04, 05 | Done |
+| 6 | UI element detection, capture history replay, whiteboard, remaining P1 | 01 | History replay, earlier regions, pointer layer done |
 
-P2 features are scheduled after that. Priorities are marked in the spec tables; they are first-draft suggestions that the product owner has not yet confirmed item by item.
+## Not done yet
 
+- Capture: UI element detection (Tab), key hints panel, guide lines, named region presets, moving the selection with Space while dragging, F5 refresh, whiteboard.
+- Annotation: polyline, eraser, sequence numbers, line styles, filled shapes, moving or editing an annotation after it is drawn, the color dialog, the annotation data schema (so annotations are not stored with history or pins).
+- Pins: groups, HTML rendering, transparency (background mode), drag and drop, multi-select.
+- Other: update check, sounds, hot corners, starting as administrator.
+- Verification on mixed scale factors and with a full-screen foreground program.
 ## Spec items that need special care on Windows
 
 These behaviors are in the spec but hold only on Windows, or have special cases on Windows:
@@ -117,10 +123,19 @@ Many `[to verify]` items in the spec, and all Windows-only behaviors, need someo
 
 ## Shared data formats
 
-The formats of the settings file, the pin manifest and the annotation data must be the same on both platforms, but none of them is defined yet. The rule: whichever platform needs a format first drafts its definition under `docs/spec/` (versioned JSON), says "affects the other platform" in the commit message, and the other platform implements it as written. The first milestone needs no persisted format, so it is not blocked by this.
+The settings file and the pin manifest are defined in spec 05 section 5.5 and spec 03 section 3.10, and Windows implements them as written. The annotation data schema is not defined yet. The capture history and the list of earlier regions are private to each platform.
 
-Storage location on Windows: settings and data default to `%APPDATA%\ScreenShotX\`; in portable mode they go in the program's folder.
+Storage on Windows, by default under `%APPDATA%\ScreenShotX\`, or next to the file given with `--config`:
 
+```
+settings.json     settings
+regions.txt       regions of earlier captures, newest first, one "x,y,width,height" per line
+pins/             manifest.json and one PNG per pin
+snips/            capture history: NNNNNN.png (the whole frozen screen) and NNNNNN.txt (its area and the selection)
+logs/             log files
+```
+
+A history record counts only when its `.txt` exists; it is written after the image, so an interrupted write leaves nothing that looks complete, and leftovers are removed at the next start.
 ## When the spec does not cover a case
 
 1. First see how the reference product does it on Windows, write it into the spec and tag it `[observed Windows]`.

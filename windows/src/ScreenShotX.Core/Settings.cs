@@ -1,0 +1,346 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace ScreenShotX.Core;
+
+/// <summary>
+/// The settings file (spec 05 §5.5): one flat JSON object shared with the other platform; change
+/// the spec first. Every property's initial value is its default.
+///
+/// Reading is lenient: a missing key keeps its default, a value of the wrong type falls back to
+/// the default and a number out of range is clamped, so one bad value never costs the rest of
+/// the file. Keys this build does not know are kept and written back unchanged. Only values
+/// that differ from the defaults are written, plus <c>version</c>.
+/// </summary>
+public sealed class Settings
+{
+    public const int CurrentVersion = 1;
+
+    // Keys from the file that this build does not know, in file order, written back as they were.
+    private JsonObject _unknown = new();
+    private JsonObject _unknownHotkeys = new();
+
+    public bool DetectWindows { get; set; } = true;
+    public bool DetectElements { get; set; }
+    public bool CaptureCursor { get; set; }
+    public bool CancelOnDeactivate { get; set; } = true;
+    public bool ConfirmOnEscape { get; set; }
+    public int SelectionBorderWidth { get; set; } = 2;
+    public bool ShowAnchors { get; set; } = true;
+    public bool ShowKeyTips { get; set; } = true;
+    public int MaxHistoryRecords { get; set; } = 20;
+    public int MaxHistoryAreas { get; set; } = 8;
+    public bool PlaySoundOnCopy { get; set; }
+    public CaptureAction EnterAction { get; set; } = CaptureAction.Copy;
+    public CaptureAction DoubleClickAction { get; set; } = CaptureAction.Copy;
+    public CaptureAction MiddleClickAction { get; set; } = CaptureAction.Pin;
+    public bool WheelChangesStrokeWidth { get; set; } = true;
+    public List<string> ColorFormats { get; set; } = ["rgb", "hex"];
+    public bool UppercaseHex { get; set; }
+    public bool OmitHexHash { get; set; }
+    public bool PinShadow { get; set; } = true;
+    /// <summary>Percent, 10–100.</summary>
+    public int PinDefaultOpacity { get; set; } = 100;
+    public bool PinUseCapturePosition { get; set; } = true;
+    public bool PinZoomAtPointer { get; set; } = true;
+    public bool PinSmoothScaling { get; set; } = true;
+    /// <summary>macOS only; kept for the file's sake.</summary>
+    public bool PinOnAllSpaces { get; set; } = true;
+    public bool PinActivateOnCreate { get; set; } = true;
+    public int MaxRecoverableClosedPins { get; set; } = 1;
+    public int ThumbnailSize { get; set; } = 50;
+    public bool TextToImage { get; set; } = true;
+    public bool NeverPinFilePaths { get; set; } = true;
+    public int TextPinMargin { get; set; } = 10;
+    public int TextPinMaxWidth { get; set; } = 600;
+    public int TextPinFontSize { get; set; } = 13;
+    public bool AutoBackup { get; set; } = true;
+    /// <summary>-1 lets the encoder choose, otherwise 0–100.</summary>
+    public int ImageQuality { get; set; } = -1;
+    /// <summary>See <see cref="Core.FileNameTemplate"/>.</summary>
+    public string FileNameTemplate { get; set; } = Core.FileNameTemplate.Default;
+    public string QuickSaveFolder { get; set; } = "~/Desktop";
+    public bool QuickSaveNotification { get; set; } = true;
+    public bool AutoSave { get; set; }
+    public string AutoSaveFolder { get; set; } = "~/Pictures";
+    public bool RememberLastExtension { get; set; } = true;
+    public string LastExtension { get; set; } = "png";
+    public HotkeySettings Hotkeys { get; set; } = new();
+    public bool HotkeysEnabled { get; set; } = true;
+    public bool AllowSimpleHotkeys { get; set; }
+
+    private static readonly JsonDocumentOptions ReadOptions = new()
+    {
+        // Hand-edited files on Windows may carry comments and trailing commas (spec 05 §5.5).
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
+    // Hotkeys contain "+", and paths may contain any script: write them as they are, not as \u escapes.
+    private static readonly JsonSerializerOptions WriteOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    /// <summary>Reads the file's text. Throws <see cref="JsonException"/> only when it is not a JSON object at all.</summary>
+    public static Settings FromJson(string json)
+    {
+        if (JsonNode.Parse(json, documentOptions: ReadOptions) is not JsonObject file)
+            throw new JsonException("The settings file is not a JSON object");
+
+        var s = new Settings();
+        s.DetectWindows = Bool(file, "detectWindows", s.DetectWindows);
+        s.DetectElements = Bool(file, "detectElements", s.DetectElements);
+        s.CaptureCursor = Bool(file, "captureCursor", s.CaptureCursor);
+        s.CancelOnDeactivate = Bool(file, "cancelOnDeactivate", s.CancelOnDeactivate);
+        s.ConfirmOnEscape = Bool(file, "confirmOnEscape", s.ConfirmOnEscape);
+        s.SelectionBorderWidth = Int(file, "selectionBorderWidth", s.SelectionBorderWidth, 1, 10);
+        s.ShowAnchors = Bool(file, "showAnchors", s.ShowAnchors);
+        s.ShowKeyTips = Bool(file, "showKeyTips", s.ShowKeyTips);
+        s.MaxHistoryRecords = Int(file, "maxHistoryRecords", s.MaxHistoryRecords, 0, 1000);
+        s.MaxHistoryAreas = Int(file, "maxHistoryAreas", s.MaxHistoryAreas, 1, 100);
+        s.PlaySoundOnCopy = Bool(file, "playSoundOnCopy", s.PlaySoundOnCopy);
+        s.EnterAction = Action(file, "enterAction", s.EnterAction);
+        s.DoubleClickAction = Action(file, "doubleClickAction", s.DoubleClickAction);
+        s.MiddleClickAction = Action(file, "middleClickAction", s.MiddleClickAction);
+        s.WheelChangesStrokeWidth = Bool(file, "wheelChangesStrokeWidth", s.WheelChangesStrokeWidth);
+        s.ColorFormats = Strings(file, "colorFormats", s.ColorFormats);
+        s.UppercaseHex = Bool(file, "uppercaseHex", s.UppercaseHex);
+        s.OmitHexHash = Bool(file, "omitHexHash", s.OmitHexHash);
+        s.PinShadow = Bool(file, "pinShadow", s.PinShadow);
+        s.PinDefaultOpacity = Int(file, "pinDefaultOpacity", s.PinDefaultOpacity, 10, 100);
+        s.PinUseCapturePosition = Bool(file, "pinUseCapturePosition", s.PinUseCapturePosition);
+        s.PinZoomAtPointer = Bool(file, "pinZoomAtPointer", s.PinZoomAtPointer);
+        s.PinSmoothScaling = Bool(file, "pinSmoothScaling", s.PinSmoothScaling);
+        s.PinOnAllSpaces = Bool(file, "pinOnAllSpaces", s.PinOnAllSpaces);
+        s.PinActivateOnCreate = Bool(file, "pinActivateOnCreate", s.PinActivateOnCreate);
+        s.MaxRecoverableClosedPins = Int(file, "maxRecoverableClosedPins", s.MaxRecoverableClosedPins, 0, 100);
+        s.ThumbnailSize = Int(file, "thumbnailSize", s.ThumbnailSize, 1, 500);
+        s.TextToImage = Bool(file, "textToImage", s.TextToImage);
+        s.NeverPinFilePaths = Bool(file, "neverPinFilePaths", s.NeverPinFilePaths);
+        s.TextPinMargin = Int(file, "textPinMargin", s.TextPinMargin, 0, 200);
+        s.TextPinMaxWidth = Int(file, "textPinMaxWidth", s.TextPinMaxWidth, 50, 10000);
+        s.TextPinFontSize = Int(file, "textPinFontSize", s.TextPinFontSize, 6, 200);
+        s.AutoBackup = Bool(file, "autoBackup", s.AutoBackup);
+        s.ImageQuality = Int(file, "imageQuality", s.ImageQuality, -1, 100);
+        s.FileNameTemplate = String(file, "fileNameTemplate", s.FileNameTemplate);
+        s.QuickSaveFolder = String(file, "quickSaveFolder", s.QuickSaveFolder);
+        s.QuickSaveNotification = Bool(file, "quickSaveNotification", s.QuickSaveNotification);
+        s.AutoSave = Bool(file, "autoSave", s.AutoSave);
+        s.AutoSaveFolder = String(file, "autoSaveFolder", s.AutoSaveFolder);
+        s.RememberLastExtension = Bool(file, "rememberLastExtension", s.RememberLastExtension);
+        s.LastExtension = String(file, "lastExtension", s.LastExtension);
+        s.HotkeysEnabled = Bool(file, "hotkeysEnabled", s.HotkeysEnabled);
+        s.AllowSimpleHotkeys = Bool(file, "allowSimpleHotkeys", s.AllowSimpleHotkeys);
+
+        if (file["hotkeys"] is JsonObject hotkeys)
+        {
+            var h = s.Hotkeys;
+            h.Capture = String(hotkeys, "capture", h.Capture);
+            h.CaptureAndCopy = String(hotkeys, "captureAndCopy", h.CaptureAndCopy);
+            h.Pin = String(hotkeys, "pin", h.Pin);
+            h.TogglePins = String(hotkeys, "togglePins", h.TogglePins);
+            h.ToggleClickThrough = String(hotkeys, "toggleClickThrough", h.ToggleClickThrough);
+            s._unknownHotkeys = Unknown(hotkeys, HotkeySettings.Actions);
+        }
+
+        var known = new Settings().Values();
+        s._unknown = Unknown(file, [.. known.Select(p => p.Key), "version", "hotkeys"]);
+        return s;
+    }
+
+    /// <summary>The file's text: <c>version</c>, the values that differ from the defaults, then the keys this build does not know.</summary>
+    public string ToJson()
+    {
+        var result = new JsonObject { ["version"] = CurrentVersion };
+        var defaults = new Settings().Values();
+        foreach (var (key, value) in Values())
+            if (!JsonNode.DeepEquals(value, defaults[key])) result[key] = value?.DeepClone();
+
+        var hotkeys = new JsonObject();
+        var standard = new HotkeySettings();
+        foreach (string action in HotkeySettings.Actions)
+            if (Hotkeys[action] != standard[action]) hotkeys[action] = Hotkeys[action];
+        foreach (var (key, value) in _unknownHotkeys) hotkeys[key] = value?.DeepClone();
+        if (hotkeys.Count > 0) result["hotkeys"] = hotkeys;
+
+        foreach (var (key, value) in _unknown) result[key] = value?.DeepClone();
+        return result.ToJsonString(WriteOptions);
+    }
+
+    /// <summary>An independent copy, unknown keys included.</summary>
+    public Settings Clone() => FromJson(ToJson());
+
+    // Every key except the version and the hotkeys, in the order of the spec's table.
+    private JsonObject Values() => new()
+    {
+        ["detectWindows"] = DetectWindows,
+        ["detectElements"] = DetectElements,
+        ["captureCursor"] = CaptureCursor,
+        ["cancelOnDeactivate"] = CancelOnDeactivate,
+        ["confirmOnEscape"] = ConfirmOnEscape,
+        ["selectionBorderWidth"] = SelectionBorderWidth,
+        ["showAnchors"] = ShowAnchors,
+        ["showKeyTips"] = ShowKeyTips,
+        ["maxHistoryRecords"] = MaxHistoryRecords,
+        ["maxHistoryAreas"] = MaxHistoryAreas,
+        ["playSoundOnCopy"] = PlaySoundOnCopy,
+        ["enterAction"] = ActionName(EnterAction),
+        ["doubleClickAction"] = ActionName(DoubleClickAction),
+        ["middleClickAction"] = ActionName(MiddleClickAction),
+        ["wheelChangesStrokeWidth"] = WheelChangesStrokeWidth,
+        ["colorFormats"] = new JsonArray([.. ColorFormats.Select(f => (JsonNode?)f)]),
+        ["uppercaseHex"] = UppercaseHex,
+        ["omitHexHash"] = OmitHexHash,
+        ["pinShadow"] = PinShadow,
+        ["pinDefaultOpacity"] = PinDefaultOpacity,
+        ["pinUseCapturePosition"] = PinUseCapturePosition,
+        ["pinZoomAtPointer"] = PinZoomAtPointer,
+        ["pinSmoothScaling"] = PinSmoothScaling,
+        ["pinOnAllSpaces"] = PinOnAllSpaces,
+        ["pinActivateOnCreate"] = PinActivateOnCreate,
+        ["maxRecoverableClosedPins"] = MaxRecoverableClosedPins,
+        ["thumbnailSize"] = ThumbnailSize,
+        ["textToImage"] = TextToImage,
+        ["neverPinFilePaths"] = NeverPinFilePaths,
+        ["textPinMargin"] = TextPinMargin,
+        ["textPinMaxWidth"] = TextPinMaxWidth,
+        ["textPinFontSize"] = TextPinFontSize,
+        ["autoBackup"] = AutoBackup,
+        ["imageQuality"] = ImageQuality,
+        ["fileNameTemplate"] = FileNameTemplate,
+        ["quickSaveFolder"] = QuickSaveFolder,
+        ["quickSaveNotification"] = QuickSaveNotification,
+        ["autoSave"] = AutoSave,
+        ["autoSaveFolder"] = AutoSaveFolder,
+        ["rememberLastExtension"] = RememberLastExtension,
+        ["lastExtension"] = LastExtension,
+        ["hotkeysEnabled"] = HotkeysEnabled,
+        ["allowSimpleHotkeys"] = AllowSimpleHotkeys,
+    };
+
+    // ---- Lenient reading ----
+
+    private static bool Bool(JsonObject o, string key, bool standard) =>
+        o[key] is JsonValue v && v.GetValueKind() is JsonValueKind.True or JsonValueKind.False ? v.GetValue<bool>() : standard;
+
+    /// <summary>A whole number, clamped into range. Anything else keeps the default.</summary>
+    private static int Int(JsonObject o, string key, int standard, int min, int max)
+    {
+        if (o[key] is not JsonValue v || v.GetValueKind() != JsonValueKind.Number) return standard;
+        double d = v.GetValue<double>();
+        if (!double.IsFinite(d) || d != Math.Floor(d)) return standard;
+        return (int)Math.Clamp(d, min, max);
+    }
+
+    private static string String(JsonObject o, string key, string standard) =>
+        o[key] is JsonValue v && v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : standard;
+
+    private static List<string> Strings(JsonObject o, string key, List<string> standard) =>
+        o[key] is JsonArray a
+            ? [.. a.OfType<JsonValue>().Where(v => v.GetValueKind() == JsonValueKind.String).Select(v => v.GetValue<string>())]
+            : standard;
+
+    private static CaptureAction Action(JsonObject o, string key, CaptureAction standard) =>
+        String(o, key, "") switch
+        {
+            "copy" => CaptureAction.Copy,
+            "pin" => CaptureAction.Pin,
+            "save" => CaptureAction.Save,
+            "quickSave" => CaptureAction.QuickSave,
+            "none" => CaptureAction.None,
+            _ => standard,
+        };
+
+    private static string ActionName(CaptureAction action) => action switch
+    {
+        CaptureAction.Pin => "pin",
+        CaptureAction.Save => "save",
+        CaptureAction.QuickSave => "quickSave",
+        CaptureAction.None => "none",
+        _ => "copy",
+    };
+
+    private static JsonObject Unknown(JsonObject o, IEnumerable<string> known)
+    {
+        var names = new HashSet<string>(known, StringComparer.Ordinal);
+        var rest = new JsonObject();
+        foreach (var (key, value) in o)
+            if (!names.Contains(key)) rest[key] = value?.DeepClone();
+        return rest;
+    }
+}
+
+/// <summary>Global hotkeys in the notation of <see cref="Hotkey"/>. An empty string means "not set".</summary>
+public sealed class HotkeySettings
+{
+    /// <summary>The action names used as keys in the file.</summary>
+    public static readonly string[] Actions = ["capture", "captureAndCopy", "pin", "togglePins", "toggleClickThrough"];
+
+    public string Capture { get; set; } = "F1";
+    public string CaptureAndCopy { get; set; } = "Mod+F1";
+    public string Pin { get; set; } = "F3";
+    public string TogglePins { get; set; } = "Shift+F3";
+
+    /// <summary>Toggles click-through for the pin under the pointer (spec 03 §3.3). Not set by default.</summary>
+    public string ToggleClickThrough { get; set; } = "";
+
+    /// <summary>The hotkey of an action, by its name in <see cref="Actions"/>.</summary>
+    public string this[string action]
+    {
+        get => action switch
+        {
+            "capture" => Capture,
+            "captureAndCopy" => CaptureAndCopy,
+            "pin" => Pin,
+            "togglePins" => TogglePins,
+            "toggleClickThrough" => ToggleClickThrough,
+            _ => throw new ArgumentOutOfRangeException(nameof(action)),
+        };
+        set
+        {
+            switch (action)
+            {
+                case "capture": Capture = value; break;
+                case "captureAndCopy": CaptureAndCopy = value; break;
+                case "pin": Pin = value; break;
+                case "togglePins": TogglePins = value; break;
+                case "toggleClickThrough": ToggleClickThrough = value; break;
+                default: throw new ArgumentOutOfRangeException(nameof(action));
+            }
+        }
+    }
+}
+
+/// <summary>What Enter, a double click or a middle click does with the selection (spec 05 §5.5).</summary>
+public enum CaptureAction
+{
+    Copy,
+    Pin,
+    Save,
+    QuickSave,
+    None,
+}
+
+/// <summary>Folder settings (spec 05 §5.5): "~" at the start is the user's home, environment variables are expanded.</summary>
+public static class SettingsFolder
+{
+    /// <param name="setting">The folder as written in the settings.</param>
+    /// <param name="home">The user's home folder.</param>
+    /// <param name="knownFolder">
+    /// Where Windows really keeps a well-known folder such as "Desktop" or "Pictures" (it can be
+    /// moved, to OneDrive for example), or null to use the plain path under the home folder.
+    /// </param>
+    public static string Resolve(string setting, string home, Func<string, string?>? knownFolder = null)
+    {
+        string path = Environment.ExpandEnvironmentVariables(setting.Trim());
+        if (path == "~" || path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal))
+        {
+            string rest = path.Length > 2 ? path[2..] : "";
+            string? known = rest.Length > 0 && rest.IndexOfAny(['/', '\\']) < 0 ? knownFolder?.Invoke(rest) : null;
+            path = known ?? Path.Combine(home, rest);
+        }
+        return Path.GetFullPath(path.Replace('/', Path.DirectorySeparatorChar));
+    }
+}

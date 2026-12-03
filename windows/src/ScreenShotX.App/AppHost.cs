@@ -1,0 +1,494 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using ScreenShotX.App.Capture;
+using ScreenShotX.App.Pin;
+using Windows.Win32.System.DataExchange;
+using Windows.Win32.UI.Input.KeyboardAndMouse;
+using Windows.Win32.UI.Shell;
+
+namespace ScreenShotX.App;
+
+/// <summary>
+/// The resident part of the app: a hidden top-level window that owns the tray icon,
+/// the global hotkeys and the command channel from later process launches, and
+/// dispatches every entry point to the same set of commands (spec 04 §4.1).
+/// </summary>
+internal sealed unsafe class AppHost : Win32Window
+{
+    public const string ClassName = "ScreenShotX.Host";
+
+    /// <summary>Tags our WM_COPYDATA payload so stray messages from other programs are ignored.</summary>
+    public const nuint CommandMagic = 0x53535832; // "SSX2"
+
+    private const uint TrayMessage = PInvoke.WM_APP + 1;
+    private const uint RunCommandsMessage = PInvoke.WM_APP + 2;
+    private const uint SettingsTouchedMessage = PInvoke.WM_APP + 3;
+    private const uint TrayIconId = 1;
+    private const nuint SettingsTimer = 1;
+    private const nuint FirstDelayTimer = 100;
+    private const int MenuSnip = 1, MenuExit = 2, MenuPaste = 3, MenuTogglePins = 4, MenuDisableHotkeys = 5, MenuPreferences = 6;
+    private const int ErrorHotkeyAlreadyRegistered = 1409;
+
+    /// <summary>Every global hotkey: where its key comes from in the settings, and the command it runs.</summary>
+    private static readonly (int Id, string Name, Func<HotkeySettings, string> Key, Command Command)[] HotkeyTable =
+    [
+        (1, Strings.MenuSnip, h => h.Capture, new CaptureCommand()),
+        (2, Strings.MenuPaste, h => h.Pin, new PinCommand()),
+        (3, Strings.MenuTogglePins, h => h.TogglePins, new PinsCommand(Toggle.Flip)),
+        (4, Strings.CommandSnipAndCopy, h => h.CaptureAndCopy, new CaptureCommand { Outputs = CaptureOutputs.Clipboard }),
+        (5, Strings.CommandClickThrough, h => h.ToggleClickThrough, new ClickThroughCommand()),
+    ];
+
+    private readonly CaptureSession _session = new();
+    private readonly Queue<(string Directory, string[] Args)> _pendingCommands = new();
+    private readonly Dictionary<nuint, Command> _delayed = new();
+    private readonly List<int> _registeredHotkeys = new();
+    private readonly uint _taskbarCreated;
+    private nuint _nextDelayTimer = FirstDelayTimer;
+    private HICON _icon;
+    private bool _trayAdded;
+
+    public AppHost()
+    {
+        // A message-only window would not receive broadcasts (taskbar re-creation,
+        // display changes), so this is an ordinary top-level window that is never shown.
+        Create(ClassName, Strings.AppName, WINDOW_STYLE.WS_POPUP, WINDOW_EX_STYLE.WS_EX_TOOLWINDOW, new RectI(0, 0, 0, 0));
+        _taskbarCreated = PInvoke.RegisterWindowMessage("TaskbarCreated");
+
+        SnipHistory.Directory = Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "snips");
+        _session.RegionsFile = Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "regions.txt");
+        _session.Prepare();
+        // Pins from the last run come back before anything else can add new ones (spec 06 §6.6).
+        // Beside the settings file, so a different settings file brings its own set of pins.
+        PinStore.Directory = Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "pins");
+        PinWindow.Annotate = pin => _session.StartForPin(pin);
+        int restored = PinStore.Restore();
+        if (restored > 0) Log.Info($"{restored} pins restored");
+        AddTrayIcon();
+        ApplyHotkeys(reportFailures: true);
+        ReportUnreadableSettings();
+
+        // Hand edits to the settings file take effect without a restart.
+        HWND handle = Handle;
+        AppSettings.Watch(() => PInvoke.PostMessage(handle, SettingsTouchedMessage, default, default));
+    }
+
+    public int Run()
+    {
+        while (PInvoke.GetMessage(out var msg, default, 0, 0).Value > 0)
+        {
+            // Tab, Enter and Esc in the preferences window work the way they do in any dialog.
+            var settings = SettingsWindow.CurrentHandle;
+            if (!settings.IsNull && PInvoke.IsDialogMessage(settings, &msg)) continue;
+            PInvoke.TranslateMessage(in msg);
+            PInvoke.DispatchMessage(in msg);
+        }
+        return 0;
+    }
+
+    protected override LRESULT OnMessage(uint msg, WPARAM wParam, LPARAM lParam)
+    {
+        switch (msg)
+        {
+            case PInvoke.WM_HOTKEY:
+                // Taken as early as possible: this is the start of the "trigger to ready" measurement.
+                long trigger = Stopwatch.GetTimestamp();
+                foreach (var entry in HotkeyTable)
+                    if (entry.Id == (int)wParam.Value) Execute(entry.Command, trigger);
+                return default;
+
+            case TrayMessage:
+                OnTrayMouse((uint)(lParam.Value & 0xFFFF));
+                return default;
+
+            case PInvoke.WM_COPYDATA:
+                return (LRESULT)(ReceiveCommands((COPYDATASTRUCT*)lParam.Value) ? 1 : 0);
+
+            case RunCommandsMessage:
+                while (_pendingCommands.TryDequeue(out var pending)) RunCommand(pending.Args, pending.Directory);
+                return default;
+
+            case SettingsTouchedMessage:
+                // Editors write a file in several steps; wait until it has settled.
+                PInvoke.SetTimer(Handle, SettingsTimer, 300, null);
+                return default;
+
+            case PInvoke.WM_TIMER:
+                OnTimer(wParam.Value);
+                return default;
+
+            case PInvoke.WM_DISPLAYCHANGE:
+            case PInvoke.WM_DPICHANGED:
+                // Rebuild immediately so the next capture never uses stale monitor geometry (spec 06 §6.2).
+                SnipHistory.Directory = Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "snips");
+        _session.RegionsFile = Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "regions.txt");
+        _session.Prepare();
+                return default;
+
+            case PInvoke.WM_SETTINGCHANGE:
+                // Covers scale-factor changes, which do not always raise WM_DISPLAYCHANGE.
+                if (!_session.IsActive) _session.Prepare();
+                break;
+
+            case PInvoke.WM_DESTROY:
+                // Clean up here, while the window handle the tray icon and hotkeys belong to is still valid.
+                Shutdown();
+                PInvoke.PostQuitMessage(0);
+                return default;
+
+            default:
+                if (msg == _taskbarCreated && _taskbarCreated != 0)
+                {
+                    // Explorer restarted and dropped every tray icon.
+                    _trayAdded = false;
+                    AddTrayIcon();
+                    return default;
+                }
+                break;
+        }
+        return Default(msg, wParam, lParam);
+    }
+
+    private void OnTimer(nuint id)
+    {
+        PInvoke.KillTimer(Handle, id);
+        if (id == SettingsTimer)
+        {
+            if (!AppSettings.ReloadIfChanged())
+            {
+                ReportUnreadableSettings();
+                return;
+            }
+            Log.Info("Settings file changed, reloaded");
+            ApplyHotkeys(reportFailures: true);
+        }
+        else if (_delayed.Remove(id, out var command))
+        {
+            Execute(command, Stopwatch.GetTimestamp());
+        }
+    }
+
+    // ---- Commands ----
+
+    /// <summary>Runs a command line once the message loop is running; used for the launch that starts the app.</summary>
+    public void Enqueue(string baseDirectory, string[] args)
+    {
+        _pendingCommands.Enqueue((baseDirectory, args));
+        PInvoke.PostMessage(Handle, RunCommandsMessage, default, default);
+    }
+
+    /// <summary>Runs a command given as words, the same form a command line takes (spec 04 §4.7).</summary>
+    public void RunCommand(string[] args, string baseDirectory)
+    {
+        // The sending process has checked the words already; this only fails for a stray message.
+        if (CommandLine.Parse(args, baseDirectory, out string? error) is not { Command: { } command })
+        {
+            if (error is not null) Log.Warn($"Command not understood: {error}");
+            return;
+        }
+        if (command is HelpCommand or VersionCommand) return;
+
+        if (command is CaptureCommand { DelaySeconds: > 0 } delayed)
+        {
+            nuint id = _nextDelayTimer++;
+            _delayed[id] = delayed with { DelaySeconds = 0 };
+            PInvoke.SetTimer(Handle, id, (uint)Math.Round(delayed.DelaySeconds * 1000), null);
+            return;
+        }
+        Execute(command, Stopwatch.GetTimestamp());
+    }
+
+    /// <summary>The single place every entry point ends up: hotkeys, tray, menu and command line.</summary>
+    private void Execute(Command command, long trigger)
+    {
+        // While a capture is in progress the app's own commands do nothing (spec 01 §1.12),
+        // except leaving.
+        if (_session.IsActive && command is not QuitCommand) return;
+
+        switch (command)
+        {
+            case CaptureCommand capture:
+                _session.Start(trigger, capture);
+                break;
+
+            case PinCommand { Text: { } text } pin:
+                // Given text is pinned as text, even when it looks like a colour (spec 04 §4.7).
+                PinWindow.CreateFromText(text, pin.Position, detectColor: false);
+                break;
+
+            case PinCommand { Files.Count: > 0 } pin:
+                PinWindow.CreateFromFiles(pin.Files, pin.Position);
+                break;
+
+            case PinCommand pin:
+                PinWindow.PasteOrRestore(Handle, pin.Position);
+                break;
+
+            case ClearGroupCommand:
+                // Windows has one group, so this is every pin, closed ones included.
+                PinWindow.DestroyAll();
+                Log.Info("All pins of the current group destroyed");
+                break;
+
+            case ClearHistoryCommand:
+                _session.ClearHistory();
+                break;
+
+            case PinsCommand pins:
+                PinWindow.SetAllVisible(pins.Visible switch
+                {
+                    Toggle.On => true,
+                    Toggle.Off => false,
+                    _ => PinWindow.AllHidden,
+                });
+                break;
+
+            case ClickThroughCommand:
+                PinWindow.ToggleClickThroughAtCursor();
+                break;
+
+            case HotkeysCommand hotkeys:
+                SetHotkeysEnabled(hotkeys.Enabled switch
+                {
+                    Toggle.On => true,
+                    Toggle.Off => false,
+                    _ => !AppSettings.Current.HotkeysEnabled,
+                });
+                break;
+
+            case PreferencesCommand:
+                OpenPreferences();
+                break;
+
+            case QuitCommand:
+                Destroy();
+                return;
+        }
+        UpdateTrayTip();
+    }
+
+    private bool ReceiveCommands(COPYDATASTRUCT* data)
+    {
+        if (data is null || data->dwData != CommandMagic) return false;
+
+        // The sender's working directory, for relative file paths, then the words, each ended by a
+        // NUL so that words containing line breaks (pin --text) arrive intact.
+        string text = new((char*)data->lpData, 0, (int)(data->cbData / sizeof(char)));
+        string[] words = text.Split('\0');
+        if (words.Length < 2) return false;
+
+        // The sending process is blocked until we return, so only queue here and run afterwards.
+        Enqueue(words[0], words[1..^1]);
+        return true;
+    }
+
+    private void OpenPreferences() => SettingsWindow.Open(() =>
+    {
+        SaveSettings();
+        ApplyHotkeys(reportFailures: true);
+    });
+
+    // ---- Hotkeys ----
+
+    /// <summary>Registers the hotkeys the settings ask for, replacing whatever was registered.</summary>
+    private void ApplyHotkeys(bool reportFailures)
+    {
+        foreach (int id in _registeredHotkeys) PInvoke.UnregisterHotKey(Handle, id);
+        _registeredHotkeys.Clear();
+
+        var settings = AppSettings.Current;
+        if (!settings.HotkeysEnabled)
+        {
+            Log.Info("Global hotkeys are disabled");
+            UpdateTrayTip();
+            return;
+        }
+
+        var problems = new List<string>();
+        foreach (var (id, name, keyOf, _) in HotkeyTable)
+        {
+            string text = keyOf(settings.Hotkeys);
+            if (string.IsNullOrWhiteSpace(text)) continue; // not set
+
+            if (!Hotkey.TryParse(text, out var hotkey) || !AppSettings.ToNative(hotkey, out var modifiers, out uint key))
+            {
+                problems.Add(string.Format(Strings.HotkeyInvalid, name, text));
+            }
+            else if (hotkey.IsSimple && !settings.AllowSimpleHotkeys)
+            {
+                problems.Add(string.Format(Strings.HotkeyTooSimple, name, hotkey.ToDisplayString()));
+            }
+            else if (PInvoke.RegisterHotKey(Handle, id, modifiers | HOT_KEY_MODIFIERS.MOD_NOREPEAT, key))
+            {
+                _registeredHotkeys.Add(id);
+            }
+            else
+            {
+                int error = Marshal.GetLastPInvokeError();
+                problems.Add(string.Format(error == ErrorHotkeyAlreadyRegistered ? Strings.HotkeyInUse : Strings.HotkeyFailedOther, name, hotkey.ToDisplayString()));
+                Log.Warn($"Hotkey {hotkey} could not be registered, error {error}");
+            }
+        }
+        Log.Info($"{_registeredHotkeys.Count} global hotkeys registered, {problems.Count} problems");
+
+        UpdateTrayTip();
+        // A failed registration must be reported with its reason, never silently (spec 04 §4.2).
+        if (reportFailures && problems.Count > 0)
+            Notify(Strings.HotkeyFailedTitle, string.Join("\n", problems) + "\n" + Strings.HotkeyFailedHint, warning: true);
+    }
+
+    private void SetHotkeysEnabled(bool enabled)
+    {
+        if (AppSettings.Current.HotkeysEnabled == enabled) return;
+        AppSettings.Current.HotkeysEnabled = enabled;
+        SaveSettings();
+        ApplyHotkeys(reportFailures: enabled);
+    }
+
+    /// <summary>The key currently registered for a hotkey, or null.</summary>
+    private string? ActiveKey(int id) =>
+        _registeredHotkeys.Contains(id) && Hotkey.TryParse(HotkeyTable.First(h => h.Id == id).Key(AppSettings.Current.Hotkeys), out var hotkey)
+            ? hotkey.ToDisplayString()
+            : null;
+
+    /// <summary>Writes the settings; when that fails the user is told why (spec 05 §5.5).</summary>
+    private void SaveSettings()
+    {
+        if (AppSettings.Save()) return;
+        if (AppSettings.Unreadable) ReportUnreadableSettings();
+        else Notify(Strings.SettingsNotWritableTitle, Strings.SettingsNotWritable, warning: true);
+    }
+
+    /// <summary>A settings file that cannot be parsed is reported, and left alone until it is fixed (spec 05 §5.5).</summary>
+    private void ReportUnreadableSettings()
+    {
+        if (AppSettings.Unreadable) Notify(Strings.SettingsUnreadableTitle, Strings.SettingsUnreadable, warning: true);
+    }
+
+    // ---- Tray ----
+
+    private void AddTrayIcon()
+    {
+        if (_icon.IsNull)
+            _icon = TrayIcon.Create(PInvoke.GetSystemMetrics(SYSTEM_METRICS_INDEX.SM_CXSMICON));
+
+        var data = NewIconData();
+        data.uFlags = NOTIFY_ICON_DATA_FLAGS.NIF_MESSAGE | NOTIFY_ICON_DATA_FLAGS.NIF_ICON | NOTIFY_ICON_DATA_FLAGS.NIF_TIP;
+        data.uCallbackMessage = TrayMessage;
+        data.hIcon = _icon;
+        data.szTip = TipText();
+
+        _trayAdded = PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_ADD, in data);
+        if (!_trayAdded) Log.Warn("Tray icon could not be added");
+    }
+
+    /// <summary>Version, the current capture and paste keys, and the number of pins (spec 04 §4.5).</summary>
+    private string TipText()
+    {
+        string version = typeof(AppHost).Assembly.GetName().Version?.ToString(3) ?? "";
+        string tip = $"{Strings.AppName} {version}\n" +
+                     $"{Strings.MenuSnip}: {ActiveKey(1) ?? Strings.TipNoHotkey}\n" +
+                     $"{Strings.MenuPaste}: {ActiveKey(2) ?? Strings.TipNoHotkey}\n" +
+                     string.Format(Strings.TipPinCount, PinWindow.All.Count);
+        return tip.Length > 127 ? tip[..127] : tip;
+    }
+
+    private void UpdateTrayTip()
+    {
+        if (!_trayAdded) return;
+        var data = NewIconData();
+        data.uFlags = NOTIFY_ICON_DATA_FLAGS.NIF_TIP;
+        data.szTip = TipText();
+        PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_MODIFY, in data);
+    }
+
+    private void Notify(string title, string text, bool warning)
+    {
+        if (!_trayAdded) return;
+        var data = NewIconData();
+        data.uFlags = NOTIFY_ICON_DATA_FLAGS.NIF_INFO;
+        data.dwInfoFlags = warning ? NOTIFY_ICON_INFOTIP_FLAGS.NIIF_WARNING : NOTIFY_ICON_INFOTIP_FLAGS.NIIF_INFO;
+        data.szInfoTitle = title;
+        data.szInfo = text.Length > 255 ? text[..255] : text;
+        PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_MODIFY, in data);
+    }
+
+    private NOTIFYICONDATAW NewIconData() => new()
+    {
+        cbSize = (uint)sizeof(NOTIFYICONDATAW),
+        hWnd = Handle,
+        uID = TrayIconId,
+    };
+
+    private void OnTrayMouse(uint mouseMessage)
+    {
+        long trigger = Stopwatch.GetTimestamp();
+        switch (mouseMessage)
+        {
+            case PInvoke.WM_LBUTTONUP:
+                // Clicking the tray icon during a capture force-ends it: an exit that does
+                // not depend on the capture windows themselves (spec 01 §1.12).
+                if (_session.IsActive) _session.Cancel("tray icon clicked");
+                else Execute(new CaptureCommand(), trigger);
+                break;
+
+            case PInvoke.WM_MBUTTONUP:
+                // Middle click pastes (spec 04 §4.5).
+                Execute(new PinCommand(), trigger);
+                break;
+
+            case PInvoke.WM_RBUTTONUP:
+                if (_session.IsActive) _session.Cancel("tray icon clicked");
+                ShowMenu();
+                break;
+        }
+    }
+
+    private void ShowMenu()
+    {
+        var menu = PInvoke.CreatePopupMenu();
+        string Label(string text, int hotkeyId) => ActiveKey(hotkeyId) is { } key ? $"{text}\t{key}" : text;
+        PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuSnip, Label(Strings.MenuSnip, 1));
+        PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuPaste, Label(Strings.MenuPaste, 2));
+        PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuTogglePins, Label(Strings.MenuTogglePins, 3));
+        PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
+        PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING | (AppSettings.Current.HotkeysEnabled ? 0 : MENU_ITEM_FLAGS.MF_CHECKED),
+            MenuDisableHotkeys, Strings.MenuDisableHotkeys);
+        PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuPreferences, Strings.MenuPreferences);
+        PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
+        PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuExit, Strings.MenuExit);
+
+        // The menu only dismisses on an outside click if its owner is the foreground window.
+        PInvoke.SetForegroundWindow(Handle);
+        PInvoke.GetCursorPos(out var pt);
+        uint flags = (uint)(TRACK_POPUP_MENU_FLAGS.TPM_RETURNCMD | TRACK_POPUP_MENU_FLAGS.TPM_RIGHTBUTTON | TRACK_POPUP_MENU_FLAGS.TPM_NONOTIFY);
+        int chosen = PInvoke.TrackPopupMenuEx(menu, flags, pt.X, pt.Y, Handle, null).Value;
+        PInvoke.DestroyMenu(menu);
+
+        Command? command = chosen switch
+        {
+            MenuSnip => new CaptureCommand(),
+            MenuPaste => new PinCommand(),
+            MenuTogglePins => new PinsCommand(Toggle.Flip),
+            MenuDisableHotkeys => new HotkeysCommand(Toggle.Flip),
+            MenuPreferences => new PreferencesCommand(),
+            MenuExit => new QuitCommand(),
+            _ => null,
+        };
+        if (command is not null) Execute(command, Stopwatch.GetTimestamp());
+    }
+
+    private void Shutdown()
+    {
+        _session.Cancel("exiting");
+        SettingsWindow.CloseIfOpen();
+        // Closed pins are destroyed; the rest stay on disk for the next start (spec 03 §3.4).
+        PinWindow.ShutDown();
+        foreach (int id in _registeredHotkeys) PInvoke.UnregisterHotKey(Handle, id);
+
+        var data = NewIconData();
+        PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_DELETE, in data);
+        if (!_icon.IsNull) PInvoke.DestroyIcon(_icon);
+        Log.Info("Exited");
+    }
+}

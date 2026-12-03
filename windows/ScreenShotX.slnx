@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ScreenShotX.App/ScreenShotX.App.csproj" />
+    <Project Path="src/ScreenShotX.Core/ScreenShotX.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ScreenShotX.Core.Tests/ScreenShotX.Core.Tests.csproj" />
+  </Folder>
+</Solution>

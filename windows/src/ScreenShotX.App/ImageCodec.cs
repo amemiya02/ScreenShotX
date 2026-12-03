@@ -1,0 +1,140 @@
+using Windows.Win32.Graphics.Imaging;
+using Windows.Win32.System.Com;
+
+namespace ScreenShotX.App;
+
+/// <summary>
+/// Reading and writing image files with the Windows Imaging Component, so every format the
+/// system has a codec for can be pinned, and captures can be saved as PNG, JPEG or BMP.
+/// Images are top-down BGRA buffers, 4 bytes per pixel.
+/// </summary>
+internal static unsafe class ImageCodec
+{
+    private const uint GenericWrite = 0x40000000;
+
+    /// <summary>Extensions the save dialog offers, lower case with the dot. The first is the default.</summary>
+    public static readonly string[] SaveExtensions = [".png", ".jpg", ".bmp"];
+
+    /// <summary>
+    /// Loads an image file. Transparent areas are blended onto white, because pins are opaque
+    /// for now. Returns null if the file is not an image the system can decode.
+    /// </summary>
+    public static byte[]? Load(string path, out int width, out int height)
+    {
+        width = height = 0;
+        IWICImagingFactory* factory = null;
+        IWICBitmapDecoder* decoder = null;
+        IWICBitmapFrameDecode* frame = null;
+        IWICFormatConverter* converter = null;
+        try
+        {
+            factory = CreateFactory();
+            fixed (char* name = path)
+                decoder = factory->CreateDecoderFromFilename(name, null, GENERIC_ACCESS_RIGHTS.GENERIC_READ, WICDecodeOptions.WICDecodeMetadataCacheOnDemand);
+            decoder->GetFrame(0, &frame);
+            factory->CreateFormatConverter(&converter);
+            Guid format = PInvoke.GUID_WICPixelFormat32bppBGRA;
+            converter->Initialize((IWICBitmapSource*)frame, &format, WICBitmapDitherType.WICBitmapDitherTypeNone, null, 0, WICBitmapPaletteType.WICBitmapPaletteTypeCustom);
+
+            uint w, h;
+            converter->GetSize(&w, &h);
+            // Refuse absurd sizes instead of trying to allocate them.
+            if (w == 0 || h == 0 || (ulong)w * h > 400_000_000) return null;
+
+            var pixels = new byte[checked((int)(w * h * 4))];
+            fixed (byte* p = pixels)
+                converter->CopyPixels(null, w * 4, (uint)pixels.Length, p);
+
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                int a = pixels[i + 3];
+                if (a == 255) continue;
+                pixels[i] = (byte)((pixels[i] * a + 255 * (255 - a)) / 255);
+                pixels[i + 1] = (byte)((pixels[i + 1] * a + 255 * (255 - a)) / 255);
+                pixels[i + 2] = (byte)((pixels[i + 2] * a + 255 * (255 - a)) / 255);
+                pixels[i + 3] = 255;
+            }
+            width = (int)w;
+            height = (int)h;
+            return pixels;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Image could not be decoded: {ex.GetType().Name} 0x{ex.HResult:X8}");
+            return null;
+        }
+        finally
+        {
+            if (converter is not null) converter->Release();
+            if (frame is not null) frame->Release();
+            if (decoder is not null) decoder->Release();
+            if (factory is not null) factory->Release();
+        }
+    }
+
+    /// <summary>
+    /// Writes an opaque image; the format follows the file extension (PNG when it is not one we
+    /// write). Throws on failure.
+    /// </summary>
+    public static void Save(string path, byte[] bgra, int width, int height)
+    {
+        string extension = Path.GetExtension(path).ToLowerInvariant();
+        if (extension is not (".jpg" or ".jpeg" or ".bmp"))
+        {
+            PngWriter.Write(path, bgra, width, height);
+            return;
+        }
+
+        // Neither format keeps transparency: write three bytes per pixel.
+        int stride = (width * 3 + 3) & ~3;
+        var bgr = new byte[stride * height];
+        for (int y = 0; y < height; y++)
+        {
+            int from = y * width * 4, to = y * stride;
+            for (int x = 0; x < width; x++, from += 4, to += 3)
+            {
+                bgr[to] = bgra[from];
+                bgr[to + 1] = bgra[from + 1];
+                bgr[to + 2] = bgra[from + 2];
+            }
+        }
+
+        IWICImagingFactory* factory = null;
+        IWICStream* stream = null;
+        IWICBitmapEncoder* encoder = null;
+        IWICBitmapFrameEncode* frame = null;
+        try
+        {
+            factory = CreateFactory();
+            factory->CreateStream(&stream);
+            fixed (char* name = path) stream->InitializeFromFilename(name, GenericWrite);
+
+            Guid container = extension == ".bmp" ? PInvoke.GUID_ContainerFormatBmp : PInvoke.GUID_ContainerFormatJpeg;
+            encoder = factory->CreateEncoder(&container, null);
+            encoder->Initialize((IStream*)stream, WICBitmapEncoderCacheOption.WICBitmapEncoderNoCache);
+            encoder->CreateNewFrame(&frame, null);
+            frame->Initialize(null);
+            frame->SetSize((uint)width, (uint)height);
+            Guid format = PInvoke.GUID_WICPixelFormat24bppBGR;
+            frame->SetPixelFormat(&format);
+            fixed (byte* p = bgr) frame->WritePixels((uint)height, (uint)stride, (uint)bgr.Length, p);
+            frame->Commit();
+            encoder->Commit();
+        }
+        finally
+        {
+            if (frame is not null) frame->Release();
+            if (encoder is not null) encoder->Release();
+            if (stream is not null) stream->Release();
+            if (factory is not null) factory->Release();
+        }
+    }
+
+    private static IWICImagingFactory* CreateFactory()
+    {
+        Guid clsid = PInvoke.CLSID_WICImagingFactory, iid = IWICImagingFactory.IID_Guid;
+        IWICImagingFactory* factory;
+        PInvoke.CoCreateInstance(&clsid, null, CLSCTX.CLSCTX_INPROC_SERVER, &iid, (void**)&factory).ThrowOnFailure();
+        return factory;
+    }
+}
