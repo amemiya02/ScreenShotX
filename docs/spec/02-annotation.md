@@ -120,4 +120,14 @@ Pro extensions:
 ## 2.7 ScreenShotX choices
 
 - [decision] Re-editing is built into the data model from the start (each annotation is an addressable object), rather than relying on "undo then redo". Whether the UI exposes it depends on priority, but the model takes on no debt here.
-- [decision] Annotation data is described in platform-independent JSON, with one schema shared by both platforms; capture history replay rebuilds annotations from it.
+- [decision] Annotation data is described in platform-independent JSON, with one schema shared by both platforms; capture history replay rebuilds annotations from it. The schema is not written yet; until it is, neither platform stores annotations.
+
+Windows, provisional until the reference product's toolbar has been observed there: [decision]
+
+- Buttons, left to right: rectangle, ellipse, line, arrow, pencil, marker, mosaic, blur, text, undo, redo, close, pin, save, copy. Each shape has its own button for now.
+- Position: below the selection, right-aligned with it; above the selection if there is no room below; inside the selection's bottom-right corner if there is no room above either. It never leaves the screen that holds the selection's bottom-right corner, and it is hidden while the selection is being dragged or resized.
+- With a tool selected, dragging inside the selection draws; the selection's edges and anchors can still be dragged. Clicking the selected tool again leaves editing.
+- The second row holds eight preset swatches and the current stroke size as a number.
+- The marker is a freehand stroke five times the current stroke size at 40 % opacity.
+- Mosaic and blur have the rectangle mode only. Mosaic blocks are 10 × the primary screen's scale factor and aligned to the origin of the whole desktop, so the same spot looks the same however the rectangle is drawn. Blur has a fixed strength (radius 6 × scale factor).
+- Text is typed into a native edit box so that input methods work; a click outside it or a right click ends typing.

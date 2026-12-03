@@ -236,3 +236,16 @@ See [05-settings-output.md](05-settings-output.md). Points that matter at captur
 - The capture screen must sit above the system taskbar. When the target is a full-screen program (such as a running slide show) it must still get input focus. On macOS, capture must work when both the menu bar and the Dock are set to auto-hide. [changelog] The capture screen must also cover the macOS menu bar and the Dock. [decision] The reference product does this on macOS. [observed macOS 2.11.3]
 - When the target is a full-screen web video, pressing Esc after capturing must not take the video out of full screen. [changelog]
 - Capture can also be done with a finger on a touch screen. [changelog]
+
+## 1.13 ScreenShotX choices on Windows
+
+What the reference product's capture screen looks like on Windows is recorded in [../observations/windows-reference-2.11.3.md](../observations/windows-reference-2.11.3.md). [observed Windows 2.11.3]
+
+- [decision] Sizes (border width, anchor size, magnifier cells and zoom) follow those observations, multiplied by the scale factor of the screen. The theme color is our own.
+- [decision] The key hints must not cover the size label; when they would, the hints move.
+- [decision] `R` / `Shift+R`: regions that are not entirely on the current screens are skipped, stepping wraps around, and the list survives a restart. Its length is `maxHistoryAreas`.
+- [decision] `V` copies the selection size as `width × height` in physical pixels (for example `301 × 201`) and the capture goes on. The reference product's text format, and whether it ends the capture, [to verify].
+- [decision] The magnifier is shown for as long as Alt is held, also with a selection and while annotating; releasing Alt returns to the automatic rules. "Tap Alt to toggle guide lines" is not implemented.
+- [decision] While the pointer layer is shown it is part of the picture: the output, the magnifier, color picking and mosaic all see it. If no pointer was visible when the screen was frozen, the keys do nothing.
+- [decision] History replay: `,` goes to older records, `.` to newer ones, and past the newest back to the screen as it is now, without a selection. A record comes back as the whole frozen screen of that capture with its selection; the selection can be changed, annotations drawn and the result output again. Annotations are not stored with a record yet (see 2.7). Outputting a replayed capture adds no record. Records made with a different arrangement of screens are skipped. Captures that show no UI (preset region plus output) are not recorded.
+- [decision] The on-disk format of the capture history and of the region list is each platform's own; they are not exchanged between platforms.

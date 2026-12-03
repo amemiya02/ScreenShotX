@@ -207,4 +207,57 @@ The full logic of the pin key is presumably: if there is a closed, recoverable p
 
 ## 3.9 ScreenShotX choices
 
-- [decision] Pins are persisted as a public JSON manifest plus standard image files, with the same format on both platforms, for easy migration and backup; no private container format.
+- [decision] Pins are persisted as a public JSON manifest plus standard image files, with the same format on both platforms, for easy migration and backup; no private container format. The format is in 3.10.
+- [decision] Windows: content pinned from the clipboard, from given text or from image files has no "original position"; the pin is centered on the screen the pointer is on. Several files pinned at once are offset from each other by 24 × scale factor down and to the right. The reference product's default position on Windows [to verify].
+- [decision] Windows: an image file with an alpha channel is pinned on a white background for now (background mode is Pro, see 3.3).
+- [decision] Windows: grayscale (`5`) and invert (`6`) are available without tiers. Like rotating and flipping, they change the pin's image itself, so copying or saving afterwards gives the processed image.
+- [decision] Windows: in thumbnail mode the pin shrinks to a square that shows the part of the image around the double-clicked point, and that part does not move on screen; leaving thumbnail mode puts the window back. Zooming or replacing the image leaves thumbnail mode first.
+- [decision] Windows: a dragged pin snaps to other pins, to other programs' windows and to screen edges, separately in each direction, to the nearest edge within reach.
+- [decision] Click-through can be toggled by the global hotkey (not set by default), by the command `click-through` (4.7) and from the pin's context menu.
+- [decision] Windows: when the clipboard holds several formats, the order is image → text (a color value becomes a color card, anything else is rendered as an image) → files. HTML is not rendered yet and is treated as plain text.
+- [decision] Windows: a color card is a block of the color with two lines of text below it, the HEX and the RGB form. The source text kept with the pin is the text the user copied.
+- [decision] Windows: annotating a pin (Space) reuses the capture screen. The pin is shown at 100 % size and fully opaque where it is (or in the middle of the pointer's screen if it does not fit there), the rest of the screen is frozen and dimmed, and the toolbar is the capture toolbar. The area cannot be moved or resized. Enter or the toolbar's pin button writes the annotated image back into the pin, which keeps its position, zoom and opacity; Esc or a right click drops the annotations. A pin whose image is larger than the whole desktop cannot be annotated. How the reference product annotates a pin in place on Windows [to verify].
+
+## 3.10 Pin manifest format
+
+[decision] One format for both platforms. The pins folder holds `manifest.json` and one PNG per pin. The manifest is rewritten on every change of state (create, move, zoom, close, destroy …), atomically.
+
+```json
+{
+  "version": 1,
+  "currentGroup": "Default",
+  "groups": ["Default"],
+  "allHidden": false,
+  "pins": [
+    {
+      "id": "6F9619FF-8B86-D011-B42D-00C04FC964FF",
+      "kind": "image",
+      "imageFile": "6F9619FF-8B86-D011-B42D-00C04FC964FF.png",
+      "origin": [660, 340],
+      "baseSize": [400, 300],
+      "zoom": 1,
+      "opacity": 100,
+      "quarterTurns": 0,
+      "flippedHorizontally": false,
+      "flippedVertically": false,
+      "shadow": true,
+      "smoothScaling": true,
+      "clickThrough": false,
+      "thumbnail": false,
+      "sourceText": "only for pins made from text",
+      "group": "Default"
+    }
+  ]
+}
+```
+
+- `pins` is ordered back to front; the last one is on top.
+- Required per pin: `id`, `imageFile`, `origin`, `baseSize`. Everything else has the default shown above (`sourceText` has none). An entry that cannot be read is skipped without failing the whole manifest. Unknown keys are ignored when reading.
+- `id` is a UUID in its usual text form. `imageFile` is a file name inside the pins folder; a reader must not follow a path out of that folder.
+- `kind` is `image`, `text` or `color`.
+- `origin` is `[x, y]` of the pin's top-left corner and `baseSize` is `[width, height]` at 100 % zoom before rotation, both in the writing platform's screen units: points on macOS, physical pixels on Windows. The manifest does not promise the same place on another machine or platform; a reader moves a pin that would be off screen back onto a screen.
+- `zoom` is a factor (1 is 100 %). `opacity` is a percentage, 10–100.
+- `quarterTurns` (clockwise, 0–3), `flippedHorizontally` and `flippedVertically` are applied to the image file when the pin is shown. A platform may instead apply an operation to the image file itself and write 0 / false; Windows does. A reader must honor these fields either way. The image is turned first and flipped after.
+- `thumbnail` says the pin is in thumbnail mode.
+- Closed pins are not in the manifest and so do not survive quitting. Destroying a pin deletes its image file.
+- An entry whose image is missing or damaged stays in the manifest and no file is deleted. A manifest that cannot be parsed is kept aside, not overwritten.

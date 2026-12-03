@@ -34,9 +34,10 @@ What has not been done and will not be done: loading the reference product's exe
 | [spec/06-nonfunctional.md](spec/06-nonfunctional.md) | Performance targets, multiple displays and DPI, permissions, data storage |
 | [observation-checklist.md](observation-checklist.md) | Items that still need hands-on observation (maintained by the macOS line) |
 | [observations/macos-reference-2.11.3.md](observations/macos-reference-2.11.3.md) | First-hand observation log of the reference product 2.11.3 on macOS |
+| [observations/windows-reference-2.11.3.md](observations/windows-reference-2.11.3.md) | First-hand observation log of the reference product 2.11.3 on Windows (capture screen, initial state only) |
 | [platform/macos.md](platform/macos.md) | macOS tech stack, toolchain and milestones |
 | [platform/macos-manual-test.md](platform/macos-manual-test.md) | Hands-on test pass for the macOS app |
-| [platform/windows.md](platform/windows.md) | Windows tech stack, milestones and handover guide |
+| [platform/windows.md](platform/windows.md) | Windows tech stack, state and milestones |
 
 Working rules and the split between the two development lines are in `AGENTS.md` at the repository root.
 

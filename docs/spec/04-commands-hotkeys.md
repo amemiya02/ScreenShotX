@@ -220,4 +220,10 @@ Rules:
 - A capture with a preset region and at least one output target completes without showing any UI.
 - `--text` always pins the text as text, even when it looks like a color value. Color detection applies to clipboard content only.
 - Exit codes: 0 when the command was accepted, 2 for a usage error. When the app is not running, the invocation starts it and then performs the command; `quit` with nothing running exits 0.
-- Not implemented yet on either platform: active-window region, custom capture dialog, print, run an external command, wait for annotation, group commands, whiteboard, color picking as a command, a blocking option.
+- [decision] Windows measures in physical pixels of the virtual screen instead of logical units: with screens at different scale factors there is no single logical coordinate space. Whole numbers only.
+- [decision] `click-through`: with a pin under the pointer, toggle click-through on that pin; otherwise turn click-through off on every pin. Implemented on Windows; macOS has to follow.
+- [decision] Windows: `capture --window` presets the region to the active window. `--config PATH` before the command, on the invocation that starts the app, names the config file to use; the pins, history and other data live next to it.
+- [decision] Only a preset region: the capture screen opens with that region selected. Only output targets: the capture screen opens and the output runs as soon as a selection is confirmed.
+- [decision] Windows: exit code 1 when an instance is running but the command could not be handed to it. `--config` given while an instance is already running is ignored, with a note on the console.
+- [decision] Relative paths in `file:PATH` and `--file` are taken from the caller's working directory, not the running app's.
+- Not implemented yet on either platform: active-window region (macOS), custom capture dialog, print, run an external command, wait for annotation, group commands, whiteboard, color picking as a command, a blocking option.

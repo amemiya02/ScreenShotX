@@ -165,3 +165,103 @@ On macOS the Control page has three sub-pages: Global Hotkeys (defaults in 04, 4
 - Content the app itself writes to the clipboard must not be mishandled by its own "pin duplicate check" or clipboard monitoring. [decision]
 - Copying a color value writes text.
 - When a pin was made from text, the original text can be copied back.
+
+## 5.5 Config file format
+
+[decision] This is the one format both platforms read and write. The file is `settings.json`, UTF-8, a single flat JSON object. Windows implements it as written here; macOS still writes hotkeys in an older, macOS-only form (an object with a key code) and has to follow.
+
+Rules:
+
+- `version` is always written; it is 1.
+- A missing key takes its default. A value of the wrong type or out of range takes its default or is clamped; it never makes the whole file unreadable.
+- A writer may leave out values that equal the default.
+- Keys a platform does not know or does not implement yet are kept as they are when that platform rewrites the file. A file can then move between platforms and versions without losing settings.
+- A file that cannot be parsed is reported and left alone, never replaced with defaults. If the file cannot be written, the user is told.
+- Windows: the file may contain comments and trailing commas, and a change made to it while the app is running takes effect without a restart. [decision]
+
+Keys and defaults:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `version` | `1` | Format version |
+| `detectWindows` | `true` | Highlight the window under the pointer |
+| `detectElements` | `false` | Also detect UI elements inside windows |
+| `captureCursor` | `false` | Show the captured pointer layer by default |
+| `cancelOnDeactivate` | `true` | Cancel the capture when another program is activated |
+| `confirmOnEscape` | `false` | Ask before Esc discards annotations |
+| `selectionBorderWidth` | `2` | 1–10 |
+| `showAnchors` | `true` | |
+| `showKeyTips` | `true` | The key hints on the capture screen |
+| `maxHistoryRecords` | `20` | 0–1000, capture history |
+| `maxHistoryAreas` | `8` | 1–100, regions remembered for `R` |
+| `playSoundOnCopy` | `false` | |
+| `enterAction` | `"copy"` | What Enter does in capture: `copy`, `pin`, `save`, `quickSave`, `none` |
+| `doubleClickAction` | `"copy"` | Left double-click inside the selection, same values |
+| `middleClickAction` | `"pin"` | Middle click inside the selection, same values |
+| `wheelChangesStrokeWidth` | `true` | |
+| `colorFormats` | `["rgb", "hex"]` | The formats Shift cycles through in the magnifier |
+| `uppercaseHex` | `false` | |
+| `omitHexHash` | `false` | |
+| `pinShadow` | `true` | |
+| `pinDefaultOpacity` | `100` | Percent, 10–100 |
+| `pinUseCapturePosition` | `true` | |
+| `pinZoomAtPointer` | `true` | |
+| `pinSmoothScaling` | `true` | |
+| `pinOnAllSpaces` | `true` | macOS only |
+| `pinActivateOnCreate` | `true` | |
+| `maxRecoverableClosedPins` | `1` | 0–100 |
+| `thumbnailSize` | `50` | 1–500, in logical units |
+| `textToImage` | `true` | Pin copied text as an image |
+| `neverPinFilePaths` | `true` | |
+| `textPinMargin` | `10` | 0–200 |
+| `textPinMaxWidth` | `600` | 50–10000 |
+| `textPinFontSize` | `13` | 6–200 |
+| `autoBackup` | `true` | |
+| `imageQuality` | `-1` | -1 lets the encoder choose, otherwise 0–100 |
+| `fileNameTemplate` | `"ScreenShotX_$yyyy-MM-dd_HH-mm-ss$.png"` | See below |
+| `quickSaveFolder` | `"~/Desktop"` | See below |
+| `quickSaveNotification` | `true` | |
+| `autoSave` | `false` | Save every successful capture as well |
+| `autoSaveFolder` | `"~/Pictures"` | |
+| `rememberLastExtension` | `true` | |
+| `lastExtension` | `"png"` | |
+| `hotkeys` | see below | Global hotkeys |
+| `hotkeysEnabled` | `true` | |
+| `allowSimpleHotkeys` | `false` | Allow plain letters and the like as global hotkeys |
+
+Hotkeys:
+
+```json
+"hotkeys": {
+  "capture": "F1",
+  "captureAndCopy": "Mod+F1",
+  "pin": "F3",
+  "togglePins": "Shift+F3",
+  "toggleClickThrough": ""
+}
+```
+
+- A hotkey is text: zero or more modifiers and one key, joined with `+`, case-insensitive. An empty string means "not set". An action missing from the object takes its default.
+- Modifiers: `Mod` (⌘ on macOS, Ctrl on Windows), `Ctrl` (⌃ on macOS; the same key as `Mod` on Windows), `Alt` (⌥ on macOS), `Shift`, `Meta` (the Windows key; the same key as `Mod` on macOS). Writers use `Mod` for the primary modifier, so a file means the same thing on both platforms.
+- Keys: `A`–`Z`, `0`–`9`, `F1`–`F24`, `PrintScreen`, `Space`, `Tab`, `Enter`, `Esc`, `Backspace`, `Delete`, `Insert`, `Home`, `End`, `PageUp`, `PageDown`, `Left`, `Right`, `Up`, `Down`, `Pause`, `Plus` (numeric keypad), and the punctuation keys `` , . / ; ' [ ] \ - = ` ``. A name stands for the physical key that carries it on a US keyboard.
+- A hotkey a platform cannot register (a key it does not have) is kept in the file and reported, not removed.
+
+Folders: `~` at the start stands for the user's home folder. On Windows environment variables such as `%USERPROFILE%` are expanded too. A folder that does not exist is created when first used.
+
+File name template:
+
+- Text between two `$` is a date pattern: `yyyy` `yy` year, `MM` `M` month, `dd` `d` day, `HH` `H` hour (24 h), `mm` `m` minute, `ss` `s` second, `SSS` millisecond. Any other character in the pattern stands for itself. A `$` without a partner is ordinary text.
+- `%title%` is the title of the window that was active when the capture started, with characters that cannot be used in a file name removed and at most 120 characters kept.
+- The template includes the extension, and the extension chooses the format. Without a known extension `.png` is added and the file is written as PNG. Characters that cannot be used in a file name are removed from the whole name, not only from the title.
+- When a file of that name exists, ` (2)`, ` (3)` … is added before the extension.
+
+## 5.6 The preferences window on Windows
+
+[decision] Windows only, until it is brought in line with section 5.1.
+
+- One page with the settings that are implemented, no tabs. Settings that are not implemented do not appear.
+- Changes take effect and are saved together when OK is pressed. Cancel, Esc and closing the window drop them. "Restore defaults" only resets the controls in the window; it also needs OK.
+- There is one window at most; the `preferences` command brings an existing one to the front.
+- The window has a button that opens the config file. Whatever is in the file but not in the window is kept when saving.
+- "Start with Windows" is not stored in the config file but registered with the system (the current user's startup entries): it belongs to this machine and this copy of the program. Starting as administrator is not offered.
+- A hotkey the entry field cannot show (one with the Windows key, for example) keeps its value as long as the user does not change that field.
