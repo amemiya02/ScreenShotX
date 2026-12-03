@@ -3,7 +3,7 @@ namespace ScreenShotX.App;
 /// <summary>Labels of the preferences rows for the capture and pin settings.</summary>
 internal static partial class Strings
 {
-    public static string SettingsDetectElements => Lang.T("Detect interface elements when a capture starts (Tab switches)", "截图开始时检测界面元素（Tab 切换）");
+    public static string SettingsDetectElements => Lang.T("Detect interface elements first (Tab switches)", "截图开始时检测界面元素（Tab 切换）");
     public static string SettingsCrossLinesOnStart => Lang.T("Show the cross lines when a capture starts", "截图开始时显示十字辅助线");
     public static string SettingsCrossLinesDisabled => Lang.T("Tapping Alt does not toggle the cross lines", "轻按 Alt 不切换十字辅助线");
     public static string SettingsPinBackground => Lang.T("Transparent background", "透明图片的背景");

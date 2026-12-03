@@ -72,7 +72,7 @@ internal static partial class Strings
 
     // Rows of the preferences window, Capture page.
     public static string SettingsColorFormats => Lang.T("Color formats", "颜色格式");
-    public static string SettingsBlockWinKey => Lang.T("Block the Windows key pressed on its own during a capture", "截图时屏蔽单独按下的 Win 键");
+    public static string SettingsBlockWinKey => Lang.T("Block the Windows key alone during a capture", "截图时屏蔽单独按下的 Win 键");
     public static string SettingsExcludeProcesses => Lang.T("Programs to skip", "不检测窗口的程序");
     public static string SettingsConservativeProcesses => Lang.T("Child windows only", "只检测子窗口的程序");
     public static string SettingsCaptureListsHint => Lang.T("Color formats: rgb, hex, hsv, hsl, hsi. Programs by file name, such as app.exe. Separate entries with commas.", "颜色格式可填 rgb、hex、hsv、hsl、hsi；程序填文件名，如 app.exe。多项用逗号分隔。");

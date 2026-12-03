@@ -1,3 +1,4 @@
+using ScreenShotX.App.Capture;
 using Windows.Win32.System.Ole;
 using Windows.Win32.UI.Shell;
 
@@ -94,29 +95,75 @@ internal sealed record PinContent(byte[] Pixels, int Width, int Height, string? 
     public static PinContent? FromPath(string path, float scale) =>
         TextImage.Render(path, scale, out int w, out int h) is { } text ? new PinContent(text, w, h, path, PinKind.Text) : null;
 
-    /// <summary>A block of the colour above its value in both notations.</summary>
-    private static PinContent? ColorCard(uint rgb, string source, float scale)
+    /// <summary>
+    /// A block of the colour above its value in both notations: the HEX form as the title, the
+    /// RGB form below it in grey, on white with even margins.
+    /// </summary>
+    private static unsafe PinContent? ColorCard(uint rgb, string source, float scale)
     {
         string hex = AppSettings.Current.UppercaseHex ? $"#{rgb:X6}" : $"#{rgb:x6}";
-        string label = $"{hex}\n{(rgb >> 16) & 0xFF}, {(rgb >> 8) & 0xFF}, {rgb & 0xFF}";
-        if (TextImage.Render(label, scale, out int tw, out int th) is not { } text) return null;
-
-        int width = Math.Max(tw, (int)MathF.Round(CardWidthDip * scale));
-        int swatch = (int)MathF.Round(CardSwatchDip * scale);
-        int height = swatch + th;
-        var pixels = new byte[width * height * 4];
-        Array.Fill(pixels, (byte)255);
-        for (int y = 0; y < swatch; y++)
-        for (int x = 0; x < width; x++)
+        string values = $"{(rgb >> 16) & 0xFF}, {(rgb >> 8) & 0xFF}, {rgb & 0xFF}";
+        int pad = (int)MathF.Round(CardPadDip * scale), lineGap = (int)MathF.Round(2f * scale);
+        var title = CardFont(CardTitleDip * scale, 600);
+        var detail = CardFont(CardDetailDip * scale, 400);
+        try
         {
-            int i = (y * width + x) * 4;
-            pixels[i] = (byte)rgb;
-            pixels[i + 1] = (byte)(rgb >> 8);
-            pixels[i + 2] = (byte)(rgb >> 16);
+            var (titleW, titleH) = Measure(hex, title);
+            var (detailW, detailH) = Measure(values, detail);
+            int width = Math.Max((int)MathF.Round(CardWidthDip * scale), Math.Max(titleW, detailW) + pad * 2);
+            int swatch = (int)MathF.Round(CardSwatchDip * scale);
+            int height = swatch + pad + titleH + lineGap + detailH + pad;
+
+            using var frame = Frame.Create(new RectI(0, 0, width, height));
+            var all = new RECT { right = width, bottom = height };
+            var paper = PInvoke.CreateSolidBrush(new COLORREF(0x00FFFFFF));
+            PInvoke.FillRect(frame.DC, &all, paper);
+            PInvoke.DeleteObject(paper);
+            var block = new RECT { right = width, bottom = swatch };
+            var colour = PInvoke.CreateSolidBrush(new COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF)));
+            PInvoke.FillRect(frame.DC, &block, colour);
+            PInvoke.DeleteObject(colour);
+
+            PInvoke.SetBkMode(frame.DC, BACKGROUND_MODE.TRANSPARENT);
+            Write(frame.DC, hex, title, 0x1A1A1A, pad, swatch + pad);
+            Write(frame.DC, values, detail, 0x616161, pad, swatch + pad + titleH + lineGap);
+            PInvoke.GdiFlush();
+            return new PinContent(frame.CopyOpaque(frame.Bounds), width, height, source.Trim(), PinKind.Color);
         }
-        for (int y = 0; y < th; y++)
-            Buffer.BlockCopy(text, y * tw * 4, pixels, ((swatch + y) * width) * 4, tw * 4);
-        return new PinContent(pixels, width, height, source.Trim(), PinKind.Color);
+        finally
+        {
+            PInvoke.DeleteObject(title);
+            PInvoke.DeleteObject(detail);
+        }
+    }
+
+    private const float CardPadDip = 12f, CardTitleDip = 16f, CardDetailDip = 13f;
+
+    private static HFONT CardFont(float px, int weight) =>
+        PInvoke.CreateFont(-(int)MathF.Round(px), 0, 0, 0, weight, 0, 0, 0,
+            FONT_CHARSET.DEFAULT_CHARSET, FONT_OUTPUT_PRECISION.OUT_DEFAULT_PRECIS, FONT_CLIP_PRECISION.CLIP_DEFAULT_PRECIS,
+            FONT_QUALITY.CLEARTYPE_QUALITY, 0, "Segoe UI");
+
+    private static unsafe (int Width, int Height) Measure(string text, HFONT font)
+    {
+        var dc = PInvoke.CreateCompatibleDC(default);
+        var old = PInvoke.SelectObject(dc, font);
+        var size = new RECT();
+        fixed (char* p = text)
+            PInvoke.DrawText(dc, p, text.Length, &size, DRAW_TEXT_FORMAT.DT_NOPREFIX | DRAW_TEXT_FORMAT.DT_SINGLELINE | DRAW_TEXT_FORMAT.DT_CALCRECT);
+        PInvoke.SelectObject(dc, old);
+        PInvoke.DeleteDC(dc);
+        return (size.right - size.left, size.bottom - size.top);
+    }
+
+    private static unsafe void Write(HDC dc, string text, HFONT font, uint rgb, int x, int y)
+    {
+        var old = PInvoke.SelectObject(dc, font);
+        PInvoke.SetTextColor(dc, new COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF)));
+        var area = new RECT { left = x, top = y, right = x + 4096, bottom = y + 4096 };
+        fixed (char* p = text)
+            PInvoke.DrawText(dc, p, text.Length, &area, DRAW_TEXT_FORMAT.DT_NOPREFIX | DRAW_TEXT_FORMAT.DT_SINGLELINE);
+        PInvoke.SelectObject(dc, old);
     }
 }
 

@@ -70,6 +70,21 @@ The same for pins:
 - "Paste as image" and "paste as plain text" rewrite the clipboard and then send Ctrl+V with `SendInput`, after waiting for the hotkey's own modifier keys to be released.
 - The group manager is a `FormWindow` with a list box; it works through the same functions as the tray menu and the command line.
 
+## Look
+
+What the app draws itself with Direct2D (the capture chrome, pins, hints, the tray icon) follows the Windows 11 Fluent look, so it sits with the system instead of next to it. The tokens are in `Capture/Theme.cs`, the only place colours, radii, type sizes and motion timings are defined:
+
+- Mode: light or dark from `AppsUseLightTheme`, the accent from `DwmGetColorizationColor` (adjusted when it is too dark or too light to read; fallback `#0067C0`), high contrast from `SPI_GETHIGHCONTRAST`, using the system colours from `GetSysColor` then. `AppHost` refreshes the tokens on `WM_SETTINGCHANGE`, `WM_DWMCOLORIZATIONCOLORCHANGED`, `WM_SYSCOLORCHANGE` and `WM_THEMECHANGED`, and redraws open pins and a running capture. `SCREENSHOTX_THEME=light|dark` forces a mode, for screenshots.
+- Shape: controls 4 logical units round, surfaces (toolbar, cards, magnifier, toasts) 8; a 1-unit hairline border and a soft shadow of stacked translucent rounded layers on every surface.
+- Surfaces: the toolbar and the key-hint panel show an acrylic-like fill, a blur of the frozen frame behind them under a tint. The blur is made on the CPU from block averages of the frame into a small bitmap that Direct2D scales up with linear filtering; it is made again only when the surface moves or the frame changes, so dragging the selection costs one small bitmap per move. Other cards use a plain layer colour.
+- Type: Segoe UI Variable Text (Segoe UI where it is missing) for Latin text and numbers, Microsoft YaHei UI for Chinese, Consolas for coordinates; 12 for captions, 14 for body text. Icons are glyphs of Segoe Fluent Icons (Segoe MDL2 Assets on Windows 10); mosaic, blur, number and a few toggles are drawn as vectors, as the fonts have no fitting glyph.
+- States: rest, hover and pressed fills, the selected tool and toggles on in the accent colour, disabled icons in the disabled text colour. Groups in the toolbar are set off by thin dividers.
+- Motion: the toolbar and tooltips fade in (120 and 100 ms, ease-out, the toolbar sliding 4 units), toasts fade in and out (120 / 160 ms). Nothing moves when the system's animation effects are off (`SPI_GETCLIENTAREAANIMATION`), in high contrast, or in the self-test. The timer that drives it runs only while something is moving.
+- Cost: text layouts are cached by text, font and size, and dropped with `InvalidateTexts()`, which is what a language switch must call; numbers are formatted into stack buffers; geometries, layers and stroke styles are made once per render target. Hotkey to ready stayed at the same median.
+- Pins: a neutral shadow, a little deeper below, with a crisp ring of the accent or selection colour along the picture when the pin is active or selected. Hints near the pointer are layered windows drawn by Direct2D into a premultiplied bitmap.
+- The tray icon is our own mark, drawn in code at the exact size asked for: a blue tile with a white viewfinder, readable on light and dark taskbars.
+- Not changed: native popup menus. Dark menus need `SetPreferredAppMode`, which uxtheme exports only by ordinal and does not document, so the menus stay in the system's default look.
+
 ## Folder layout
 
 ```

@@ -3,7 +3,7 @@ namespace ScreenShotX.App;
 // User-visible text of the pin features: groups, selection, transparency, hints.
 internal static partial class Strings
 {
-    public static string CommandSwitchGroup => Lang.T("Switch to the next pin group", "切换到下一个贴图分组");
+    public static string CommandSwitchGroup => Lang.T("Switch pin group", "切换到下一个贴图分组");
     public static string MenuNextGroup => Lang.T("Switch to the next pin group", "切换到下一个贴图分组");
     public static string MenuRestorePins => Lang.T("Restore off-screen pins", "找回屏幕外的贴图");
     public static string MenuGroups => Lang.T("Pin groups", "贴图分组");

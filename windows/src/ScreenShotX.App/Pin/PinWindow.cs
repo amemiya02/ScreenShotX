@@ -24,7 +24,8 @@ internal sealed unsafe partial class PinWindow : Win32Window
     private const float FrameDip = 2f;
     private const float ShadowDip = 8f;
     private const float EdgeDip = 6f;
-    private const uint ActiveFrameRgb = 0x2D7FF9;
+    // The active pin's frame is the system accent colour (Theme); selected pins stay orange so the two never look alike.
+    private static uint ActiveFrameRgb => Theme.Accent;
     private const uint InactiveFrameRgb = 0x8A8A8A;
     private const uint SelectedFrameRgb = 0xFF8A00;
     private const double ZoomStep = 0.1, MinZoom = PinRecord.MinZoom, MaxZoom = PinRecord.MaxZoom;
