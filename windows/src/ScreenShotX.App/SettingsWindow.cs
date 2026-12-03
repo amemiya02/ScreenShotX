@@ -63,20 +63,29 @@ internal sealed unsafe class SettingsWindow : FormWindow
     private static Row Button(string label, Action<SettingsWindow> click) => new(Kind.Button, "", label) { Click = click };
     private static Row NextColumn() => new(Kind.NextColumn, "", "");
 
-    private static readonly (string, string)[] CaptureActions =
+    private static (string, string)[] CaptureActions =>
     [
         ("copy", Strings.ActionCopy), ("pin", Strings.ActionPin), ("save", Strings.ActionSave),
         ("quickSave", Strings.ActionQuickSave), ("none", Strings.ActionNone),
+    ];
+
+    /// <summary>"System" names the language it resolves to; each language is named in its own language (spec 05 §5.7).</summary>
+    private static (string, string)[] LanguageChoices =>
+    [
+        (InterfaceLanguages.SystemSetting, string.Format(Strings.LanguageSystem, InterfaceLanguages.NativeName(Lang.SystemLanguage))),
+        ("en", InterfaceLanguages.NativeName(InterfaceLanguage.English)),
+        ("zh-Hans", InterfaceLanguages.NativeName(InterfaceLanguage.SimplifiedChinese)),
     ];
 
     /// <summary>
     /// Every page and what is on it. Only settings the app honours are listed (spec 05 §5.6);
     /// the lines commented out are settings of the file format that nothing reads yet.
     /// </summary>
-    private static readonly Page[] Pages =
+    private static Page[] Pages =>
     [
         new(Strings.PageGeneral,
         [
+            Choice("language", Strings.SettingsLanguage, LanguageChoices),
             Check(AutostartKey, Strings.SettingsAutostart),
             Check(AutostartAdminKey, Strings.SettingsAutostartAdmin),
             Check("autoBackup", Strings.SettingsAutoBackup),
@@ -198,10 +207,13 @@ internal sealed unsafe class SettingsWindow : FormWindow
     // ---- The window ----
 
     /// <summary>A row as built: its controls, and what its value looked like when it was last shown.</summary>
-    private sealed class Built(Row row, int page)
+    private sealed class Built(Row row, int page, int index)
     {
-        public Row Row { get; } = row;
+        /// <summary>Replaced by the same row in the new language when the language changes.</summary>
+        public Row Row { get; set; } = row;
         public int Page { get; } = page;
+        /// <summary>Where the row is in its page's list.</summary>
+        public int Index { get; } = index;
         public HWND Main;
         public List<HWND> All { get; } = new();
         /// <summary>For hotkey fields: what the control was given, to tell an untouched field from a changed one.</summary>
@@ -228,7 +240,7 @@ internal sealed unsafe class SettingsWindow : FormWindow
 
         // Back where it was, unless that is no longer on any screen.
         var at = _lastPosition is { } last && Monitors.Enumerate().Any(m => m.Bounds.Contains(new PointI(last.X + 40, last.Y + 10))) ? _lastPosition : null;
-        CreateForm(ClassName, Strings.SettingsTitle, ContentWidth, ContentHeight, at);
+        CreateForm(ClassName, () => Strings.SettingsTitle, ContentWidth, ContentHeight, at);
         Build();
         Show(AppSettings.Current, _rows);
         _autostartWas = Autostart.Current;
@@ -258,21 +270,23 @@ internal sealed unsafe class SettingsWindow : FormWindow
 
     private void Build()
     {
+        var pages = Pages;
         _tabs = Control("SysTabControl32", "", 0, 0, Margin, 10, ContentWidth - Margin * 2, TabsHeight, IdTabs);
-        for (int i = 0; i < Pages.Length; i++)
+        for (int i = 0; i < pages.Length; i++)
         {
-            fixed (char* title = Pages[i].Title)
+            fixed (char* title = pages[i].Title)
             {
                 var item = new TCITEMW { mask = TCITEMHEADERA_MASK.TCIF_TEXT, pszText = title };
                 PInvoke.SendMessage(_tabs, TcmInsertItem, (WPARAM)(nuint)i, (LPARAM)(nint)(&item));
             }
         }
 
-        for (int page = 0; page < Pages.Length; page++)
+        for (int page = 0; page < pages.Length; page++)
         {
             int column = 0, line = 0;
-            foreach (var row in Pages[page].Rows)
+            for (int index = 0; index < pages[page].Rows.Length; index++)
             {
+                var row = pages[page].Rows[index];
                 if (row.Kind == Kind.NextColumn)
                 {
                     column++;
@@ -286,7 +300,7 @@ internal sealed unsafe class SettingsWindow : FormWindow
                     column++;
                     line = 0;
                 }
-                var built = new Built(row, page);
+                var built = new Built(row, page, index);
                 BuildRow(built, Margin + column * (ColumnWidth + Margin), PageTop + line * RowHeight, FirstRowId + _rows.Count);
                 _rows.Add(built);
                 line += row.Rows;
@@ -294,9 +308,41 @@ internal sealed unsafe class SettingsWindow : FormWindow
         }
 
         int bottom = ContentHeight - 12 - 28;
-        Button(Strings.SettingsDefaultsPage, Margin, bottom, 150, IdDefaults);
-        Button(Strings.SettingsOk, ContentWidth - Margin - 96 * 2 - 8, bottom, 96, IdOk, isDefault: true);
-        Button(Strings.SettingsCancel, ContentWidth - Margin - 96, bottom, 96, IdCancel);
+        Button(() => Strings.SettingsDefaultsPage, Margin, bottom, 150, IdDefaults);
+        Button(() => Strings.SettingsOk, ContentWidth - Margin - 96 * 2 - 8, bottom, 96, IdOk, isDefault: true);
+        Button(() => Strings.SettingsCancel, ContentWidth - Margin - 96, bottom, 96, IdCancel);
+    }
+
+    /// <summary>The interface language changed: tabs, labels and lists show the new wording; values stay as they are.</summary>
+    protected override void OnLanguageChanged()
+    {
+        base.OnLanguageChanged();
+        const uint tcmSetItem = 0x133D;
+        var pages = Pages;
+        for (int i = 0; i < pages.Length; i++)
+            fixed (char* title = pages[i].Title)
+            {
+                var item = new TCITEMW { mask = TCITEMHEADERA_MASK.TCIF_TEXT, pszText = title };
+                PInvoke.SendMessage(_tabs, tcmSetItem, (WPARAM)(nuint)i, (LPARAM)(nint)(&item));
+            }
+        foreach (var built in _rows)
+        {
+            var row = pages[built.Page].Rows[built.Index];
+            built.Row = row;
+            switch (row.Kind)
+            {
+                case Kind.Check or Kind.Note or Kind.Button:
+                    SetText(built.Main, row.Label);
+                    break;
+                case Kind.Choice:
+                    SetText(built.All[0], row.Label);
+                    SetEntries(built.Main, row.Choices.Select(c => c.Label));
+                    break;
+                default:
+                    SetText(built.All[0], row.Label);
+                    break;
+            }
+        }
     }
 
     private void BuildRow(Built built, int x, int y, int id)

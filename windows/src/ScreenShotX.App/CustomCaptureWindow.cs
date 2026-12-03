@@ -9,7 +9,7 @@ internal sealed unsafe class CustomCaptureWindow : FormWindow
     private const string ClassName = "ScreenShotX.CustomCapture";
     private const int IdRegion = 100;
 
-    private static readonly string[] RegionNames =
+    private static string[] RegionNames =>
     [
         Strings.CustomRegionArea, Strings.CustomRegionSize, Strings.CustomRegionScreen, Strings.CustomRegionFull,
         Strings.CustomRegionWindow, Strings.CustomRegionLast, Strings.CustomRegionInteractive,
@@ -31,23 +31,23 @@ internal sealed unsafe class CustomCaptureWindow : FormWindow
         // means that one and the dialog is not in the picture.
         _previous = PInvoke.GetForegroundWindow();
 
-        CreateForm(ClassName, Strings.CustomTitle, 400, 262);
-        Label(Strings.CustomRegion, 16, 20, 90, 20);
+        CreateForm(ClassName, () => Strings.CustomTitle, 400, 262);
+        Label(() => Strings.CustomRegion, 16, 20, 90, 20);
         _region = Combo(RegionNames, 110, 16, 274, IdRegion);
-        Label(Strings.CustomX, 16, 56, 90, 20);
+        Label(() => Strings.CustomX, 16, 56, 90, 20);
         _x = Edit(110, 52, 90, 0);
-        Label(Strings.CustomY, 220, 56, 60, 20);
+        Label(() => Strings.CustomY, 220, 56, 60, 20);
         _y = Edit(294, 52, 90, 0);
-        Label(Strings.CustomWidth, 16, 88, 90, 20);
+        Label(() => Strings.CustomWidth, 16, 88, 90, 20);
         _width = Edit(110, 84, 90, 0);
-        Label(Strings.CustomHeight, 220, 88, 60, 20);
+        Label(() => Strings.CustomHeight, 220, 88, 60, 20);
         _height = Edit(294, 84, 90, 0);
-        Label(Strings.CustomDelay, 16, 120, 90, 20);
+        Label(() => Strings.CustomDelay, 16, 120, 90, 20);
         _delay = Edit(110, 116, 90, 0);
-        _copy = CheckBox(Strings.CustomCopy, 16, 148, 368, 0);
-        Label(Strings.CustomUnits, 16, 180, 368, 36);
-        Button(Strings.CustomStart, 192, 222, 92, IdOk, isDefault: true);
-        Button(Strings.SettingsCancel, 292, 222, 92, IdCancel);
+        _copy = CheckBox(() => Strings.CustomCopy, 16, 148, 368, 0);
+        Label(() => Strings.CustomUnits, 16, 180, 368, 36);
+        Button(() => Strings.CustomStart, 192, 222, 92, IdOk, isDefault: true);
+        Button(() => Strings.SettingsCancel, 292, 222, 92, IdCancel);
 
         SelectIndex(_region, Array.IndexOf(CustomCapture.Regions, _lastRegion));
         SetText(_x, region.X.ToString());
@@ -126,6 +126,12 @@ internal sealed unsafe class CustomCaptureWindow : FormWindow
         var start = _start;
         Destroy();
         start(command);
+    }
+
+    protected override void OnLanguageChanged()
+    {
+        base.OnLanguageChanged();
+        SetEntries(_region, RegionNames);
     }
 
     protected override void OnClosed()

@@ -723,15 +723,16 @@ internal sealed unsafe class UpdateProgressWindow : FormWindow
     private readonly Action _cancel;
     private readonly HWND _text, _bar, _button;
     private bool _checked;
+    private long _received, _total = -1;
 
     private UpdateProgressWindow(string version, Action cancel)
     {
         _cancel = cancel;
-        CreateForm(ClassName, Strings.UpdateTitle, Width, Height);
+        CreateForm(ClassName, () => Strings.UpdateTitle, Width, Height);
         _text = Label(string.Format(Strings.UpdateDownloading, version, ""), 16, 16, Width - 32, 20);
         _bar = Control("msctls_progress32", "", 0, 0, 16, 46, Width - 32, 18, 0, tabStop: false);
         PInvoke.SendMessage(_bar, PbmSetRange32, default, (LPARAM)1000);
-        _button = Button(Strings.SettingsCancel, Width - 16 - 96, 84, 96, IdCancel);
+        _button = Button(() => Strings.SettingsCancel, Width - 16 - 96, 84, 96, IdCancel);
         Version = version;
         if (!Dialogs.Silent) ShowForm();
     }
@@ -744,6 +745,7 @@ internal sealed unsafe class UpdateProgressWindow : FormWindow
     public void Show(long received, long total)
     {
         if (Handle.IsNull) return;
+        (_received, _total) = (received, total);
         string megabytes = total > 0
             ? string.Format(Strings.UpdateProgressOf, received / 1048576.0, total / 1048576.0)
             : string.Format(Strings.UpdateProgressSoFar, received / 1048576.0);
@@ -762,6 +764,13 @@ internal sealed unsafe class UpdateProgressWindow : FormWindow
     }
 
     protected override void OnCommand(int id, int code) { }
+
+    protected override void OnLanguageChanged()
+    {
+        base.OnLanguageChanged();
+        if (_checked) SetText(_text, string.Format(Strings.UpdateInstalling, Version));
+        else Show(_received, _total);
+    }
 
     // Cancel, Esc and the close box all mean the same; the window goes when the download has stopped.
     protected override void OnCancel()

@@ -335,6 +335,6 @@ points that matter most to someone building or trying the app:
   `ScreenGrabber` is the only class involved.
 - **Looks are provisional** where the spec has no values yet: toolbar size, palette, pin
   frame, text-pin style. They are constants at the top of the classes that use them.
-- **User-visible text** is in Chinese, in the `Strings*.cs` files. No localisation mechanism
-  yet.
+- **User-visible text** is in English and Simplified Chinese, side by side in the
+  `Strings*.cs` files; the `language` setting chooses (spec 05 §5.7).
 - **The tray icon** is drawn in code as a stand-in for a real icon.

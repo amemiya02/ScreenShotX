@@ -29,7 +29,7 @@ internal static unsafe partial class SelfTest
         Directory.CreateDirectory(home);
         string settingsFile = Path.Combine(home, "settings.json");
         File.WriteAllText(settingsFile, """
-            { "version": 1, "fromAnotherBuild": [1, "two"], "pinDefaultOpacity": 80, "enterAction": "pin", "autoSave": true,
+            { "version": 1, "language": "en", "fromAnotherBuild": [1, "two"], "pinDefaultOpacity": 80, "enterAction": "pin", "autoSave": true,
               "hotkeys": { "capture": "Mod+Alt+Shift+F9", "togglePins": "Meta+Shift+F8", "laterAction": "F7" },
               "hotCorners": { "bottomLeft": "pin" } }
             """);
@@ -41,6 +41,7 @@ internal static unsafe partial class SelfTest
         {
             Check("app: the test's own settings file is read", AppSettings.Load(settingsFile) && AppSettings.Current.PinDefaultOpacity == 80);
             Preferences(home, settingsFile, directory, Check);
+            LanguageSwitch(settingsFile, Check);
             CustomCaptureDialog(directory, Check);
             Corners(Check);
             Updates(home, Check);

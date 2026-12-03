@@ -23,6 +23,8 @@ internal abstract unsafe class FormWindow : Win32Window
 
     private float _scale = 1f;
     private HFONT _font;
+    // Controls whose text follows the interface language, with where the text comes from (spec 05 §5.7).
+    private readonly List<(HWND Control, Func<string> Text)> _texts = new();
 
     /// <summary>Gives the open forms first go at a message. True when one of them has dealt with it.</summary>
     public static bool HandleDialogMessage(MSG* message)
@@ -58,10 +60,42 @@ internal abstract unsafe class FormWindow : Win32Window
             : new RectI(monitor.Bounds.X + (monitor.Bounds.Width - width) / 2, monitor.Bounds.Y + (monitor.Bounds.Height - height) / 2, width, height);
         Create(className, title, style, exStyle, bounds);
         OpenForms.Add(this);
+        Lang.Changed += OnLanguageChanged;
 
         _font = PInvoke.CreateFont(-Px(12), 0, 0, 0, 400, 0, 0, 0,
             FONT_CHARSET.DEFAULT_CHARSET, FONT_OUTPUT_PRECISION.OUT_DEFAULT_PRECIS, FONT_CLIP_PRECISION.CLIP_DEFAULT_PRECIS,
             FONT_QUALITY.CLEARTYPE_QUALITY, 0, "Microsoft YaHei UI");
+    }
+
+    /// <summary>As <see cref="CreateForm(string, string, int, int, PointI?)"/>, with a title that follows the interface language.</summary>
+    protected void CreateForm(string className, Func<string> title, int widthDip, int heightDip, PointI? topLeft = null)
+    {
+        CreateForm(className, title(), widthDip, heightDip, topLeft);
+        _texts.Add((Handle, title));
+    }
+
+    /// <summary>Makes a control's text follow the interface language; returns the control.</summary>
+    protected HWND Localized(HWND control, Func<string> text)
+    {
+        _texts.Add((control, text));
+        return control;
+    }
+
+    /// <summary>The interface language changed: every text registered with <see cref="Localized"/> is set again.</summary>
+    protected virtual void OnLanguageChanged()
+    {
+        foreach (var (control, text) in _texts) PInvoke.SetWindowText(control, text());
+    }
+
+    /// <summary>Replaces the entries of a drop-down list, keeping the selection.</summary>
+    protected static void SetEntries(HWND combo, IEnumerable<string> entries)
+    {
+        const uint cbResetContent = 0x014B;
+        int selected = SelectedIndex(combo);
+        PInvoke.SendMessage(combo, cbResetContent, default, default);
+        foreach (string entry in entries)
+            fixed (char* text = entry) PInvoke.SendMessage(combo, CbAddString, default, (LPARAM)(nint)text);
+        if (selected >= 0) SelectIndex(combo, selected);
     }
 
     protected void ShowForm()
@@ -89,6 +123,14 @@ internal abstract unsafe class FormWindow : Win32Window
 
     protected HWND Button(string text, int x, int y, int w, int id, bool isDefault = false, bool visible = true) =>
         Control("BUTTON", text, isDefault ? BsDefPushButton : 0, 0, x, y, w, 28, id, tabStop: true, visible);
+
+    // The same controls with a text that follows the interface language.
+    protected HWND Label(Func<string> text, int x, int y, int w, int h, bool visible = true) => Localized(Label(text(), x, y, w, h, visible), text);
+
+    protected HWND Button(Func<string> text, int x, int y, int w, int id, bool isDefault = false, bool visible = true) =>
+        Localized(Button(text(), x, y, w, id, isDefault, visible), text);
+
+    protected HWND CheckBox(Func<string> text, int x, int y, int w, int id, bool visible = true) => Localized(CheckBox(text(), x, y, w, id, visible), text);
 
     protected HWND CheckBox(string text, int x, int y, int w, int id, bool visible = true) =>
         Control("BUTTON", text, BsAutoCheckBox, 0, x, y, w, 24, id, tabStop: true, visible);
@@ -122,6 +164,15 @@ internal abstract unsafe class FormWindow : Win32Window
     }
 
     protected static void SetEnabled(HWND control, bool enabled) => PInvoke.EnableWindow(control, enabled);
+
+    /// <summary>For the self-test: the title and the text of every control, in the window's order.</summary>
+    public List<string> Texts()
+    {
+        var texts = new List<string> { TextOf(Handle) };
+        for (var child = PInvoke.GetWindow(Handle, GET_WINDOW_CMD.GW_CHILD); !child.IsNull; child = PInvoke.GetWindow(child, GET_WINDOW_CMD.GW_HWNDNEXT))
+            texts.Add(TextOf(child));
+        return texts;
+    }
 
     // ---- Messages ----
 
@@ -173,6 +224,7 @@ internal abstract unsafe class FormWindow : Win32Window
 
             case PInvoke.WM_NCDESTROY:
                 OpenForms.Remove(this);
+                Lang.Changed -= OnLanguageChanged;
                 PInvoke.DeleteObject(_font);
                 OnClosed();
                 break;

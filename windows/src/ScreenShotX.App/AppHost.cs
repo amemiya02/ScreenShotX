@@ -37,17 +37,17 @@ internal sealed unsafe class AppHost : Win32Window
     private const int ErrorHotkeyAlreadyRegistered = 1409;
 
     /// <summary>Every global hotkey: where its key comes from in the settings, and the command it runs.</summary>
-    private static readonly (int Id, string Name, Func<HotkeySettings, string> Key, Command Command)[] HotkeyTable =
+    private static readonly (int Id, Func<string> Name, Func<HotkeySettings, string> Key, Command Command)[] HotkeyTable =
     [
-        (1, Strings.MenuSnip, h => h.Capture, new CaptureCommand()),
-        (2, Strings.MenuPaste, h => h.Pin, new PinCommand()),
-        (3, Strings.MenuTogglePins, h => h.TogglePins, new PinsCommand(Toggle.Flip)),
-        (4, Strings.CommandSnipAndCopy, h => h.CaptureAndCopy, new CaptureCommand { Outputs = CaptureOutputs.Clipboard }),
-        (5, Strings.CommandClickThrough, h => h.ToggleClickThrough, new ClickThroughCommand()),
-        (6, Strings.MenuCustomCapture, h => h.CustomCapture, new CustomCaptureCommand()),
-        (7, Strings.CommandSwitchGroup, h => h.SwitchGroup, new GroupCommand(GroupAction.Next)),
-        (8, Strings.CommandPasteAsImage, h => h.PasteAsImage, new PasteConvertedCommand(AsImage: true)),
-        (9, Strings.CommandPasteAsText, h => h.PasteAsText, new PasteConvertedCommand(AsImage: false)),
+        (1, () => Strings.MenuSnip, h => h.Capture, new CaptureCommand()),
+        (2, () => Strings.MenuPaste, h => h.Pin, new PinCommand()),
+        (3, () => Strings.MenuTogglePins, h => h.TogglePins, new PinsCommand(Toggle.Flip)),
+        (4, () => Strings.CommandSnipAndCopy, h => h.CaptureAndCopy, new CaptureCommand { Outputs = CaptureOutputs.Clipboard }),
+        (5, () => Strings.CommandClickThrough, h => h.ToggleClickThrough, new ClickThroughCommand()),
+        (6, () => Strings.MenuCustomCapture, h => h.CustomCapture, new CustomCaptureCommand()),
+        (7, () => Strings.CommandSwitchGroup, h => h.SwitchGroup, new GroupCommand(GroupAction.Next)),
+        (8, () => Strings.CommandPasteAsImage, h => h.PasteAsImage, new PasteConvertedCommand(AsImage: true)),
+        (9, () => Strings.CommandPasteAsText, h => h.PasteAsText, new PasteConvertedCommand(AsImage: false)),
     ];
 
     private readonly CaptureSession _session = new();
@@ -112,6 +112,16 @@ internal sealed unsafe class AppHost : Win32Window
         // Hand edits to the settings file take effect without a restart.
         HWND handle = Handle;
         AppSettings.Watch(() => PInvoke.PostMessage(handle, SettingsTouchedMessage, default, default));
+
+        // A new interface language (spec 05 §5.7): the tray tip and an open capture show it at once;
+        // menus are built each time they open, and form windows follow by themselves.
+        Lang.Changed += OnLanguageChanged;
+    }
+
+    private void OnLanguageChanged()
+    {
+        UpdateTrayTip();
+        if (_session.IsActive) _session.InvalidateAll();
     }
 
     public int Run()
@@ -489,8 +499,9 @@ internal sealed unsafe class AppHost : Win32Window
         }
 
         var problems = new List<string>();
-        foreach (var (id, name, keyOf, _) in HotkeyTable)
+        foreach (var (id, nameOf, keyOf, _) in HotkeyTable)
         {
+            string name = nameOf();
             string text = keyOf(settings.Hotkeys);
             if (string.IsNullOrWhiteSpace(text)) continue; // not set
 
@@ -637,30 +648,38 @@ internal sealed unsafe class AppHost : Win32Window
         }
     }
 
-    private void ShowMenu()
+    /// <summary>The tray menu, built anew each time it opens, so it is in the current language (spec 04 §4.5, 05 §5.7).</summary>
+    /// <param name="activeKey">The key registered for a hotkey id, or null.</param>
+    internal static HMENU BuildMenu(Func<int, string?> activeKey, bool hotkeysEnabled, ReleaseInfo? availableUpdate)
     {
         var menu = PInvoke.CreatePopupMenu();
-        string Label(string text, int hotkeyId) => ActiveKey(hotkeyId) is { } key ? $"{text}\t{key}" : text;
+        string Label(string text, int hotkeyId) => activeKey(hotkeyId) is { } key ? $"{text}\t{key}" : text;
         // The order of spec 04 §4.5.
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuSnip, Label(Strings.MenuSnip, 1));
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuSnipAndCopy, Label(Strings.CommandSnipAndCopy, 4));
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuCustomCapture, Label(Strings.MenuCustomCapture, 6));
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuPaste, Label(Strings.MenuPaste, 2));
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuTogglePins, Label(Strings.MenuTogglePins, 3));
-        PinTrayMenu.Append(menu, ActiveKey(7));
+        PinTrayMenu.Append(menu, activeKey(7));
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuClearHistory, Strings.MenuClearHistory);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
-        PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING | (AppSettings.Current.HotkeysEnabled ? 0 : MENU_ITEM_FLAGS.MF_CHECKED),
+        PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING | (hotkeysEnabled ? 0 : MENU_ITEM_FLAGS.MF_CHECKED),
             MenuDisableHotkeys, Strings.MenuDisableHotkeys);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuPreferences, Strings.MenuPreferences);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuHelp, Strings.MenuHelp);
-        if (_availableUpdate is { } update)
+        if (availableUpdate is { } update)
             PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuDownloadUpdate, string.Format(
                 UpdateInstaller.Obstacle(update, out _) == UpdateProblem.None ? Strings.MenuInstallUpdate : Strings.MenuDownloadUpdate, update.Version));
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuCheckUpdates, Strings.MenuCheckUpdates);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuExit, Strings.MenuExit);
+        return menu;
+    }
+
+    private void ShowMenu()
+    {
+        var menu = BuildMenu(ActiveKey, AppSettings.Current.HotkeysEnabled, _availableUpdate);
 
         // The menu only dismisses on an outside click if its owner is the foreground window.
         PInvoke.SetForegroundWindow(Handle);
@@ -692,6 +711,7 @@ internal sealed unsafe class AppHost : Win32Window
 
     private void Shutdown()
     {
+        Lang.Changed -= OnLanguageChanged;
         _session.Cancel("exiting");
         SettingsWindow.CloseIfOpen();
         CustomCaptureWindow.CloseIfOpen();
