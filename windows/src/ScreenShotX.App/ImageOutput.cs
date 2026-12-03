@@ -27,10 +27,11 @@ internal static unsafe class ImageOutput
 
     public static void QuickSave(byte[] bgra, int width, int height, string? windowTitle) =>
         SaveInBackground(Path.Combine(QuickSaveDirectory, DefaultFileName(DateTime.Now, windowTitle)),
-            bgra, width, height, "Capture succeeded: quick-saved", unique: true);
+            bgra, width, height, "Capture succeeded: quick-saved", unique: true, done: Feedback.QuickSaved);
 
     /// <param name="unique">Add " (2)", " (3)" … instead of overwriting a file of the same name.</param>
-    public static void SaveInBackground(string path, byte[] bgra, int width, int height, string what, bool unique = false)
+    /// <param name="done">Called on the worker thread with the file written, or null when writing failed.</param>
+    public static void SaveInBackground(string path, byte[] bgra, int width, int height, string what, bool unique = false, Action<string?>? done = null)
     {
         ThreadPool.QueueUserWorkItem(_ =>
         {
@@ -42,10 +43,12 @@ internal static unsafe class ImageOutput
                 ImageCodec.Save(target, bgra, width, height);
                 // The path can contain the user name; the log only notes that a file was written.
                 Log.Info($"{what} {width}×{height}");
+                done?.Invoke(target);
             }
             catch (Exception ex)
             {
                 Log.Error("Saving the image failed", ex);
+                done?.Invoke(null);
             }
         });
     }

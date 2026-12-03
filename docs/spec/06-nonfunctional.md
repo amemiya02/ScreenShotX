@@ -53,7 +53,8 @@ Requirements: [decision]
 
 - When the foreground window runs as administrator and the app does not, global hotkeys do not respond. [docs]
 - Some anti-screenshot software kills the processes of known screenshot tools. [docs]
-- A config file placed in a folder that needs administrator rights cannot be saved. [docs]
+- A config file placed in a folder that needs administrator rights cannot be saved. [docs] ScreenShotX then says so instead of losing the changes silently: in the preferences window when it opens and when OK is pressed, and with a notification when a change made elsewhere (the tray's "Disable hotkeys", for example) cannot be saved. [decision]
+- Starting at sign-in as administrator is offered, so that the hotkeys also work over elevated windows; see 05, 5.6. [decision]
 - With "show window contents while dragging" off, a pin cannot be dragged past the top edge of the screen. [docs]
 
 ## 6.5 Data storage
@@ -92,4 +93,7 @@ ScreenShotX: [decision]
   - it contains this app (same identifier) in exactly the release's version, with an intact code signature;
   - when the running copy is signed by a developer team, the new one is signed by the same team.
 - [decision] A copy that cannot replace itself (it sits in a folder that cannot be written to, runs from a read-only disk image or download location, or the release has no package for the platform) offers the download page instead.
-- [decision] Platform state: macOS implements the check and installing in place. Windows has neither yet.
+- [decision] The request is one HTTPS GET to `https://api.github.com/repos/amemiya02/ScreenShotX/releases/latest`. It carries no cookies and nothing about the user or the machine; the sender is named only by a generic User-Agent (Windows: `ScreenShotX/<version>`). No published release yet (the server answers 404) counts as up to date. Versions are compared part by part as numbers; a leading `v` and anything from the first `-` or `+` are ignored.
+- [decision] Only pages under the project's own release page are ever opened for the user, whatever address the answer names.
+- [decision] Windows: the daily check starts a few seconds after the app does and looks again every hour whether a day has passed since the last answer, so a copy that runs for weeks still checks daily. A check that got no answer from the server (no connection) does not count and is tried again within the hour. The request uses the system's proxy settings. A newer release is announced with a tray notification; clicking it opens the release page, and the tray menu then has "Download version N…". A check the user asked for (tray menu, the Updates page, `check-updates`) answers in a message box: newer (with the offer to open the release page), up to date, or why the check did not finish.
+- [decision] Platform state: macOS implements the check and installing in place. Windows implements the check and offers the release page; it does not download or install anything yet, so the conditions for installing in place above are not in force there.

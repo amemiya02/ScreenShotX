@@ -112,6 +112,34 @@ internal static class AppSettings
         catch (Exception ex)
         {
             Log.Error("The settings file could not be written", ex);
+            try { File.Delete(FilePath + ".tmp"); } catch (Exception) { /* nothing more to do */ }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether the settings file can be written right now, tried without changing it: the file
+    /// may be read-only or sit in a folder that needs administrator rights (spec 06 §6.4).
+    /// </summary>
+    public static bool CanWrite()
+    {
+        if (Unreadable) return false;
+        try
+        {
+            string directory = Path.GetDirectoryName(FilePath)!;
+            Directory.CreateDirectory(directory);
+            if (File.Exists(FilePath))
+            {
+                if (File.GetAttributes(FilePath).HasFlag(FileAttributes.ReadOnly)) return false;
+                using var existing = new FileStream(FilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            }
+            // Saving writes a new file beside the old one, so the folder must take new files too.
+            string probe = Path.Combine(directory, $"settings.{Environment.ProcessId}.probe");
+            using (new FileStream(probe, FileMode.Create, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
+            return true;
+        }
+        catch (Exception)
+        {
             return false;
         }
     }

@@ -570,6 +570,8 @@ internal static unsafe partial class SelfTest
             Pump(50);
 
             RunPins(directory, bounds, primary, testClipboard, Check);
+            // 11. App-level features: preferences, custom capture, hot corners, updates, sounds.
+            RunAppSections(directory, Check, report);
         }
         catch (Exception ex)
         {

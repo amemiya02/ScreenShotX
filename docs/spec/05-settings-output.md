@@ -149,6 +149,7 @@ On macOS the Control page has three sub-pages: Global Hotkeys (defaults in 04, 4
 [decision] Setting keys added for the features above, with their defaults: `detectElements` false, `maxHistoryRecords` 20 (0 turns history off), `playSoundOnCopy` false, `playSoundOnQuickSave` false, `quickSaveNotification` true, `thumbnailSize` 50, `pinSnapDistance` 20, `pinFlashOnGroupSwitch` true, `pinKeepOriginalOnDrop` false, `hotCorners` {}, `hotCornersEnabled` true, `checkForUpdates` true. Start at login is kept by the operating system, not in the file.
 
 [decision] Windows: setting keys added for pins, with their defaults: `pinBackgroundMode` `"pseudoTransparent"` (`transparent`, `pseudoTransparent`, `darkCheckerboard`, `lightCheckerboard`; for new pins with transparency), `pinIgnoreHtml` false, `pinEdgeResize` true, `pinDuplicateCheck` true, `pinMultiSelectIncludesActive` false, `pinConfirmCloseMultiple` true, `pinConfirmDestroyMultiple` true. Windows also reads `pinSnapDistance` (0–200, in logical units; 0 turns snapping off), `pinFlashOnGroupSwitch` and `pinKeepOriginalOnDrop` with the meaning and defaults above. The other platform ignores keys it does not know and keeps them when it rewrites the file.
+[decision] Windows: the sound for `playSoundOnCopy` and `playSoundOnQuickSave` is the system's default sound, as the user has set it up in the system's sound settings (no sound when that is "none"). No sound file is shipped and none can be chosen. `playSoundOnCopy` covers a capture copied to the clipboard, not an image copied from a pin. After a quick save (from a capture or a pin) the notification shows the saved path, and clicking it shows the file in its folder; a quick save that fails is always reported, whatever `quickSaveNotification` says.
 
 [decision] ScreenShotX uses a versioned JSON config file with the same schema on both platforms. On macOS it lives in `~/Library/Application Support/ScreenShotX/`, on Windows in `%APPDATA%\ScreenShotX\`; a portable mode (config in the program folder) is an option on Windows.
 
@@ -198,7 +199,8 @@ Keys and defaults:
 | `showKeyTips` | `true` | The key hints on the capture screen |
 | `maxHistoryRecords` | `20` | 0–1000, capture history |
 | `maxHistoryAreas` | `8` | 1–100, regions remembered for `R` |
-| `playSoundOnCopy` | `false` | |
+| `playSoundOnCopy` | `false` | Play a sound when a capture is copied to the clipboard |
+| `playSoundOnQuickSave` | `false` | Play a sound after a quick save |
 | `enterAction` | `"copy"` | What Enter does in capture: `copy`, `pin`, `save`, `quickSave`, `none` |
 | `doubleClickAction` | `"copy"` | Left double-click inside the selection, same values |
 | `middleClickAction` | `"pin"` | Middle click inside the selection, same values |
@@ -224,7 +226,7 @@ Keys and defaults:
 | `imageQuality` | `-1` | -1 lets the encoder choose, otherwise 0–100 |
 | `fileNameTemplate` | `"ScreenShotX_$yyyy-MM-dd_HH-mm-ss$.png"` | See below |
 | `quickSaveFolder` | `"~/Desktop"` | See below |
-| `quickSaveNotification` | `true` | |
+| `quickSaveNotification` | `true` | Show a notification with the saved path after a quick save |
 | `autoSave` | `false` | Save every successful capture as well |
 | `autoSaveFolder` | `"~/Pictures"` | |
 | `rememberLastExtension` | `true` | |
@@ -232,6 +234,9 @@ Keys and defaults:
 | `hotkeys` | see below | Global hotkeys |
 | `hotkeysEnabled` | `true` | |
 | `allowSimpleHotkeys` | `false` | Allow plain letters and the like as global hotkeys |
+| `hotCorners` | `{}` | Corner name (`topLeft`, `topRight`, `bottomLeft`, `bottomRight`) to a command line, see 04, 4.7 |
+| `hotCornersEnabled` | `true` | |
+| `checkForUpdates` | `true` | The daily update check, see 06, 6.7 |
 
 Hotkeys:
 
@@ -239,6 +244,7 @@ Hotkeys:
 "hotkeys": {
   "capture": "F1",
   "captureAndCopy": "Mod+F1",
+  "customCapture": "Shift+F1",
   "pin": "F3",
   "togglePins": "Shift+F3",
   "toggleClickThrough": ""
@@ -263,9 +269,18 @@ File name template:
 
 [decision] Windows only, until it is brought in line with section 5.1.
 
-- One page with the settings that are implemented, no tabs. Settings that are not implemented do not appear.
-- Changes take effect and are saved together when OK is pressed. Cancel, Esc and closing the window drop them. "Restore defaults" only resets the controls in the window; it also needs OK.
-- There is one window at most; the `preferences` command brings an existing one to the front.
-- The window has a button that opens the config file. Whatever is in the file but not in the window is kept when saving.
-- "Start with Windows" is not stored in the config file but registered with the system (the current user's startup entries): it belongs to this machine and this copy of the program. Starting as administrator is not offered.
+- Seven pages, chosen with tabs: General, Capture, Output, Pins, Hotkeys, Hot corners, Updates. A page shows the settings of its area that are implemented on Windows; settings that are not implemented do not appear. Magnifier options are on the Capture page, sounds and notifications with the action they belong to.
+- OK writes only the settings whose controls were changed, so an edit made to the file while the window was open is not undone. Changes take effect and are saved together when OK is pressed. Cancel, Esc and closing the window drop them. "Restore defaults" resets the controls of the page in view only, and only in the window; it also needs OK.
+- There is one window at most; the `preferences` command brings an existing one to the front. While the app runs, the window opens where it was last closed and on the page it showed.
+- A number outside its range is brought into the range when OK is pressed; a number field that does not hold a number keeps the setting as it was. An emptied folder or file name template means the default.
+- The General page shows where the config file is, with buttons that open the file in a text editor, open its folder, and open the log file. Whatever is in the file but not in the window is kept when saving.
+- When the config file cannot be written (it is read-only, or its folder needs administrator rights), the General page says so as soon as the window opens, and OK shows a message that names the file: the changes hold until the app exits and are not saved. Nothing is lost silently (section 5.2, and 06, 6.4).
 - A hotkey the entry field cannot show (one with the Windows key, for example) keeps its value as long as the user does not change that field.
+- A hot corner's command is checked when OK is pressed; one that cannot be understood is pointed out and the window stays open (04, 4.7).
+- The Updates page has the switch for the daily check, shows the running version, and has a button that checks now and always answers (06, 6.7).
+- "Start with Windows" and "as administrator" are not stored in the config file but registered with the system: they belong to this machine and this copy of the program. The window shows the state the system has, read back each time it opens.
+  - Without "as administrator" the program is listed in the current user's startup entries, and starts with the user's ordinary rights.
+  - With it, the program is started at sign-in by a scheduled task of that user that runs with the highest rights the account has; the startup entry is removed, so the program is not started twice. Without this, global hotkeys do not respond while an elevated window is in front (06, 6.4).
+  - Turning "as administrator" on or off needs administrator rights itself, so the system asks for confirmation at that moment, and only then. If the user declines, nothing changes and a message says so. An account that is not an administrator cannot use the option and is told so.
+  - Removing the task (unticking either box while "as administrator" is on) asks for confirmation as well.
+  - The task starts the copy of the program that was running when the box was ticked. A copy that is moved afterwards shows the option as off again. A program that starts with administrator rights should sit in a folder that only administrators can write to; the app does not check this.

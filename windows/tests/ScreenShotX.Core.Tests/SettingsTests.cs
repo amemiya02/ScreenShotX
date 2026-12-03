@@ -208,7 +208,7 @@ public class SettingsTests
             {
               "version": 1,
               "somethingFromTheFuture": { "nested": [1, 2] },
-              "hotkeys": { "customCapture": "Shift+F1", "pin": "F4" },
+              "hotkeys": { "switchGroup": "Mod+F4", "pin": "F4" },
               "uppercaseHex": true
             }
             """);
@@ -216,7 +216,7 @@ public class SettingsTests
         var json = Written(read);
 
         Assert.Equal(2, json["somethingFromTheFuture"]!["nested"]!.AsArray().Count);
-        Assert.Equal("Shift+F1", (string)json["hotkeys"]!["customCapture"]!);
+        Assert.Equal("Mod+F4", (string)json["hotkeys"]!["switchGroup"]!);
         Assert.Equal("F4", (string)json["hotkeys"]!["pin"]!);
         Assert.True((bool)json["uppercaseHex"]!);
         Assert.True((bool)json["omitHexHash"]!);

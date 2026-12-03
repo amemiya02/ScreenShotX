@@ -110,7 +110,7 @@ function Drag([int]$x0, [int]$y0, [int]$x1, [int]$y1) { [In]::Move($x0, $y0); St
 
 Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $Dir | Out-Null
 $global:ObsDir = $Dir
-'{ "version": 1, "hotkeys": { "capture": "Mod+Alt+Shift+F9", "pin": "Mod+Alt+Shift+F10", "togglePins": "Mod+Alt+Shift+F11", "captureAndCopy": "", "switchGroup": "" } }' | Set-Content "$Dir\settings.json"
+'{ "version": 1, "hotkeys": { "capture": "Mod+Alt+Shift+F9", "pin": "Mod+Alt+Shift+F10", "togglePins": "Mod+Alt+Shift+F11", "captureAndCopy": "", "customCapture": "", "switchGroup": "" }, "checkForUpdates": false }' | Set-Content "$Dir\settings.json"
 $log = "$env:APPDATA\ScreenShotX\logs\screenshotx.log"
 $logStart = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
 function NewLog { Get-Content $log | Select-Object -Skip $logStart }

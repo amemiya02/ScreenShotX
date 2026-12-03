@@ -31,6 +31,7 @@ public sealed class Settings
     public int MaxHistoryRecords { get; set; } = 20;
     public int MaxHistoryAreas { get; set; } = 8;
     public bool PlaySoundOnCopy { get; set; }
+    public bool PlaySoundOnQuickSave { get; set; }
     public CaptureAction EnterAction { get; set; } = CaptureAction.Copy;
     public CaptureAction DoubleClickAction { get; set; } = CaptureAction.Copy;
     public CaptureAction MiddleClickAction { get; set; } = CaptureAction.Pin;
@@ -80,6 +81,10 @@ public sealed class Settings
     public HotkeySettings Hotkeys { get; set; } = new();
     public bool HotkeysEnabled { get; set; } = true;
     public bool AllowSimpleHotkeys { get; set; }
+    /// <summary>Corner name (see <see cref="HotCorner.Names"/>) to a command line without the program name (spec 04 §4.7).</summary>
+    public Dictionary<string, string> HotCorners { get; set; } = new(StringComparer.Ordinal);
+    public bool HotCornersEnabled { get; set; } = true;
+    public bool CheckForUpdates { get; set; } = true;
 
     private static readonly JsonDocumentOptions ReadOptions = new()
     {
@@ -113,6 +118,7 @@ public sealed class Settings
         s.MaxHistoryRecords = Int(file, "maxHistoryRecords", s.MaxHistoryRecords, 0, 1000);
         s.MaxHistoryAreas = Int(file, "maxHistoryAreas", s.MaxHistoryAreas, 1, 100);
         s.PlaySoundOnCopy = Bool(file, "playSoundOnCopy", s.PlaySoundOnCopy);
+        s.PlaySoundOnQuickSave = Bool(file, "playSoundOnQuickSave", s.PlaySoundOnQuickSave);
         s.EnterAction = Action(file, "enterAction", s.EnterAction);
         s.DoubleClickAction = Action(file, "doubleClickAction", s.DoubleClickAction);
         s.MiddleClickAction = Action(file, "middleClickAction", s.MiddleClickAction);
@@ -155,12 +161,16 @@ public sealed class Settings
         s.LastExtension = String(file, "lastExtension", s.LastExtension);
         s.HotkeysEnabled = Bool(file, "hotkeysEnabled", s.HotkeysEnabled);
         s.AllowSimpleHotkeys = Bool(file, "allowSimpleHotkeys", s.AllowSimpleHotkeys);
+        s.HotCorners = Texts(file, "hotCorners");
+        s.HotCornersEnabled = Bool(file, "hotCornersEnabled", s.HotCornersEnabled);
+        s.CheckForUpdates = Bool(file, "checkForUpdates", s.CheckForUpdates);
 
         if (file["hotkeys"] is JsonObject hotkeys)
         {
             var h = s.Hotkeys;
             h.Capture = String(hotkeys, "capture", h.Capture);
             h.CaptureAndCopy = String(hotkeys, "captureAndCopy", h.CaptureAndCopy);
+            h.CustomCapture = String(hotkeys, "customCapture", h.CustomCapture);
             h.Pin = String(hotkeys, "pin", h.Pin);
             h.TogglePins = String(hotkeys, "togglePins", h.TogglePins);
             h.SwitchGroup = String(hotkeys, "switchGroup", h.SwitchGroup);
@@ -209,6 +219,7 @@ public sealed class Settings
         ["maxHistoryRecords"] = MaxHistoryRecords,
         ["maxHistoryAreas"] = MaxHistoryAreas,
         ["playSoundOnCopy"] = PlaySoundOnCopy,
+        ["playSoundOnQuickSave"] = PlaySoundOnQuickSave,
         ["enterAction"] = ActionName(EnterAction),
         ["doubleClickAction"] = ActionName(DoubleClickAction),
         ["middleClickAction"] = ActionName(MiddleClickAction),
@@ -251,7 +262,56 @@ public sealed class Settings
         ["lastExtension"] = LastExtension,
         ["hotkeysEnabled"] = HotkeysEnabled,
         ["allowSimpleHotkeys"] = AllowSimpleHotkeys,
+        ["hotCorners"] = new JsonObject(HotCorners.Select(c => KeyValuePair.Create(c.Key, (JsonNode?)c.Value))),
+        ["hotCornersEnabled"] = HotCornersEnabled,
+        ["checkForUpdates"] = CheckForUpdates,
     };
+
+    // ---- Access by key, for the preferences window ----
+
+    private const string HotkeyPrefix = "hotkeys.", CornerPrefix = "hotCorners.";
+
+    /// <summary>
+    /// The value of one key of the file as JSON, or null for a key this build does not know.
+    /// "hotkeys.NAME" is one hotkey and "hotCorners.NAME" one corner's command line.
+    /// </summary>
+    public JsonNode? Value(string key)
+    {
+        if (key.StartsWith(HotkeyPrefix, StringComparison.Ordinal))
+            return HotkeySettings.Actions.Contains(key[HotkeyPrefix.Length..]) ? Hotkeys[key[HotkeyPrefix.Length..]] : null;
+        if (key.StartsWith(CornerPrefix, StringComparison.Ordinal))
+            return HotCorners.GetValueOrDefault(key[CornerPrefix.Length..], "");
+        return Values()[key]?.DeepClone();
+    }
+
+    /// <summary>
+    /// A copy with some keys changed, named as for <see cref="Value"/>. The values go through the
+    /// same lenient reading as the file: numbers are clamped, a value of the wrong type becomes
+    /// the default. An empty corner command removes the corner.
+    /// </summary>
+    public Settings With(IEnumerable<KeyValuePair<string, JsonNode?>> changes)
+    {
+        var file = JsonNode.Parse(ToJson())!.AsObject();
+        JsonObject Child(string name)
+        {
+            if (file[name] is not JsonObject child) file[name] = child = new JsonObject();
+            return child;
+        }
+        foreach (var (key, value) in changes)
+        {
+            if (key.StartsWith(HotkeyPrefix, StringComparison.Ordinal))
+                Child("hotkeys")[key[HotkeyPrefix.Length..]] = value?.DeepClone();
+            else if (key.StartsWith(CornerPrefix, StringComparison.Ordinal))
+            {
+                if (value is JsonValue text && text.GetValueKind() == JsonValueKind.String && text.GetValue<string>().Trim().Length > 0)
+                    Child("hotCorners")[key[CornerPrefix.Length..]] = text.GetValue<string>().Trim();
+                else
+                    Child("hotCorners").Remove(key[CornerPrefix.Length..]);
+            }
+            else file[key] = value?.DeepClone();
+        }
+        return FromJson(file.ToJsonString());
+    }
 
     // ---- Lenient reading ----
 
@@ -274,6 +334,16 @@ public sealed class Settings
         o[key] is JsonArray a
             ? [.. a.OfType<JsonValue>().Where(v => v.GetValueKind() == JsonValueKind.String).Select(v => v.GetValue<string>())]
             : standard;
+
+    /// <summary>An object of texts; entries that are not text are left out.</summary>
+    private static Dictionary<string, string> Texts(JsonObject o, string key)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (o[key] is JsonObject map)
+            foreach (var (name, value) in map)
+                if (value is JsonValue v && v.GetValueKind() == JsonValueKind.String) result[name] = v.GetValue<string>();
+        return result;
+    }
 
     private static CaptureAction Action(JsonObject o, string key, CaptureAction standard) =>
         String(o, key, "") switch
@@ -308,14 +378,13 @@ public sealed class Settings
 /// <summary>Global hotkeys in the notation of <see cref="Hotkey"/>. An empty string means "not set".</summary>
 public sealed class HotkeySettings
 {
-    /// <summary>
-    /// The action names used as keys in the file. The preferences window goes by position, so
-    /// new actions are added at the end.
-    /// </summary>
-    public static readonly string[] Actions = ["capture", "captureAndCopy", "pin", "togglePins", "toggleClickThrough", "switchGroup"];
+    /// <summary>The action names used as keys in the file.</summary>
+    public static readonly string[] Actions = ["capture", "captureAndCopy", "customCapture", "pin", "togglePins", "toggleClickThrough", "switchGroup"];
 
     public string Capture { get; set; } = "F1";
     public string CaptureAndCopy { get; set; } = "Mod+F1";
+    /// <summary>Opens the custom capture dialog (spec 04 §4.2).</summary>
+    public string CustomCapture { get; set; } = "Shift+F1";
     public string Pin { get; set; } = "F3";
     public string TogglePins { get; set; } = "Shift+F3";
 
@@ -332,6 +401,7 @@ public sealed class HotkeySettings
         {
             "capture" => Capture,
             "captureAndCopy" => CaptureAndCopy,
+            "customCapture" => CustomCapture,
             "pin" => Pin,
             "togglePins" => TogglePins,
             "switchGroup" => SwitchGroup,
@@ -344,6 +414,7 @@ public sealed class HotkeySettings
             {
                 case "capture": Capture = value; break;
                 case "captureAndCopy": CaptureAndCopy = value; break;
+                case "customCapture": CustomCapture = value; break;
                 case "pin": Pin = value; break;
                 case "togglePins": TogglePins = value; break;
                 case "switchGroup": SwitchGroup = value; break;
