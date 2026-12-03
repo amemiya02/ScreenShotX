@@ -29,6 +29,8 @@ enum AppInfo {
     }
     static let releasesAPI = "https://api.github.com/repos/amemiya02/ScreenShotX/releases/latest"
     static let releasesPage = "https://github.com/amemiya02/ScreenShotX/releases"
+    /// Where release packages are served from; an update is taken from nowhere else.
+    static let releaseDownloadPrefix = "https://github.com/amemiya02/ScreenShotX/releases/download/"
     static let helpPage = "https://github.com/amemiya02/ScreenShotX#readme"
     static var pinsDirectory: URL {
         let url = supportDirectory.appendingPathComponent("pins", isDirectory: true)

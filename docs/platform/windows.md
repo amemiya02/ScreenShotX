@@ -7,7 +7,7 @@ This document describes how the Windows app is built and what state it is in. Ho
 - The app is in `windows/`. It covers milestones 1 to 5 below and part of 6; what is missing is listed under "Not done yet".
 - Three layers of tests: unit tests for the pure logic, a self-test that runs the real app in-process (`ScreenShotX.exe --selftest <folder>`), and a real-input smoke test that drives a published build with injected mouse and keyboard input (`windows/tools/smoke-test.ps1`).
 - Verified on one machine only: Windows 11, one 1920 × 1080 screen at 100 %. Screens with mixed scale factors and a full-screen foreground program have not been tried.
-- Observation of the reference product on Windows covers only the capture screen right after the trigger: [../observations/windows-reference-2.11.3.md](../observations/windows-reference-2.11.3.md). The reference product runs elevated on the development machine, so injected input cannot drive it; anything further needs a person at the keyboard.
+- Observation of the reference product on Windows covers only the capture screen right after the trigger. The reference product runs elevated on the development machine, so injected input cannot drive it; anything further needs a person at the keyboard.
 ## Tech stack
 
 What is in use, and why. Where the plan made before there was a Windows machine turned out differently, the reason is given.
@@ -117,7 +117,7 @@ These behaviors are in the spec but hold only on Windows, or have special cases 
 Many `[to verify]` items in the spec, and all Windows-only behaviors, need someone to actually use the reference product on Windows to confirm them. The reference product started on Windows, and the Windows version has more features than the macOS version, so these observations are valuable.
 
 - The boundaries are in the "Information boundary" section of `AGENTS.md`: only user-level operation and observation, no analysis of its executable.
-- The observation items can reuse sections A to F of `docs/observation-checklist.md`; most of them are platform independent. That file is maintained by the macOS line, so do not edit it. Write Windows observations straight back into the matching items in `docs/spec/`, tagged `[observed Windows]` plus the reference product's version number.
+- Write Windows observations straight back into the matching items in `docs/spec/`, tagged `[observed Windows]` plus the reference product's version number.
 - When the two platforms' results differ, do not overwrite the other platform's result. Write both platforms' behavior side by side in the spec.
 - Observe first what the first milestone needs: the look of the overlay, the selection border and anchors, the position and format of the size label, the pin window's shadow and default position.
 

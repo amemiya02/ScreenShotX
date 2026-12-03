@@ -13,6 +13,7 @@ macOS 与 Windows 上的原生截图贴图工具。
 [![Swift](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)](macos/)
 [![.NET](https://img.shields.io/badge/.NET-11-512BD4?logo=dotnet&logoColor=white)](windows/)
 [![状态](https://img.shields.io/badge/状态-alpha-orange)](#项目状态)
+[![版本](https://img.shields.io/github/v/release/amemiya02/ScreenShotX?label=版本)](https://github.com/amemiya02/ScreenShotX/releases/latest)
 [![最近提交](https://img.shields.io/github/last-commit/amemiya02/ScreenShotX?label=最近提交)](https://github.com/amemiya02/ScreenShotX/commits/main)
 [![许可证](https://img.shields.io/badge/许可证-MIT-green)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/amemiya02/ScreenShotX?style=flat)](https://github.com/amemiya02/ScreenShotX/stargazers)
@@ -26,8 +27,6 @@ macOS 与 Windows 上的原生截图贴图工具。
 ## 它能做什么
 
 按下快捷键，屏幕定格。拖出一个区域，或者直接点击指针下的窗口。在上面画几笔，然后复制、保存，或者贴到屏幕上：贴图是一个没有边框的小窗口，始终浮在其他窗口之上，直到你关掉它。剪贴板里的文字、颜色和图片也能用同样的方式贴出来。
-
-ScreenShotX 在功能上参照 [Snipaste](https://www.snipaste.com) 2，是一个独立项目：代码、图标、名称和界面文字都是我们自己的。详见[与 Snipaste 的关系](#与-snipaste-的关系)。
 
 ## 功能
 
@@ -58,7 +57,7 @@ ScreenShotX 在功能上参照 [Snipaste](https://www.snipaste.com) 2，是一�
 - 常驻菜单栏（macOS）或托盘（Windows），没有主窗口，也不占 Dock。
 - 全局快捷键可配置；提供命令行以便脚本调用；设置保存为可手动编辑的 JSON 文件。
 - macOS 上还有：识别选区内的文字和二维码、白板、触发角。
-- 数据不离开本机。唯一的网络请求是可关闭的更新检查。
+- 数据不离开本机。仅有的网络请求是可关闭的更新检查，以及你选择安装时对新版本的下载。
 
 ## 截图
 
@@ -90,9 +89,17 @@ ScreenShotX 在功能上参照 [Snipaste](https://www.snipaste.com) 2，是一�
 
 ## 快速开始
 
-目前还没有预编译的安装包，需要从源码构建。
+### 下载（macOS）
 
-### macOS
+1. 从[最新发布](https://github.com/amemiya02/ScreenShotX/releases/latest)下载 `ScreenShotX-<版本>-macos.zip`，解压后把 `ScreenShotX.app` 移到“应用程序”文件夹。支持 Apple 芯片和 Intel 芯片的 Mac，需要 macOS 14 及以上。
+2. 应用尚未经过 Apple 公证，第一次打开会被拦截。打开“系统设置 → 隐私与安全性”，向下滚动并选择**仍要打开**。
+3. 按下截图快捷键，按下文说明授予权限。
+
+之后的版本可以自行更新：菜单里的 **Check for Updates…** 会提供 “Install and Restart”，下载新版本、校验并重新启动。更新后 macOS 会再次要求屏幕录制权限。
+
+Windows 暂无下载，需要从源码构建。
+
+### 在 macOS 上构建
 
 需要 macOS 14 及以上、Xcode 16 及以上（Swift 6）。
 
@@ -107,7 +114,7 @@ open build/ScreenShotX.app
 
 Mac 键盘上的 `F1`、`F3` 默认是媒体键，除非打开了“将 F1、F2 等键用作标准功能键”。可以按住 `Fn`，或者在“设置 → 快捷键”里换成别的键。
 
-### Windows
+### 在 Windows 上构建
 
 需要 .NET 11 SDK 和 Visual Studio C++ 生成工具。
 
@@ -188,7 +195,6 @@ macOS 上可执行文件是 `ScreenShotX.app/Contents/MacOS/ScreenShotX`，Windo
 docs/
   spec/            两个平台共用的行为规范
   platform/        各平台的实现说明
-  observations/    对参照产品的观察记录
 macos/             macOS 应用（Swift、AppKit）
 windows/           Windows 应用（C#、.NET）
 AGENTS.md          贡献者与编码助手的工作规则
@@ -207,12 +213,6 @@ Alpha 阶段。两个平台的应用都能运行，覆盖“截图、标注、�
 1. 阅读 [AGENTS.md](AGENTS.md)，其中有平台分工、规范和提交信息的规则。
 2. 从 [docs/README.md](docs/README.md) 的规范总览读起，再看对应平台的说明。
 3. 涉及行为变更时，在同一个 pull request 里修改 `docs/spec/`。
-
-## 与 Snipaste 的关系
-
-ScreenShotX 在合理的地方参照 Snipaste 2 的行为，并明确说明这一点。本项目与 Snipaste 及其作者没有任何关联，也未获其认可。
-
-规范只依据 Snipaste 的公开文档、更新日志，以及以普通用户身份使用其免费版时的观察写成。我们没有对其软件做逆向工程、反编译或反汇编，也没有使用它的任何图标、声音、翻译或界面文字。仓库中不包含 Snipaste 的任何文件。
 
 ## 许可
 

@@ -84,6 +84,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.perform(command)
         }
         hotCorners.configure(settings.hotCorners, enabled: settings.hotCornersEnabled)
+        Notifier.shared.onAction = { [weak self] action in
+            if action == "update", let release = self?.availableUpdate { self?.offerUpdate(release) }
+        }
         scheduleUpdateCheck()
 
         Task { await capturer.prewarm() }
@@ -470,6 +473,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Open Settings File") { [weak self] in self?.openSettingsFile() }
         add("Open Log") { NSWorkspace.shared.open(AppInfo.logURL) }
         add("Help") { if let url = URL(string: AppInfo.helpPage) { NSWorkspace.shared.open(url) } }
+        if let update = availableUpdate {
+            add("Install Version \(update.version)…") { [weak self] in self?.offerUpdate(update) }
+        }
         add("Check for Updates…") { [weak self] in self?.perform(.checkForUpdates) }
         menu.addItem(.separator())
         add("Quit ScreenShotX") { NSApp.terminate(nil) }
@@ -549,6 +555,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Updates
 
+    /// A newer release found by the last check.
+    private var availableUpdate: ReleaseInfo?
+    private var installingUpdate = false
+
     /// A quiet check at start-up, at most once a day (spec 06, 6.7).
     private func scheduleUpdateCheck() {
         guard settings.checkForUpdates else { return }
@@ -557,35 +567,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func checkForUpdates(silent: Bool) {
-        UpdateChecker.check { [weak self] outcome in
+        Updater.check { [weak self] outcome in
             guard let self else { return }
             self.state.lastUpdateCheck = Date()
             self.state.save()
             switch outcome {
-            case .newer(let version, let page):
-                Log.info("Update available: \(version)")
+            case .newer(let release):
+                Log.info("Update available: \(release.version)")
+                self.availableUpdate = release
                 if silent {
+                    let canInstall = Updater.obstacle(for: release) == nil
                     Notifier.shared.post(
-                        title: "ScreenShotX \(version) is available",
-                        body: "You have \(AppInfo.version). Click to open the download page.", link: page)
+                        title: "ScreenShotX \(release.version) is available",
+                        body: "You have \(AppInfo.version). Click to \(canInstall ? "install it" : "open the download page").",
+                        action: "update")
                 } else {
-                    let alert = NSAlert()
-                    alert.messageText = "ScreenShotX \(version) is available"
-                    alert.informativeText = "You have \(AppInfo.version)."
-                    alert.addButton(withTitle: "Open Download Page")
-                    alert.addButton(withTitle: "Later")
-                    NSApp.activate(ignoringOtherApps: true)
-                    if alert.runModal() == .alertFirstButtonReturn, let url = URL(string: page) {
-                        NSWorkspace.shared.open(url)
-                    }
+                    self.offerUpdate(release)
                 }
             case .upToDate:
+                self.availableUpdate = nil
                 if !silent {
                     self.notifyUser(title: "ScreenShotX is up to date", text: "Version \(AppInfo.version) is the newest release.")
                 }
             case .failed(let reason):
                 Log.warning("Update check failed: \(reason)")
                 if !silent { self.notifyUser(title: "The update check did not finish", text: reason) }
+            }
+        }
+    }
+
+    /// Asks whether to install a release. A copy that cannot replace itself
+    /// offers the download page instead (spec 06, 6.7).
+    private func offerUpdate(_ release: ReleaseInfo) {
+        guard !installingUpdate else { return }
+        let page = release.htmlURL.flatMap { URL(string: $0) } ?? URL(string: AppInfo.releasesPage)
+        let obstacle = Updater.obstacle(for: release)
+        let alert = NSAlert()
+        alert.messageText = "ScreenShotX \(release.version) is available"
+        alert.informativeText =
+            obstacle.map { "You have \(AppInfo.version). It cannot be installed from here: \($0)" }
+            ?? "You have \(AppInfo.version). ScreenShotX will download the new version, check it and start again. Your pins are kept."
+        if obstacle == nil { alert.addButton(withTitle: "Install and Restart") }
+        alert.addButton(withTitle: obstacle == nil ? "Release Notes" : "Open Download Page")
+        alert.addButton(withTitle: "Later")
+        NSApp.activate(ignoringOtherApps: true)
+        let answer = alert.runModal()
+        let pageButton: NSApplication.ModalResponse = obstacle == nil ? .alertSecondButtonReturn : .alertFirstButtonReturn
+        if obstacle == nil, answer == .alertFirstButtonReturn {
+            installUpdate(release)
+        } else if answer == pageButton, let page {
+            NSWorkspace.shared.open(page)
+        }
+    }
+
+    private func installUpdate(_ release: ReleaseInfo) {
+        guard !installingUpdate else { return }
+        guard session == nil else {
+            notifyUser(title: "Finish the capture first", text: "The update can be installed once the capture is closed.")
+            return
+        }
+        installingUpdate = true
+        Toast.show("Downloading ScreenShotX \(release.version)…", seconds: 4)
+        Updater.install(release) { [weak self] result in
+            guard let self else { return }
+            self.installingUpdate = false
+            switch result {
+            case .success:
+                Log.info("Update installed, restarting")
+                Updater.relaunch()
+            case .failure(let failure):
+                Log.warning("Update failed: \(failure.message)")
+                self.notifyUser(title: "The update was not installed", text: failure.message)
             }
         }
     }

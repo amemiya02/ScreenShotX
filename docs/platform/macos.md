@@ -1,6 +1,6 @@
 # macOS implementation notes
 
-The macOS line works on the Mac and owns `macos/`, this file, `docs/observation-checklist.md` and the `macos-*` files in `docs/observations/`.
+The macOS line works on the Mac and owns `macos/`, this file and `macos-manual-test.md`.
 
 ## Status
 
@@ -9,7 +9,7 @@ The app builds, is signed with a development identity, and runs as a menu-bar ap
 | Area | State |
 |---|---|
 | Core logic (`ScreenShotXCore`) | Selection geometry, capture state machine, color formats, file name templates, command parser, hotkey model, settings, pin model and groups, snapping, clipboard classification, annotation model, capture history records, version comparison, hot corners. Covered by 372 unit tests |
-| App shell | Menu-bar status item, single instance with command forwarding, global hotkeys, hot corners, start at login, update check, log file, application icon |
+| App shell | Menu-bar status item, single instance with command forwarding, global hotkeys, hot corners, start at login, update check with install and restart, log file, application icon |
 | Capture | Freezes every display with ScreenCaptureKit; window and UI element detection; selection with handles, keyboard nudging, region history; magnifier and color picking; captured pointer as a layer; capture history replay; whiteboard; copy, pin, save, quick save, auto save, print, text recognition; preset regions, the custom capture dialog and silent captures from the command line |
 | Annotation | Rectangle, ellipse, line, arrow, pencil, marker, mosaic, blur, text, step number, eraser; undo and redo; color presets; sizes by wheel, keys or buttons; styles remembered per tool. The same toolbar and editor serve the capture screen and pins |
 | Pins | From captures, clipboard images, image files, text, HTML and color values; move (with snapping), zoom (wheel, keys, pinch), opacity, rotate, flip, thumbnail mode, click-through, annotation, drag and drop; close / hide all / destroy with the recoverable-close stack; groups; context menu; backup and restore across launches, including stacking order |
@@ -30,11 +30,11 @@ What has been verified by running it on the development Mac (one built-in displa
 - Pins: keyboard right after creation, rotate, flip, zoom, opacity, copy (matches what is shown), close and restore, destroy, the context menu, restore after restart, text and clipboard pins, annotating a pin and keeping the result through a rotation, thumbnail mode, creating a group and switching between groups, closing a group.
 - Timing: capture ready in 47–177 ms over the runs so far, typically about 60 ms. The target is a median of 80 ms.
 
-Not yet exercised: a second display (mixed scale factors, plugging and unplugging), a real trackpad (scrolling and pinch), UI element detection (it needs the Accessibility permission, which has not been granted on this Mac), click-through on a real pin, snapping, drag and drop onto a pin, hot corners, the quick-save notification, printing, QR codes and barcodes, start at login, the update check finding a newer release (no release exists yet), and the remaining items of [macos-manual-test.md](macos-manual-test.md).
+Not yet exercised: a second display (mixed scale factors, plugging and unplugging), a real trackpad (scrolling and pinch), UI element detection (it needs the Accessibility permission, which has not been granted on this Mac), click-through on a real pin, snapping, drag and drop onto a pin, hot corners, the quick-save notification, printing, QR codes and barcodes, start at login, and the remaining items of [macos-manual-test.md](macos-manual-test.md).
 
 Defects that only showed up when the app was run, all fixed: a capture started from the command line appeared without keyboard input; the marker was invisible on dark backgrounds; Esc and Return stopped working after typing a text annotation; the pointer stayed a crosshair after a region was chosen and toolbar buttons gave no feedback under the pointer.
 
-Observation of the reference product 2.11.3 free edition is partly done; results are in [observations/macos-reference-2.11.3.md](../observations/macos-reference-2.11.3.md) and folded into the spec. The remaining items are in the observation checklist.
+Observation of the reference product 2.11.3 free edition is partly done; results are folded into the spec, and what is still open is tagged `[to verify]` there.
 
 ## Known issues
 
@@ -45,7 +45,8 @@ Observation of the reference product 2.11.3 free edition is partly done; results
 - A pin manifest entry that cannot be read is skipped and then left out when the manifest is next written; its image file is kept.
 - Annotating a pin makes the drawing part of the image when annotation ends, at the image's own resolution; it cannot be taken back after that.
 - Capture history stores every display as a PNG, about 5 MB per Retina display and record. With the default of 20 records that is on the order of 100 MB per display.
-- The update check has nothing to find until a release is published on GitHub; a missing release counts as "up to date".
+- Releases are signed ad-hoc unless `SCREENSHOTX_SIGN_IDENTITY` is set when building them, and are not notarized. Consequences: the first launch of a downloaded copy has to be allowed under System Settings → Privacy & Security, and because macOS ties the screen recording grant to the signature, the grant has to be given again after each update. Both go away with a Developer ID signature and notarization.
+- An update's package is checked against the digest on the release page and for an intact signature; the same-team check only applies when the running copy is team-signed. With ad-hoc releases, trust rests on the release page itself.
 - Settings window: no control yet for the capture pointer layer default per session, text pin colors, or custom hot-corner commands other than the presets; edit the JSON file for those.
 
 The manual pass that will confirm or clear these is in [macos-manual-test.md](macos-manual-test.md).
@@ -57,6 +58,7 @@ cd macos
 swift build                 # compile
 swift test                  # unit tests for the core library
 Scripts/bundle.sh           # build/ScreenShotX.app, signed
+Scripts/release.sh          # build/ScreenShotX-<version>-macos.zip for the release page (universal binary)
 open build/ScreenShotX.app
 ```
 
@@ -105,7 +107,7 @@ macos/
 | Window and element detection | `CGWindowList` + Accessibility API |
 | Global hotkeys | Carbon `RegisterEventHotKey` |
 | Text recognition | Vision |
-| Distribution | Developer ID signing + notarization, distributed from the website. Until then the update check only points at the GitHub release page (spec 06, 6.7) |
+| Distribution | A zip of the app on the GitHub release page, built by `Scripts/release.sh`; the app updates itself from there (spec 06, 6.7). Developer ID signing and notarization are still to come |
 
 Not on the Mac App Store: UI element detection depends on the Accessibility API, which is not available inside the sandbox.
 

@@ -239,9 +239,7 @@ See [05-settings-output.md](05-settings-output.md). Points that matter at captur
 
 ## 1.13 ScreenShotX choices on Windows
 
-What the reference product's capture screen looks like on Windows is recorded in [../observations/windows-reference-2.11.3.md](../observations/windows-reference-2.11.3.md). [observed Windows 2.11.3]
-
-- [decision] Sizes (border width, anchor size, magnifier cells and zoom) follow those observations, multiplied by the scale factor of the screen. The theme color is our own.
+- [decision] Sizes (border width, anchor size, magnifier cells and zoom) follow what was observed of the reference product on Windows 2.11.3, multiplied by the scale factor of the screen. The theme color is our own.
 - [decision] The key hints must not cover the size label; when they would, the hints move.
 - [decision] `R` / `Shift+R`: regions that are not entirely on the current screens are skipped, stepping wraps around, and the list survives a restart. Its length is `maxHistoryAreas`.
 - [decision] `V` copies the selection size as `width × height` in physical pixels (for example `301 × 201`) and the capture goes on. The reference product's text format, and whether it ends the capture, [to verify].

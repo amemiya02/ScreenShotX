@@ -13,6 +13,7 @@ A native screenshot-and-pin tool for macOS and Windows.
 [![Swift](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)](macos/)
 [![.NET](https://img.shields.io/badge/.NET-11-512BD4?logo=dotnet&logoColor=white)](windows/)
 [![Status](https://img.shields.io/badge/status-alpha-orange)](#project-status)
+[![Release](https://img.shields.io/github/v/release/amemiya02/ScreenShotX)](https://github.com/amemiya02/ScreenShotX/releases/latest)
 [![Last commit](https://img.shields.io/github/last-commit/amemiya02/ScreenShotX)](https://github.com/amemiya02/ScreenShotX/commits/main)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/amemiya02/ScreenShotX?style=flat)](https://github.com/amemiya02/ScreenShotX/stargazers)
@@ -26,8 +27,6 @@ A native screenshot-and-pin tool for macOS and Windows.
 ## What it does
 
 Press a hotkey and the screen freezes. Drag out a region, or click the window under the pointer. Draw on it, then copy it, save it, or pin it: a pin is a small borderless window that stays above every other window until you close it. Text, colors and images from the clipboard can be pinned the same way.
-
-ScreenShotX is functionally modeled on [Snipaste](https://www.snipaste.com) 2. It is an independent project: the code, the icon, the name and the UI text are our own. See [Relation to Snipaste](#relation-to-snipaste).
 
 ## Features
 
@@ -58,7 +57,7 @@ ScreenShotX is functionally modeled on [Snipaste](https://www.snipaste.com) 2. I
 - Lives in the menu bar (macOS) or the tray (Windows). No main window, no dock icon.
 - Configurable global hotkeys, a command line for scripting, and a JSON settings file that can be edited by hand.
 - On macOS: text recognition and QR codes in a region, a whiteboard, hot corners.
-- Nothing leaves the machine. The only network request is an optional update check.
+- Nothing leaves the machine. The only network requests are the optional update check and, when you choose to install it, the download of the new version.
 
 ## Screenshots
 
@@ -90,9 +89,17 @@ The full lists, including what is not done, are in [docs/platform/macos.md](docs
 
 ## Getting started
 
-There are no prebuilt downloads yet; build from source.
+### Download (macOS)
 
-### macOS
+1. Download `ScreenShotX-<version>-macos.zip` from the [latest release](https://github.com/amemiya02/ScreenShotX/releases/latest), unzip it and move `ScreenShotX.app` to the Applications folder. It runs on Apple silicon and Intel Macs with macOS 14 or later.
+2. The app is not notarized by Apple yet, so the first launch is blocked. Open System Settings → Privacy & Security, scroll down and choose **Open Anyway**.
+3. Press the capture hotkey and grant the permission described below.
+
+Later versions install themselves: the menu's **Check for Updates…** offers "Install and Restart", which downloads the new version, checks it and starts it. After an update macOS asks for the Screen Recording permission again.
+
+There is no Windows download yet; build it from source.
+
+### Build on macOS
 
 Needs macOS 14 or later and Xcode 16 or later (Swift 6).
 
@@ -107,7 +114,7 @@ On the first capture macOS asks for the **Screen Recording** permission. Grant i
 
 `F1` and `F3` are media keys on a Mac keyboard unless "Use F1, F2, etc. keys as standard function keys" is on. Hold `Fn`, or pick other keys under Settings → Hotkeys.
 
-### Windows
+### Build on Windows
 
 Needs the .NET 11 SDK and the Visual Studio C++ build tools.
 
@@ -188,7 +195,6 @@ On macOS the executable is `ScreenShotX.app/Contents/MacOS/ScreenShotX`; on Wind
 docs/
   spec/            behavior spec shared by both platforms
   platform/        implementation notes per platform
-  observations/    observation logs of the reference product
 macos/             macOS app (Swift, AppKit)
 windows/           Windows app (C#, .NET)
 AGENTS.md          working rules for contributors and coding assistants
@@ -205,12 +211,6 @@ Issues and pull requests are welcome. Before you start:
 1. Read [AGENTS.md](AGENTS.md). It holds the rules for the platform split, the spec and commit messages.
 2. Start from the spec overview in [docs/README.md](docs/README.md), then the notes for your platform.
 3. For a behavior change, change `docs/spec/` in the same pull request.
-
-## Relation to Snipaste
-
-ScreenShotX follows the behavior of Snipaste 2 where that makes sense, and says so. It is not affiliated with or endorsed by Snipaste or its authors.
-
-The spec was written only from Snipaste's public documentation and changelog and from using the free edition as an ordinary user. Its software has not been reverse engineered, decompiled or disassembled, and none of its icons, sounds, translations or UI text are used. The repository contains no files of Snipaste.
 
 ## License
 

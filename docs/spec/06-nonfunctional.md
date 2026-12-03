@@ -61,7 +61,7 @@ Requirements: [decision]
 The reference product's layout on macOS: [observed]
 
 ```
-~/.snipaste/
+~/.<product name>/
   config.ini        settings
   splog.txt         log
   history/
@@ -85,4 +85,11 @@ ScreenShotX: [decision]
 ## 6.7 Updates
 
 - Check for updates silently at startup and notify when a new version exists. [observed] macOS defaults: check on startup on, and check every 24 hours. [observed macOS 2.11.3]
-- [decision] Until signed installers are published, the check only compares the running version with the latest release on the project's GitHub page and, when that is newer, shows a notification that opens the download page. It runs at most once a day, can be turned off, and sends nothing but the request itself. Installing in place (Sparkle on macOS; Windows to be decided) comes with signed, notarized builds.
+- [decision] The check compares the running version with the latest release on the project's GitHub page. It runs at most once a day, can be turned off, and sends nothing but the request itself. A check asked for by the user always answers; the daily one only speaks up, with a notification, when there is a newer release.
+- [decision] Release packages are named `ScreenShotX-<version>-<platform>.zip`, where `<version>` is the release's tag without the leading `v` and `<platform>` is `macos` or `windows-x64`. The macOS package holds `ScreenShotX.app`.
+- [decision] Installing in place: when the newer release carries a package for this platform, the app offers "Install and Restart". It downloads the package, checks it, puts it in place of the running copy and starts again; pins come back as after any restart. Nothing is installed without the user choosing so, and not while a capture is open. Before anything is replaced, all of these must hold, otherwise the running copy stays as it is and the user is told why:
+  - the package comes from the project's release page over HTTPS, and its SHA-256 equals the digest the release lists for it;
+  - it contains this app (same identifier) in exactly the release's version, with an intact code signature;
+  - when the running copy is signed by a developer team, the new one is signed by the same team.
+- [decision] A copy that cannot replace itself (it sits in a folder that cannot be written to, runs from a read-only disk image or download location, or the release has no package for the platform) offers the download page instead.
+- [decision] Platform state: macOS implements the check and installing in place. Windows has neither yet.

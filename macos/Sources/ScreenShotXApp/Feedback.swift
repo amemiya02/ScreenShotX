@@ -14,9 +14,14 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().delegate = self
     }
 
+    /// Called on the main thread when a notification posted with an `action`
+    /// is clicked.
+    var onAction: ((String) -> Void)?
+
     /// Posts a notification. `revealPath` is a file to show in Finder when the
-    /// notification is clicked; `link` is a page to open instead.
-    func post(title: String, body: String, revealPath: String? = nil, link: String? = nil) {
+    /// notification is clicked; `link` is a page to open instead; `action` is
+    /// handed to `onAction`.
+    func post(title: String, body: String, revealPath: String? = nil, link: String? = nil, action: String? = nil) {
         guard available else {
             Log.info("Notification (not shown, no bundle): \(title)")
             return
@@ -28,6 +33,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             content.body = body
             if let revealPath { content.userInfo["reveal"] = revealPath }
             if let link { content.userInfo["link"] = link }
+            if let action { content.userInfo["action"] = action }
             center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { error in
                 if let error { Log.warning("Notification not delivered: \(error.localizedDescription)") }
             }
@@ -62,7 +68,9 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     ) {
         let info = response.notification.request.content.userInfo
         DispatchQueue.main.async {
-            if let path = info["reveal"] as? String {
+            if let action = info["action"] as? String {
+                self.onAction?(action)
+            } else if let path = info["reveal"] as? String {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
             } else if let link = info["link"] as? String, let url = URL(string: link) {
                 NSWorkspace.shared.open(url)

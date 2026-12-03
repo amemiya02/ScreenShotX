@@ -5,7 +5,7 @@ The capture screen needs a person at the keyboard: it takes over the display and
 ## Before you start
 
 1. Stop any automation that is using the screen.
-2. Quit the reference product if it is running, so the two apps do not both react to F1 and F3.
+2. Quit any other screenshot tool that uses F1 and F3, so the two apps do not both react.
 3. Build and start the app:
    ```
    cd macos
@@ -113,5 +113,6 @@ For each tool: pick it, draw inside the region, then copy and check the pasted p
 - [ ] Menu → Custom Capture…: enter a position, a size and a delay; the capture starts after the delay with that region.
 - [ ] Settings → General → hot corners: choose "Hide / show all pins" for a corner and rest the pointer there; the pins hide. Move away and back; they show.
 - [ ] Settings → General → Open at login: the app appears under System Settings → General → Login Items.
-- [ ] Menu → Check for Updates… reports that the app is up to date (no release has been published yet).
+- [ ] Menu → Check for Updates… reports that the app is up to date when it is the newest release.
+- [ ] With an older copy: Check for Updates… offers "Install and Restart"; choosing it downloads the release, the app quits and comes back as the new version with the pins in place. The menu shows "Install Version …" until then.
 - [ ] The app's icon shows in Finder and in the notification.

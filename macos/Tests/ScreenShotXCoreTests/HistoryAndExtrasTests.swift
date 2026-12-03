@@ -452,3 +452,60 @@ final class SharedHotkeyFormatTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(PinRecord.self, from: Data(bad.utf8)))
     }
 }
+
+final class ReleaseInfoTests: XCTestCase {
+    let prefix = "https://github.com/amemiya02/ScreenShotX/releases/download/"
+    let hex = String(repeating: "ab", count: 32)
+
+    func decode(_ json: String) throws -> ReleaseInfo {
+        try JSONDecoder().decode(ReleaseInfo.self, from: Data(json.utf8))
+    }
+
+    func testDecodesTheReleaseAnswer() throws {
+        let release = try decode(
+            """
+            {"tag_name":"v0.2.0","html_url":"https://github.com/amemiya02/ScreenShotX/releases/tag/v0.2.0","unknown":1,
+             "assets":[
+              {"name":"ScreenShotX-0.2.0-windows-x64.zip","browser_download_url":"\(prefix)v0.2.0/ScreenShotX-0.2.0-windows-x64.zip"},
+              {"name":"ScreenShotX-0.2.0-macos.zip","size":123,"digest":"sha256:\(hex)",
+               "browser_download_url":"\(prefix)v0.2.0/ScreenShotX-0.2.0-macos.zip"}]}
+            """)
+        XCTAssertEqual(release.version, "0.2.0")
+        let package = try XCTUnwrap(release.package(platform: "macos"))
+        XCTAssertEqual(package.sha256, hex)
+        XCTAssertEqual(package.size, 123)
+        XCTAssertTrue(package.isServed(from: prefix))
+        XCTAssertNil(release.package(platform: "linux"))
+    }
+
+    func testReleaseWithoutPackages() throws {
+        let release = try decode(#"{"tag_name":"0.3"}"#)
+        XCTAssertEqual(release.version, "0.3")
+        XCTAssertNil(release.package(platform: "macos"))
+    }
+
+    func testPackageMustCarryTheReleaseVersion() {
+        let release = ReleaseInfo(
+            tagName: "v0.2.0", assets: [.init(name: "ScreenShotX-0.1.0-macos.zip", downloadURL: prefix + "x.zip")])
+        XCTAssertNil(release.package(platform: "macos"))
+    }
+
+    func testDigestForms() {
+        func asset(_ digest: String?) -> ReleaseInfo.Asset { .init(name: "a", downloadURL: prefix + "a", digest: digest) }
+        XCTAssertEqual(asset("SHA256:" + hex.uppercased()).sha256, hex)
+        XCTAssertNil(asset(nil).sha256)
+        XCTAssertNil(asset("sha1:" + hex).sha256)
+        XCTAssertNil(asset("sha256:abc").sha256)
+        XCTAssertNil(asset("sha256:" + String(repeating: "zz", count: 32)).sha256)
+    }
+
+    func testOnlyTheProjectsReleasePageIsTrusted() {
+        func served(_ url: String) -> Bool { ReleaseInfo.Asset(name: "a", downloadURL: url).isServed(from: prefix) }
+        XCTAssertTrue(served(prefix + "v1/a.zip"))
+        XCTAssertFalse(served("http://github.com/amemiya02/ScreenShotX/releases/download/v1/a.zip"))
+        XCTAssertFalse(served("https://example.com/a.zip"))
+        XCTAssertFalse(served("https://github.com/amemiya02/ScreenShotX/releases/download.evil/a.zip"))
+        XCTAssertFalse(served(prefix + "../../../other/repo/a.zip"))
+        XCTAssertFalse(served(prefix + "v1/a.zip?x=1"))
+    }
+}

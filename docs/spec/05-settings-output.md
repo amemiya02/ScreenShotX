@@ -12,7 +12,7 @@ The tables below combine what the docs and changelog establish with the defaults
 |---|---|---|
 | Language | Interface language. macOS default: system language; 24 languages listed | [observed] [observed macOS 2.11.3] |
 | Run on system startup | Windows can optionally run as administrator. macOS default: off | [docs] [observed macOS 2.11.3] |
-| Configuration storage location | Can open the containing folder. macOS default `~/.snipaste/config.ini`, with buttons to open the containing folder, open the file in a text editor, and change the location | [docs] [observed macOS 2.11.3] |
+| Configuration storage location | Can open the containing folder. On macOS a file in a hidden folder in the home folder by default, with buttons to open the containing folder, open the file in a text editor, and change the location | [docs] [observed macOS 2.11.3] |
 | History folder | Where pin backups and capture history are stored | [docs] |
 | Auto backup | Backs up the capture state and the pins so they can be recovered at next launch. macOS default: on | [observed macOS 2.11.3] |
 | Enhanced tray menu | Adds more commands to the tray menu (see 04, 4.5). macOS default: on | [observed macOS 2.11.3] |
@@ -143,7 +143,7 @@ On macOS the Control page has three sub-pages: Global Hotkeys (defaults in 04, 4
 ## 5.2 Config file
 
 - The reference product keeps all settings in one INI file, grouped by feature. Advanced options not exposed in the UI are set by editing it by hand, which must be done while the app is not running. [docs]
-- On macOS it is in a dedicated hidden folder in the user's home folder (`~/.snipaste/config.ini` by default; the location can be changed from the General page). The history folder and the log file are in the same folder. [observed] [observed macOS 2.11.3]
+- On macOS it is in a dedicated hidden folder in the user's home folder (by default; the location can be changed from the General page). The history folder and the log file are in the same folder. [observed] [observed macOS 2.11.3]
 - Only values that differ from the defaults are written. [observed] (a config file where only the language and capture hotkey were changed had just a few lines)
 
 [decision] Setting keys added for the features above, with their defaults: `detectElements` false, `maxHistoryRecords` 20 (0 turns history off), `playSoundOnCopy` false, `playSoundOnQuickSave` false, `quickSaveNotification` true, `thumbnailSize` 50, `pinSnapDistance` 20, `pinFlashOnGroupSwitch` true, `pinKeepOriginalOnDrop` false, `hotCorners` {}, `hotCornersEnabled` true, `checkForUpdates` true. Start at login is kept by the operating system, not in the file.

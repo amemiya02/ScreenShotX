@@ -4,7 +4,7 @@ This file is for coding assistants and collaborators working in this repository.
 
 ## What the project is
 
-ScreenShotX is an independently developed screenshot-and-pin tool, functionally modeled on Snipaste 2 (called "the reference product" in the docs). It targets macOS and Windows only. Each platform is implemented with native technology, with no shared code.
+ScreenShotX is an independently developed screenshot-and-pin tool, functionally modeled on an existing screenshot tool (called "the reference product" in the docs). It targets macOS and Windows only. Each platform is implemented with native technology, with no shared code.
 
 ## Platform split
 
@@ -12,8 +12,8 @@ The repository is driven by two development lines, each on its own machine:
 
 | Line | Machine | Owned paths |
 |---|---|---|
-| macOS | Mac | `macos/`, `docs/platform/macos.md`, `docs/platform/macos-manual-test.md`, `docs/observation-checklist.md`, and files in `docs/observations/` whose name starts with `macos-` |
-| Windows | Windows PC | `windows/`, `docs/platform/windows.md`; may add `windows-*.md` files in `docs/observations/` |
+| macOS | Mac | `macos/`, `docs/platform/macos.md`, `docs/platform/macos-manual-test.md` |
+| Windows | Windows PC | `windows/`, `docs/platform/windows.md` |
 
 First work out which machine you are on, then touch only the paths you own. On Windows do not change `macos/`; on the Mac do not change `windows/`. You can neither build nor verify the other platform's code.
 

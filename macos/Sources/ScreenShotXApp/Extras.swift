@@ -79,50 +79,6 @@ final class HotCornerMonitor {
     }
 }
 
-/// Looks for a newer release (spec 06, 6.7). The only thing sent is an
-/// ordinary request for the public release page; nothing about the user or
-/// the machine goes with it.
-enum UpdateChecker {
-    private struct Release: Decodable {
-        let tagName: String
-        let htmlURL: String?
-
-        enum CodingKeys: String, CodingKey {
-            case tagName = "tag_name"
-            case htmlURL = "html_url"
-        }
-    }
-
-    enum Outcome {
-        case newer(version: String, page: String)
-        case upToDate
-        case failed(String)
-    }
-
-    static func check(completion: @escaping (Outcome) -> Void) {
-        guard let url = URL(string: AppInfo.releasesAPI) else { return }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("ScreenShotX-update-check", forHTTPHeaderField: "User-Agent")
-        URLSession.shared.dataTask(with: request) { data, response, error in
-            let outcome: Outcome
-            if let error {
-                outcome = .failed(error.localizedDescription)
-            } else if let http = response as? HTTPURLResponse, http.statusCode == 404 {
-                // No release has been published yet.
-                outcome = .upToDate
-            } else if let data, let release = try? JSONDecoder().decode(Release.self, from: data) {
-                outcome =
-                    VersionNumber.isNewer(release.tagName, than: AppInfo.version)
-                    ? .newer(version: release.tagName, page: release.htmlURL ?? AppInfo.releasesPage) : .upToDate
-            } else {
-                outcome = .failed("The answer from the release server could not be read.")
-            }
-            DispatchQueue.main.async { completion(outcome) }
-        }.resume()
-    }
-}
-
 /// Start at login, through the system's own login-item list.
 enum LoginItem {
     static var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
