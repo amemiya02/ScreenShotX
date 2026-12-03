@@ -4,10 +4,11 @@ This document describes how the Windows app is built and what state it is in. Ho
 
 ## Current state
 
-- The app is in `windows/`. It covers milestones 1 to 5 below and part of 6; what is missing is listed under "Not done yet".
-- Three layers of tests: unit tests for the pure logic, a self-test that runs the real app in-process (`ScreenShotX.exe --selftest <folder>`), and a real-input smoke test that drives a published build with injected mouse and keyboard input (`windows/tools/smoke-test.ps1`).
+- The app is in `windows/`. It covers all six milestones below; the parts of the spec that are still missing are listed under "Not done yet".
+- Three layers of tests: 379 unit tests for the pure logic, a self-test of 230 checks that runs the real app in-process (`ScreenShotX.exe --selftest <folder>`), and a real-input smoke test of 39 checks that drives a published build with injected mouse and keyboard input (`windows/tools/smoke-test.ps1`). All of them pass on the test machine.
 - Verified on one machine only: Windows 11, one 1920 × 1080 screen at 100 %. Screens with mixed scale factors and a full-screen foreground program have not been tried.
 - Observation of the reference product on Windows covers only the capture screen right after the trigger. The reference product runs elevated on the development machine, so injected input cannot drive it; anything further needs a person at the keyboard.
+
 ## Tech stack
 
 What is in use, and why. Where the plan made before there was a Windows machine turned out differently, the reason is given.
@@ -23,7 +24,7 @@ What is in use, and why. Where the plan made before there was a Windows machine 
 | Window detection | Win32 enumeration with DWM extended frame bounds | Matches spec 01, section 1.5. UI elements come from UI Automation, asked on a worker thread |
 | Global hotkeys | `RegisterHotKey` | The standard way |
 | Settings and manifests | System.Text.Json with source generation | Reflection-free, as NativeAOT needs |
-| Distribution | Unpackaged, one exe | `--config PATH` gives a portable setup: all data lives next to that file |
+| Distribution | Unpackaged, one exe, released as `ScreenShotX-<version>-windows-x64.zip`; no installer | `--config PATH` gives a portable setup: all data except the log lives next to that file |
 
 WinUI 3 and Win2D were planned but not used: everything they were meant for is covered by Win32 and Direct2D, and they would have needed their own NativeAOT verification.
 
@@ -44,17 +45,35 @@ Things that turned out to matter:
 - The eraser is drawn with a bitmap brush of the unannotated frame, so it is the same code on screen and in the output. Mosaic, blur and eraser each get their copy of the frame the first time they are needed.
 - Annotations travel as the JSON of spec 02 section 2.8 (`AnnotationJson` in Core). A capture record is `snips/NNNNNN.png`, `NNNNNN.json` (only when annotated) and `NNNNNN.txt`, written in that order; the text file completes the record. Each tool's style is kept in `toolstyles.json` beside the settings file, as style objects of the same shape with sizes in logical units; that file is private to Windows.
 - The whiteboard is an ordinary capture session over a white frame with a fixed, full selection.
+
+The same for pins:
+
+- Every group's pins exist as windows; only the current group's are shown. `PinWindow` is split into parts: the window itself, `Drawing`, `Groups` (groups, selection, commands on several pins) and `Menu`. The pin entries of the tray menu are in `PinTrayMenu`.
+- An opaque pin is painted with GDI in `WM_PAINT` and its opacity is `SetLayeredWindowAttributes`. A pin with transparency hands a premultiplied bitmap to `UpdateLayeredWindow`; alpha 0 lets the mouse through ("transparent"), alpha 1 does not ("pseudo-transparent"). Changing between the two ways needs `WS_EX_LAYERED` cleared and set again.
+- Drag and drop: `IDropTarget` is a hand-built COM object (a block of native memory with a function table of `UnmanagedCallersOnly` methods), since NativeAOT here has no COM marshalling. It needs `OleInitialize` on the UI thread.
+- HTML: the "HTML Format" clipboard data is cut to its fragment and parsed by `HtmlSubset` in Core into text plus style runs; `HtmlImage` lays them out in one DirectWrite text layout (ranges for weight, style, size, family; brushes as drawing effects for colors; `HitTestTextRange` for backgrounds) and draws it with Direct2D into a bitmap.
+- Transparency travels on the clipboard as the registered format "PNG", next to a flattened `CF_DIB`.
+- The duplicate check compares a 64-bit fingerprint of the pixels and the source text, and is skipped while the clipboard sequence number is still the one from the pin's own copy.
+- Annotating a pin reuses the capture session over the pin's image at 100 %; what is drawn becomes part of the pin's image.
+
 ## Folder layout
 
 ```
 windows/
-  ScreenShotX.sln
+  ScreenShotX.slnx
   src/
-    ScreenShotX.Core/       pure logic without Win32: geometry, selection, annotations, toolbar layout,
-                            image operations, hotkeys, settings, command line, pin manifest
-    ScreenShotX.App/        the app: entry point, tray, single instance, command dispatch,
-      Capture/              screen grab, overlay windows, capture session, annotation editor and renderer
-      Pin/                  pin windows, clipboard content, pin store
+    ScreenShotX.Core/       pure logic without Win32: geometry, selection, annotations and their JSON
+                            (AnnotationJson), toolbar layout, image operations, hotkeys, settings,
+                            command line, pin manifest and groups (PinLogic), HTML subset (HtmlText),
+                            hot corners, custom capture, update check, the autostart task definition
+    ScreenShotX.App/        the app: entry point, tray, single instance, command dispatch (AppHost),
+                            preferences window (SettingsWindow on FormWindow), custom capture dialog,
+                            Updater, Autostart, HotCornerWatcher, Feedback (sounds, notifications),
+                            image reading and writing, the self-test (SelfTest*.cs)
+      Capture/              screen grab, overlay windows, capture session, annotation editor and
+                            renderer, WindowFinder, ElementFinder, SnipHistory
+      Pin/                  pin windows, clipboard content, drop target, HTML and text rendering,
+                            tray menu entries, pin store
   tests/
     ScreenShotX.Core.Tests/ unit tests for Core
   tools/
@@ -62,6 +81,7 @@ windows/
 ```
 
 The split is by testability, not by feature: whatever can be decided without a window lives in Core and is unit-tested.
+
 ## First milestone: the minimal loop
 
 Status: done, except that the dual-display and full-screen criteria below have not been checked (no such setup at hand).
@@ -93,25 +113,19 @@ This milestone deliberately includes the two things most likely to go wrong: mul
 | Milestone | Content | Spec | Status |
 |---|---|---|---|
 | 2 | Window detection and highlight, magnifier and color picking, pixel-level keyboard control, save to file and quick save | 01, 05 | Done |
-| 3 | Annotation: rectangle, ellipse, line and arrow, pencil, mosaic, text, undo and redo | 02 | Done, plus marker and blur |
-| 4 | Full pin features: all kinds of clipboard content, opacity, rotate and flip, close and restore, groups, restore after restart | 03 | Done |
+| 3 | Annotation: rectangle, ellipse, line and arrow, pencil, mosaic, text, undo and redo | 02 | Done, plus marker, blur, step numbers, eraser, polylines, line styles, filled and rounded shapes, and picking a shape up again |
+| 4 | Full pin features: all kinds of clipboard content, opacity, rotate and flip, close and restore, groups, restore after restart | 03 | Done, except animated images; also HTML as styled text, transparency, drop, multi-select |
 | 5 | Settings UI, all global hotkeys, command-line interface | 04, 05 | Done |
-| 6 | UI element detection, capture history replay, whiteboard, remaining P1 | 01 | History replay, earlier regions, pointer layer done |
+| 6 | UI element detection, capture history replay, whiteboard, remaining P1 | 01 | Done: element detection, history replay, earlier regions, pointer layer, key hints, cross lines, region presets, F5, whiteboard. What is left of each is under "Not done yet" |
 
 ## Not done yet
 
-- Pins: animated images, printing, Solo, the group manager window and reordering groups, right click on a group's name in the tray menu (rename and close act on the current group instead), dragging a pin out as a file (not in the spec). The new pin settings (spec 05 section 5.5) have no controls in the preferences window yet.
-- Pin implementation notes:
-  - Every group's pins exist as windows; only the current group's are shown. `PinWindow` is split into parts: the window itself, `Drawing`, `Groups` (groups, selection, commands on several pins) and `Menu`.
-  - An opaque pin is painted with GDI in `WM_PAINT` and its opacity is `SetLayeredWindowAttributes`. A pin with transparency hands a premultiplied bitmap to `UpdateLayeredWindow`; alpha 0 lets the mouse through ("transparent"), alpha 1 does not ("pseudo-transparent"). Changing between the two ways needs `WS_EX_LAYERED` cleared and set again.
-  - Drag and drop: `IDropTarget` is a hand-built COM object (a block of native memory with a function table of `UnmanagedCallersOnly` methods), since NativeAOT here has no COM marshalling. It needs `OleInitialize` on the UI thread.
-  - HTML: the "HTML Format" clipboard data is cut to its fragment and parsed by `HtmlSubset` in Core into text plus style runs; `HtmlImage` lays them out in one DirectWrite text layout (ranges for weight, style, size, family; brushes as drawing effects for colors; `HitTestTextRange` for backgrounds) and draws it with Direct2D into a bitmap.
-  - Transparency travels on the clipboard as the registered format "PNG", next to a flattened `CF_DIB`.
-  - The duplicate check compares a 64-bit fingerprint of the pixels and the source text, and is skipped while the clipboard sequence number is still the one from the pin's own copy.
-- Other: installing an update in place (the check only offers the release page), choosing a sound file, hot corners and tray clicks that can be customized further, tray icon styles, pin groups in the tray menu, proxy settings of its own, the legacy-bitmap clipboard option (the clipboard already gets a plain `CF_DIB` without alpha, which is the form that option is about). "Start as administrator" is written but has never been run through its confirmation prompt: automated tests must not raise one. Only the task definition was registered, read back and removed, without elevation.
-- Capture: stepping between parent and child elements with the wheel, quick annotation of an element by right click, the exclusion list and the conservative method for element detection; holding F5 for a continuous refresh; whiteboard fill color, single screen and transparent whiteboard; aspect-ratio and size entry for the selection.
+- Capture: stepping between parent and child elements with the wheel, quick annotation of an element by right click, the exclusion list and the conservative method for element detection; holding F5 for a continuous refresh; whiteboard fill color, single screen and transparent whiteboard; a fixed aspect ratio and typing a size for the selection (saved sizes exist as region presets, and the custom capture dialog takes numbers); blocking a single Win key press during capture.
 - Annotation: opacity (the system color dialog has none), strength of mosaic and blur, brush and fill modes for marker / mosaic / blur / eraser, picking up freehand strokes and polylines, resizing with `Shift` + wheel, `Alt+C` color pick, pencil smoothing, text styling, button tooltips. Annotations are stored with capture history but not with pins: what is drawn on a pin becomes part of its image.
-- Verification on mixed scale factors and with a full-screen foreground program.
+- Pins: animated images, printing, Solo, the group manager window, reordering groups, switching to the previously active group, right click on a group's name in the tray menu (rename and close act on the current group instead), fixing a pin to one virtual desktop, pasting text as an image (or HTML as plain text) straight into the current program, dragging a pin out as a file (not in the spec).
+- Other: installing an update in place (the check only offers the release page), choosing a sound file, hot corners and tray clicks that can be customized further, tray icon styles, proxy settings of its own (the update check uses the system's), the legacy-bitmap clipboard option (the clipboard already gets a plain `CF_DIB` without alpha, which is the form that option is about). These keys of the settings file are read and kept but nothing acts on them yet, so they have no row in the preferences window: `autoBackup`, `confirmOnEscape`, `showAnchors`, `selectionBorderWidth`, `colorFormats`, `imageQuality`, `rememberLastExtension`, `pinShadow`, `pinUseCapturePosition`, `textToImage`, `neverPinFilePaths`. The user-visible text is Chinese only, the tray icon is drawn in code, and the exe is not signed.
+- Verification: mixed scale factors, more than one screen, and a full-screen foreground program have not been tried. "Start as administrator" is written but has never been run through its confirmation prompt: automated tests must not raise one. Only the task definition was registered, read back and removed, without elevation. The default hotkeys F1, F3 and Ctrl+F3 could not be registered on the test machine because other programs hold them there; the tests use other keys.
+
 ## Spec items that need special care on Windows
 
 These behaviors are in the spec but hold only on Windows, or have special cases on Windows:
@@ -140,21 +154,24 @@ Many `[to verify]` items in the spec, and all Windows-only behaviors, need someo
 
 ## Shared data formats
 
-The settings file and the pin manifest are defined in spec 05 section 5.5 and spec 03 section 3.10, and Windows implements them as written. The annotation data schema is not defined yet. The capture history and the list of earlier regions are private to each platform.
+The settings file, the pin manifest and the annotation data are defined in spec 05 section 5.5, spec 03 section 3.10 and spec 02 section 2.8, and Windows implements them as written. The capture history, the list of earlier regions and the per-tool styles are private to each platform.
 
 Storage on Windows, by default under `%APPDATA%\ScreenShotX\`, or next to the file given with `--config`:
 
 ```
 settings.json     settings
+toolstyles.json   the style last used with each annotation tool
 regions.txt       regions of earlier captures, newest first, one "x,y,width,height" per line
+update-check.txt  the time of the last update check that got an answer, in seconds since 1970 UTC
 pins/             manifest.json and one PNG per pin
-snips/            capture history: NNNNNN.png (the whole frozen screen) and NNNNNN.txt (its area and the selection)
-logs/             log files
+snips/            capture history: NNNNNN.png (the whole frozen screen), NNNNNN.json (the annotations,
+                  only when there are any) and NNNNNN.txt (the screen's area and the selection)
 ```
 
-`update-check.txt` (the time of the last update check that got an answer, in seconds since 1970 UTC) is also there, private to Windows.
+The log is always `%APPDATA%\ScreenShotX\logs\screenshotx.log`, also when `--config` is given: it is opened before the command line is read.
 
-A history record counts only when its `.txt` exists; it is written after the image, so an interrupted write leaves nothing that looks complete, and leftovers are removed at the next start.
+A history record counts only when its `.txt` exists; it is written last, so an interrupted write leaves nothing that looks complete, and leftovers are removed at the next start.
+
 ## When the spec does not cover a case
 
 1. First see how the reference product does it on Windows, write it into the spec and tag it `[observed Windows]`.

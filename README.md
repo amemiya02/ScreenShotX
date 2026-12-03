@@ -33,7 +33,7 @@ Press a hotkey and the screen freezes. Drag out a region, or click the window un
 **Capture**
 
 - Freezes every display at once; a region can span displays.
-- Offers the window under the pointer as the region; on macOS, Tab switches to individual buttons and fields.
+- Offers the window under the pointer as the region; Tab switches to individual buttons and fields.
 - Magnifier with pixel position and color value; `C` copies the color.
 - Pixel-level control from the keyboard: move, grow and shrink the region one point at a time.
 - Capture history: `,` and `.` step back and forward through earlier captures, region and annotations included.
@@ -41,7 +41,7 @@ Press a hotkey and the screen freezes. Drag out a region, or click the window un
 
 **Annotate**
 
-- Rectangle, ellipse, line, arrow, pencil, marker, mosaic, blur and text on both platforms; step numbers and eraser on macOS.
+- Rectangle, ellipse, line, arrow, pencil, marker, mosaic, blur, text, step numbers and eraser.
 - Undo and redo; stroke size with the wheel; color presets.
 - What you see is what is saved: one renderer draws the preview and the output.
 
@@ -50,14 +50,14 @@ Press a hotkey and the screen freezes. Drag out a region, or click the window un
 - Pin a capture where it was taken, or pin the clipboard: images, text, color values, image files.
 - Move, zoom, change opacity, rotate, flip, shrink to a thumbnail, make click-through.
 - Close and bring back; hide and show all; pins survive a restart.
-- On macOS: annotate a pin, and sort pins into groups.
+- Annotate a pin, and sort pins into groups.
 
 **Everything else**
 
 - Lives in the menu bar (macOS) or the tray (Windows). No main window, no dock icon.
 - Configurable global hotkeys, a command line for scripting, and a JSON settings file that can be edited by hand.
-- On macOS: text recognition and QR codes in a region, a whiteboard, hot corners.
-- Nothing leaves the machine. The only network requests are the optional update check and, when you choose to install it, the download of the new version.
+- A whiteboard to draw on, and hot corners that run a command. On macOS: text recognition and QR codes in a region.
+- Nothing leaves the machine. The only network requests are the optional update check and, on macOS when you choose to install it, the download of the new version.
 
 ## Screenshots
 
@@ -76,13 +76,14 @@ Each platform has its own native implementation; the two share a behavior spec a
 | System | macOS 14 or later | Windows 10 2004 or later, x64 |
 | Built with | Swift 6, AppKit, ScreenCaptureKit | C# on .NET 11 (NativeAOT), Win32, Direct2D |
 | Region capture, window detection, magnifier | ✅ | ✅ |
-| UI element detection | ✅ | — |
+| UI element detection | ✅ | ✅ |
 | Basic annotation tools | ✅ | ✅ |
-| Step numbers, eraser | ✅ | — |
+| Step numbers, eraser | ✅ | ✅ |
 | Pins: zoom, opacity, rotate, flip, thumbnail, click-through | ✅ | ✅ |
-| Pin groups, annotating a pin | ✅ | — |
+| Pin groups, annotating a pin | ✅ | ✅ |
 | Capture history | ✅ | ✅ |
-| Whiteboard, text recognition, hot corners | ✅ | — |
+| Whiteboard, hot corners, update check | ✅ | ✅ |
+| Text recognition, installing updates in place | ✅ | — |
 | Command line, hotkeys, settings window | ✅ | ✅ |
 
 The full lists, including what is not done, are in [docs/platform/macos.md](docs/platform/macos.md) and [docs/platform/windows.md](docs/platform/windows.md).
@@ -97,7 +98,13 @@ The full lists, including what is not done, are in [docs/platform/macos.md](docs
 
 Later versions install themselves: the menu's **Check for Updates…** offers "Install and Restart", which downloads the new version, checks it and starts it. After an update macOS asks for the Screen Recording permission again.
 
-There is no Windows download yet; build it from source.
+### Download (Windows)
+
+1. Download `ScreenShotX-<version>-windows-x64.zip` from the [latest release](https://github.com/amemiya02/ScreenShotX/releases/latest) and unzip it anywhere. It needs Windows 10 2004 or later, x64, and no installer.
+2. Run `ScreenShotX.exe`; an icon appears in the tray. The file is not signed, so Windows SmartScreen may warn on the first start: choose **More info**, then **Run anyway**.
+3. Press `F1` to capture. If another program already holds `F1` or `F3`, the app says so; pick other keys under Preferences → Hotkeys.
+
+The tray menu's update check tells you when a newer release exists and opens its page; on Windows a new version is installed by replacing the file.
 
 ### Build on macOS
 
@@ -136,10 +143,10 @@ Run `ScreenShotX.exe`; an icon appears in the tray. More in [windows/README.md](
 |---|---|
 | Capture | `F1` |
 | Capture and copy as soon as a region is chosen | `Mod+F1` |
-| Custom capture: enter a position, size and delay (macOS) | `Shift+F1` |
+| Custom capture: enter a position, size and delay | `Shift+F1` |
 | Pin the clipboard, or bring back the last closed pin | `F3` |
 | Hide / show all pins | `Shift+F3` |
-| Switch pin group (macOS) | `Mod+F3` |
+| Switch pin group | `Mod+F3` |
 
 ### During a capture
 
