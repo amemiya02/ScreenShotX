@@ -48,4 +48,6 @@ The reference product's license forbids reverse engineering, decompiling and dis
 ## Writing docs
 
 - Documentation, code comments and commit messages are written in English.
+- `README.zh-CN.md` is the Simplified Chinese version of `README.md`, and the only Chinese document. Change both in the same commit and keep their structure identical.
+- Pictures for the READMEs live in `docs/assets/`. Screenshots show only ScreenShotX over made-up content: nothing from a real desktop, and nothing of the reference product.
 - Shortcut notation: `Mod` is the primary modifier key, ⌘ on macOS and Ctrl on Windows.

@@ -1,40 +1,217 @@
+<div align="center">
+
+<img src="docs/assets/icon.png" width="128" height="128" alt="ScreenShotX icon">
+
 # ScreenShotX
 
-A screenshot-and-pin tool: capture the screen, annotate, and pin images or text as small always-on-top windows that float on the screen. Functionally modeled on Snipaste 2; the code, icons, name and UI text are all our own.
+**Capture the screen, mark it up, and pin it on top of everything else.**
 
-## Status
+A native screenshot-and-pin tool for macOS and Windows.
 
-The behavior spec is in its first draft. The macOS app exists and runs; the Windows app has not been started.
+[![CI](https://github.com/amemiya02/ScreenShotX/actions/workflows/ci.yml/badge.svg)](https://github.com/amemiya02/ScreenShotX/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/platform-macOS%2014%2B%20%7C%20Windows%2010%2B-blue)](#platform-support)
+[![Swift](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)](macos/)
+[![.NET](https://img.shields.io/badge/.NET-11-512BD4?logo=dotnet&logoColor=white)](windows/)
+[![Status](https://img.shields.io/badge/status-alpha-orange)](#project-status)
+[![Last commit](https://img.shields.io/github/last-commit/amemiya02/ScreenShotX)](https://github.com/amemiya02/ScreenShotX/commits/main)
+[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/amemiya02/ScreenShotX?style=flat)](https://github.com/amemiya02/ScreenShotX/stargazers)
 
-| Part | Status |
+**English** · [简体中文](README.zh-CN.md)
+
+<img src="docs/assets/macos-capture.png" width="820" alt="The capture screen on macOS: a selected region with a rectangle, an arrow, text, step numbers, a mosaic and a highlighter stroke, and the toolbar below it">
+
+</div>
+
+## What it does
+
+Press a hotkey and the screen freezes. Drag out a region, or click the window under the pointer. Draw on it, then copy it, save it, or pin it: a pin is a small borderless window that stays above every other window until you close it. Text, colors and images from the clipboard can be pinned the same way.
+
+ScreenShotX is functionally modeled on [Snipaste](https://www.snipaste.com) 2. It is an independent project: the code, the icon, the name and the UI text are our own. See [Relation to Snipaste](#relation-to-snipaste).
+
+## Features
+
+**Capture**
+
+- Freezes every display at once; a region can span displays.
+- Offers the window under the pointer as the region; on macOS, Tab switches to individual buttons and fields.
+- Magnifier with pixel position and color value; `C` copies the color.
+- Pixel-level control from the keyboard: move, grow and shrink the region one point at a time.
+- Capture history: `,` and `.` step back and forward through earlier captures, region and annotations included.
+- Silent captures from the command line, to the clipboard, a file or a pin.
+
+**Annotate**
+
+- Rectangle, ellipse, line, arrow, pencil, marker, mosaic, blur and text on both platforms; step numbers and eraser on macOS.
+- Undo and redo; stroke size with the wheel; color presets.
+- What you see is what is saved: one renderer draws the preview and the output.
+
+**Pin**
+
+- Pin a capture where it was taken, or pin the clipboard: images, text, color values, image files.
+- Move, zoom, change opacity, rotate, flip, shrink to a thumbnail, make click-through.
+- Close and bring back; hide and show all; pins survive a restart.
+- On macOS: annotate a pin, and sort pins into groups.
+
+**Everything else**
+
+- Lives in the menu bar (macOS) or the tray (Windows). No main window, no dock icon.
+- Configurable global hotkeys, a command line for scripting, and a JSON settings file that can be edited by hand.
+- On macOS: text recognition and QR codes in a region, a whiteboard, hot corners.
+- Nothing leaves the machine. The only network request is an optional update check.
+
+## Screenshots
+
+The screenshots show the macOS app.
+
+| Pins floating over other windows | Settings |
 |---|---|
-| Behavior spec | First draft complete. Interactive observation on macOS is partly done, with results in [docs/observations/macos-reference-2.11.3.md](docs/observations/macos-reference-2.11.3.md); about 35 items are still `[to verify]`, listed in [docs/observation-checklist.md](docs/observation-checklist.md) |
-| macOS implementation | Builds and runs as a menu-bar app: capture with history replay and whiteboard, annotation, pins with groups, text recognition, hot corners. Exercised end to end on a single display; multi-display, trackpad and input-method behavior are not yet checked; see [docs/platform/macos.md](docs/platform/macos.md) |
-| Windows implementation | Not started; handover notes in [docs/platform/windows.md](docs/platform/windows.md) |
+| <img src="docs/assets/macos-pins.png" alt="Three pins over a window: an annotated capture, a text note and a color card"> | <img src="docs/assets/macos-settings.png" width="360" alt="The hotkeys page of the settings window"> |
 
-## Layout
+## Platform support
+
+Each platform has its own native implementation; the two share a behavior spec and data formats, not code.
+
+| | macOS | Windows |
+|---|---|---|
+| System | macOS 14 or later | Windows 10 2004 or later, x64 |
+| Built with | Swift 6, AppKit, ScreenCaptureKit | C# on .NET 11 (NativeAOT), Win32, Direct2D |
+| Region capture, window detection, magnifier | ✅ | ✅ |
+| UI element detection | ✅ | — |
+| Basic annotation tools | ✅ | ✅ |
+| Step numbers, eraser | ✅ | — |
+| Pins: zoom, opacity, rotate, flip, thumbnail, click-through | ✅ | ✅ |
+| Pin groups, annotating a pin | ✅ | — |
+| Capture history | ✅ | ✅ |
+| Whiteboard, text recognition, hot corners | ✅ | — |
+| Command line, hotkeys, settings window | ✅ | ✅ |
+
+The full lists, including what is not done, are in [docs/platform/macos.md](docs/platform/macos.md) and [docs/platform/windows.md](docs/platform/windows.md).
+
+## Getting started
+
+There are no prebuilt downloads yet; build from source.
+
+### macOS
+
+Needs macOS 14 or later and Xcode 16 or later (Swift 6).
+
+```sh
+git clone https://github.com/amemiya02/ScreenShotX.git
+cd ScreenShotX/macos
+Scripts/bundle.sh release
+open build/ScreenShotX.app
+```
+
+On the first capture macOS asks for the **Screen Recording** permission. Grant it under System Settings → Privacy & Security, then quit and reopen the app. UI element detection also needs the **Accessibility** permission; everything else works without it.
+
+`F1` and `F3` are media keys on a Mac keyboard unless "Use F1, F2, etc. keys as standard function keys" is on. Hold `Fn`, or pick other keys under Settings → Hotkeys.
+
+### Windows
+
+Needs the .NET 11 SDK and the Visual Studio C++ build tools.
+
+```sh
+git clone https://github.com/amemiya02/ScreenShotX.git
+cd ScreenShotX
+dotnet publish windows/src/ScreenShotX.App -c Release -o <output folder>
+```
+
+Run `ScreenShotX.exe`; an icon appears in the tray. More in [windows/README.md](windows/README.md).
+
+## Usage
+
+### Global hotkeys
+
+`Mod` is ⌘ on macOS and Ctrl on Windows. All of them can be changed.
+
+| Action | Default |
+|---|---|
+| Capture | `F1` |
+| Capture and copy as soon as a region is chosen | `Mod+F1` |
+| Custom capture: enter a position, size and delay (macOS) | `Shift+F1` |
+| Pin the clipboard, or bring back the last closed pin | `F3` |
+| Hide / show all pins | `Shift+F3` |
+| Switch pin group (macOS) | `Mod+F3` |
+
+### During a capture
+
+| Key | Action |
+|---|---|
+| `Enter`, `Mod+C`, double-click | Copy the region |
+| `Mod+T`, middle click | Pin the region where it is |
+| `Mod+S` / `Shift+Mod+S` | Save as… / quick save |
+| Arrow keys | Move the region by one point |
+| `Mod` / `Shift` + arrow | Grow / shrink one edge |
+| `C` | Copy the color under the pointer |
+| `,` / `.` | Earlier / later capture |
+| Right click | Choose again; once more to leave |
+| `Esc` | Leave |
+
+### On a pin
+
+| Input | Action |
+|---|---|
+| Drag | Move |
+| Wheel | Zoom |
+| `Mod` + wheel | Opacity |
+| `1` / `2`, `3` / `4` | Rotate, flip |
+| `Shift` + double-click | Thumbnail |
+| `Esc`, double-click | Close (the pin hotkey brings it back) |
+| `Shift+Esc` | Destroy |
+| Right click | Menu |
+
+The complete key table is in [docs/spec/04-commands-hotkeys.md](docs/spec/04-commands-hotkeys.md).
+
+### Command line
+
+The app's own executable is also its command-line client. While the app runs, a second launch hands over its command and exits.
+
+```sh
+screenshotx capture                                   # start a capture
+screenshotx capture --full -o clipboard               # copy all displays, showing nothing
+screenshotx capture --area 100 100 400 300 -o file:shot.png
+screenshotx capture --delay 3 -o pin                  # pin what is selected, 3 s from now
+screenshotx pin --text "Remember the milk" --pos 100 100
+screenshotx toggle-pins
+```
+
+On macOS the executable is `ScreenShotX.app/Contents/MacOS/ScreenShotX`; on Windows it is `ScreenShotX.exe`. `--help` lists every command.
+
+## How the project is built
+
+- **Spec first.** [docs/spec/](docs/spec/) describes the product's behavior, and both platforms implement from it. A behavior change goes into the spec before, or together with, the code. Every entry carries a tag that says where it comes from.
+- **Two native apps, no shared code.** What is shared is the spec and the data formats: settings, pin manifest and annotation data are identical on both platforms.
+- **Tested logic.** On each platform, whatever can be decided without a window lives in a core library with unit tests.
 
 ```
 docs/
-  README.md                 spec overview, source tags, information boundary
-  spec/                     behavior spec shared by both platforms
-  observations/             first-hand observation logs of the reference product
-  platform/macos.md         macOS implementation notes
-  platform/windows.md       Windows implementation notes and handover guide
-  observation-checklist.md  items still to be observed on macOS
-macos/                      macOS app (Swift + AppKit)
-windows/                    Windows app (C# + .NET), not created yet
-AGENTS.md                   working rules for coding assistants and collaborators
+  spec/            behavior spec shared by both platforms
+  platform/        implementation notes per platform
+  observations/    observation logs of the reference product
+macos/             macOS app (Swift, AppKit)
+windows/           Windows app (C#, .NET)
+AGENTS.md          working rules for contributors and coding assistants
 ```
 
-Each platform has its own native implementation, with no shared code. What is shared is the behavior spec, the data formats and the test cases in `docs/spec/`.
+## Project status
 
-## Where to start
+Alpha. Both apps run and cover the daily loop of capture, annotate, pin. Each has been exercised on one machine with a single display; setups with several displays at different scale factors have not been checked yet. What has and has not been verified is written down per platform: [macOS](docs/platform/macos.md), [Windows](docs/platform/windows.md).
 
-- Working on Windows: read [AGENTS.md](AGENTS.md), then [docs/platform/windows.md](docs/platform/windows.md).
-- Working on macOS: read [AGENTS.md](AGENTS.md), then [docs/platform/macos.md](docs/platform/macos.md).
-- To understand the product's behavior: start at [docs/README.md](docs/README.md).
+## Contributing
+
+Issues and pull requests are welcome. Before you start:
+
+1. Read [AGENTS.md](AGENTS.md). It holds the rules for the platform split, the spec and commit messages.
+2. Start from the spec overview in [docs/README.md](docs/README.md), then the notes for your platform.
+3. For a behavior change, change `docs/spec/` in the same pull request.
+
+## Relation to Snipaste
+
+ScreenShotX follows the behavior of Snipaste 2 where that makes sense, and says so. It is not affiliated with or endorsed by Snipaste or its authors.
+
+The spec was written only from Snipaste's public documentation and changelog and from using the free edition as an ordinary user. Its software has not been reverse engineered, decompiled or disassembled, and none of its icons, sounds, translations or UI text are used. The repository contains no files of Snipaste.
 
 ## License
 
-No open-source license has been chosen yet. Until one is, all rights to the contents of this repository are reserved.
+ScreenShotX is released under the [MIT License](LICENSE).
