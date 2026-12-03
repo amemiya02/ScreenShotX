@@ -21,6 +21,7 @@ var command: Command?
 if !arguments.isEmpty {
     do {
         command = try CommandParser.parse(Array(arguments))
+            .resolvingPaths(relativeTo: FileManager.default.currentDirectoryPath)
     } catch {
         FileHandle.standardError.write("screenshotx: \(error)\n\n\(CommandParser.usage)\n".data(using: .utf8)!)
         exit(2)

@@ -249,3 +249,36 @@ What the reference product's capture screen looks like on Windows is recorded in
 - [decision] While the pointer layer is shown it is part of the picture: the output, the magnifier, color picking and mosaic all see it. If no pointer was visible when the screen was frozen, the keys do nothing.
 - [decision] History replay: `,` goes to older records, `.` to newer ones, and past the newest back to the screen as it is now, without a selection. A record comes back as the whole frozen screen of that capture with its selection; the selection can be changed, annotations drawn and the result output again. Annotations are not stored with a record yet (see 2.7). Outputting a replayed capture adds no record. Records made with a different arrangement of screens are skipped. Captures that show no UI (preset region plus output) are not recorded.
 - [decision] The on-disk format of the capture history and of the region list is each platform's own; they are not exchanged between platforms.
+## 1.14 ScreenShotX choices on macOS
+
+Each of these is a [decision] and describes the macOS app. Where it differs from 1.13 the difference is deliberate for now and named here; the two lists should be brought together as both apps settle.
+
+Pointer shape on the capture screen:
+
+- A crosshair while a drag would choose a region or draw an annotation.
+- The ordinary arrow inside a chosen region (a drag there moves it), over the toolbar, and outside the region while annotating.
+- Resize arrows on the eight handles, a closed hand while the region is being moved, an I-beam inside the region with the text tool.
+
+Capture history (1.8):
+
+- As in 1.13, with two differences on macOS: a record also holds the annotations (in the macOS app's own format, since history is not exchanged between platforms), so a replayed record shows them and they can be changed; and outputting a replayed capture adds a record of its own.
+- A record made with a different display arrangement (number, position, size or scale of displays) is skipped during replay.
+- Layout on disk: one folder per record named with an eight-digit sequence number, containing `record.json` (version, date, displays with frame, scale and image file name, region, annotation document) and one PNG per display. A record is written under a temporary name and renamed when complete. Setting the maximum number of records to 0 turns history off.
+- "Clear capture history" deletes the records and the remembered regions.
+
+Captured pointer (1.7): the pointer is never part of the frozen frame. Its image and position are recorded when the screen freezes and drawn as a layer when shown, so `` ` `` can switch it on and off during the capture; when shown it is part of the output.
+
+UI element detection (1.5): Tab switches between windows and elements before a region is chosen. Without the Accessibility permission on macOS, Tab ends the capture and explains the permission. Element queries have a timeout and never block the capture screen. Stepping between parent and child elements with the wheel, and quick annotation of an element by right click, are not implemented.
+
+Whiteboard (1.9): every display is filled with white; the pencil is selected and the toolbar hidden until Space is pressed. The first Esc shows a hint and a second Esc within 0.7 s leaves. Right click does not leave. The whiteboard needs no screen recording permission and does not enter capture history.
+
+Text recognition (1.10): available as an output target and as a toolbar button. It recognizes text and the payload of QR codes and barcodes in the region, on the device, and copies the result as text; when nothing is found the clipboard is left alone and a short message says so.
+
+Other keys:
+
+- `V` copies the region size as `W × H` in points and stays in capture.
+- Space held during a drag moves the region; otherwise, with a region, Space hides and shows the toolbar.
+- `T`, `B`, `E` select text, pencil and eraser once a region exists.
+- Shift + click on the save button is a quick save.
+
+Not implemented: confirmation on Esc, named preset areas, auxiliary cross lines, swapping WASD and the arrow keys, modifier-drag capture, F5 refresh, customizing the actions of Enter / double-click / middle click.

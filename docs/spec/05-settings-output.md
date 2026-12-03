@@ -146,6 +146,8 @@ On macOS the Control page has three sub-pages: Global Hotkeys (defaults in 04, 4
 - On macOS it is in a dedicated hidden folder in the user's home folder (`~/.snipaste/config.ini` by default; the location can be changed from the General page). The history folder and the log file are in the same folder. [observed] [observed macOS 2.11.3]
 - Only values that differ from the defaults are written. [observed] (a config file where only the language and capture hotkey were changed had just a few lines)
 
+[decision] Setting keys added for the features above, with their defaults: `detectElements` false, `maxHistoryRecords` 20 (0 turns history off), `playSoundOnCopy` false, `playSoundOnQuickSave` false, `quickSaveNotification` true, `thumbnailSize` 50, `pinSnapDistance` 20, `pinFlashOnGroupSwitch` true, `pinKeepOriginalOnDrop` false, `hotCorners` {}, `hotCornersEnabled` true, `checkForUpdates` true. Start at login is kept by the operating system, not in the file.
+
 [decision] ScreenShotX uses a versioned JSON config file with the same schema on both platforms. On macOS it lives in `~/Library/Application Support/ScreenShotX/`, on Windows in `%APPDATA%\ScreenShotX\`; a portable mode (config in the program folder) is an option on Windows.
 
 ## 5.3 File output
@@ -168,7 +170,7 @@ On macOS the Control page has three sub-pages: Global Hotkeys (defaults in 04, 4
 
 ## 5.5 Config file format
 
-[decision] This is the one format both platforms read and write. The file is `settings.json`, UTF-8, a single flat JSON object. Windows implements it as written here; macOS still writes hotkeys in an older, macOS-only form (an object with a key code) and has to follow.
+[decision] This is the one format both platforms read and write. The file is `settings.json`, UTF-8, a single flat JSON object. Both platforms implement it as written here. macOS still reads the form its first builds wrote for hotkeys (an object with a key code) and rewrites it as text on the next save.
 
 Rules:
 

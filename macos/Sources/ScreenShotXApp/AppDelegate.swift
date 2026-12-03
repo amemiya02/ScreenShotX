@@ -13,6 +13,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingDelay: DispatchWorkItem?
     private var failedHotkeys: [HotkeyAction] = []
     private let settingsWindow = SettingsWindowController()
+    private let history = CaptureHistory()
+    private let hotCorners = HotCornerMonitor()
+    private let customCapture = CustomCaptureWindowController()
+    private let shortcutList = ShortcutListWindowController()
     /// False after the settings file failed to parse and could not be set
     /// aside; saving is then refused so the user's file is never overwritten.
     private var settingsWritable = true
@@ -54,12 +58,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.changeSettings { $0.lastExtension = chosen }
         }
         state.regionHistory.limit = settings.maxHistoryAreas
+        // Annotation styles are remembered across launches (spec 02, 2.5).
+        for (name, style) in state.styles {
+            if let tool = AnnotationTool(rawValue: name) { AnnotationStyles.byTool[tool] = style }
+        }
+        AnnotationStyles.onChange = { [weak self] in
+            guard let self else { return }
+            self.state.styles = Dictionary(
+                uniqueKeysWithValues: AnnotationStyles.byTool.map { ($0.key.rawValue, $0.value) })
+            self.state.save()
+        }
+        Notifier.shared.start()
+        buildMainMenu()
 
         pins = PinManager(settings: settings)
         pins.onChange = { [weak self] in self?.refreshStatusItem() }
+        pins.onOpenSettings = { [weak self] in self?.openSettings() }
         buildStatusItem()
         registerHotkeys()
         pins.restoreSession()
+        history.cleanUp(limit: settings.maxHistoryRecords)
+        hotCorners.perform = { [weak self] command in
+            // A corner must not end a capture the pointer merely passes through.
+            guard let self, self.session == nil else { return }
+            self.perform(command)
+        }
+        hotCorners.configure(settings.hotCorners, enabled: settings.hotCornersEnabled)
+        scheduleUpdateCheck()
 
         Task { await capturer.prewarm() }
         let elapsed = (CFAbsoluteTimeGetCurrent() - launchStart) * 1000
@@ -129,12 +154,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .clearHistory:
             state.regionHistory = RegionHistory(limit: settings.maxHistoryAreas)
             state.save()
+            history.clear()
+            Toast.show("Capture history cleared")
         case .setHotkeysEnabled(let enabled):
             changeSettings { $0.hotkeysEnabled = enabled ?? !$0.hotkeysEnabled }
             registerHotkeys()
             refreshStatusItem()
         case .openPreferences: openSettings()
         case .quit: NSApp.terminate(nil)
+        case .whiteboard: startWhiteboard()
+        case .customCapture:
+            customCapture.show(lastRegion: state.regionHistory.region(at: 0, loop: false)) { [weak self] request in
+                self?.perform(.capture(request))
+            }
+        case .group(let group):
+            switch group {
+            case .create(let name): pins.createGroup(name)
+            case .switchTo(let name): pins.switchGroup(name)
+            case .next: pins.switchToNextGroup()
+            case .close(let name): pins.closeGroup(name)
+            case .rename(let old, let new): pins.renameGroup(old, to: new)
+            }
+        case .clickThrough(let mode): pins.toggleClickThrough(forceOff: mode == false)
+        case .restoreOffscreenPins: pins.restoreOffscreenPins()
+        case .checkForUpdates: checkForUpdates(silent: false)
         }
     }
 
@@ -162,26 +205,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func beginCapture(_ request: CaptureRequest) {
         let startedAt = CFAbsoluteTimeGetCurrent()
-        // The window list is taken first so it matches the frozen frames.
-        let windows = settings.detectWindows ? ScreenCapturer.visibleWindows() : []
+        // The window list is taken first so it matches the frozen frames. The
+        // app's own pins are targets too, in front of everything else
+        // (spec 01, 1.5).
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let windows =
+            pins.visibleFrames.map { DetectedWindow(frame: $0, ownerPID: ownPID, title: nil) }
+            + ScreenCapturer.visibleWindows()
+        // The pointer is recorded apart from the picture, so it can be shown
+        // or left out afterwards (spec 01, 1.7).
+        let cursor = CursorLayer.current()
         Task { @MainActor in
             do {
-                let shots = try await self.capturer.captureAll(showCursor: self.settings.captureCursor)
+                let shots = try await self.capturer.captureAll(showCursor: false)
                 guard self.session == nil else { return }
-                let session = CaptureSession(
-                    shots: shots, windows: windows, settings: settings, regionHistory: state.regionHistory,
-                    pins: pins, request: request, startedAt: startedAt
-                ) { [weak self] result in
-                    self?.captureEnded(result)
-                }
-                self.session = session
-                session.present()
+                self.present(
+                    CaptureSession(
+                        shots: shots, windows: windows, settings: settings, regionHistory: state.regionHistory,
+                        pins: pins, history: history, request: request, cursorLayer: cursor, startedAt: startedAt
+                    ) { [weak self] result in
+                        self?.captureEnded(result)
+                    })
             } catch CaptureError.permissionDenied {
                 explainScreenRecordingPermission()
             } catch {
                 Log.error("Capture failed: \(error)")
                 notifyUser(title: "The screen could not be captured", text: String(describing: error))
             }
+        }
+    }
+
+    private func present(_ session: CaptureSession) {
+        session.onNeedsAccessibility = { [weak self] in self?.explainAccessibilityPermission() }
+        self.session = session
+        session.present()
+    }
+
+    /// A blank screen to draw on. It shows nothing of the screen, so it needs
+    /// no screen recording permission.
+    private func startWhiteboard() {
+        guard session == nil, pendingDelay == nil else { return }
+        let shots = ScreenCapturer.blankShots()
+        guard !shots.isEmpty else { return }
+        present(
+            CaptureSession(
+                shots: shots, windows: [], settings: settings, regionHistory: state.regionHistory, pins: pins,
+                history: history, request: CaptureRequest(), mode: .whiteboard, startedAt: CFAbsoluteTimeGetCurrent()
+            ) { [weak self] _ in
+                self?.session = nil
+            })
+    }
+
+    /// Element detection asks other applications about their interface, which
+    /// macOS allows only with the Accessibility permission (spec 06, 6.3).
+    private func explainAccessibilityPermission() {
+        ElementDetector.requestTrust()
+        let alert = NSAlert()
+        alert.messageText = "Detecting interface elements needs the Accessibility permission"
+        alert.informativeText =
+            "Open System Settings → Privacy & Security → Accessibility and turn on ScreenShotX. "
+            + "Then start a capture and press Tab again. Everything else works without it."
+        alert.addButton(withTitle: "Open System Settings")
+        alert.addButton(withTitle: "Not Now")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn,
+            let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        {
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -225,8 +315,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let actions: [(HotkeyAction, Command)] = [
             (.capture, .capture(CaptureRequest())),
             (.captureAndCopy, .capture(CaptureRequest(outputs: [.clipboard]))),
+            (.customCapture, .customCapture),
             (.pin, .pin(PinRequest())),
             (.togglePins, .togglePins),
+            (.switchGroup, .group(.next)),
+            (.toggleClickThrough, .clickThrough(nil)),
         ]
         for (action, command) in actions {
             guard let combo = settings.hotkey(for: action) else { continue }
@@ -291,7 +384,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         statusItem.button?.toolTip =
             "\(AppInfo.name) \(AppInfo.version)\nCapture: \(shortcut(.capture))\nPin: \(shortcut(.pin))\n"
-            + "Pins: \(pins.visibleCount)\(pins.allHidden ? " (hidden)" : "")"
+            + "Pins: \(pins.visibleCount) [\(pins.currentGroup)]\(pins.allHidden ? " (hidden)" : "")"
     }
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
@@ -332,19 +425,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Capture and Copy", .captureAndCopy) { [weak self] in
             self?.perform(.capture(CaptureRequest(outputs: [.clipboard])))
         }
-        add("Pin", .pin) { [weak self] in self?.perform(.pin(PinRequest())) }
+        add("Custom Capture…", .customCapture) { [weak self] in self?.perform(.customCapture) }
+        add("Whiteboard") { [weak self] in self?.perform(.whiteboard) }
+        add("Pin (from Clipboard)", .pin) { [weak self] in self?.perform(.pin(PinRequest())) }
         add(pins.allHidden ? "Show All Pins" : "Hide All Pins", .togglePins) { [weak self] in
             self?.perform(.togglePins)
         }
-        add("Destroy All Pins") { [weak self] in self?.confirmClearGroup() }
+        add("Switch to Another Pin Group", .switchGroup) { [weak self] in self?.perform(.group(.next)) }
+        if pins.hasClickThroughPins {
+            add("Turn Off Click-Through for All Pins") { [weak self] in self?.perform(.clickThrough(false)) }
+        }
+        add("Restore Off-Screen Pins") { [weak self] in self?.perform(.restoreOffscreenPins) }
+        add("Clear Capture History") { [weak self] in self?.perform(.clearHistory) }
         menu.addItem(.separator())
         add("Disable Hotkeys", checked: !settings.hotkeysEnabled) { [weak self] in
             self?.perform(.setHotkeysEnabled(nil))
         }
         menu.addItem(.separator())
+
+        // Pin groups (spec 03, 3.5).
+        let groupMenu = NSMenu()
+        for group in pins.groups {
+            let item = ClosureMenuItem(title: "\(group)  (\(pins.count(inGroup: group)))") { [weak self] in
+                self?.perform(.group(.switchTo(group)))
+            }
+            item.state = group == pins.currentGroup ? .on : .off
+            groupMenu.addItem(item)
+        }
+        groupMenu.addItem(.separator())
+        groupMenu.addItem(ClosureMenuItem(title: "Create New Group…") { [weak self] in self?.promptNewGroup() })
+        groupMenu.addItem(ClosureMenuItem(title: "Rename “\(pins.currentGroup)”…") { [weak self] in self?.promptRenameGroup() })
+        let closeItem = ClosureMenuItem(title: "Close “\(pins.currentGroup)”…") { [weak self] in self?.confirmCloseGroup() }
+        closeItem.isEnabled = pins.groups.count > 1
+        groupMenu.addItem(closeItem)
+        groupMenu.addItem(ClosureMenuItem(title: "Destroy All Pins in This Group") { [weak self] in self?.confirmClearGroup() })
+        groupMenu.autoenablesItems = false
+        let groupItem = NSMenuItem(title: "Pin Groups", action: nil, keyEquivalent: "")
+        groupItem.submenu = groupMenu
+        menu.addItem(groupItem)
+        menu.addItem(.separator())
+
         add("Settings…") { [weak self] in self?.openSettings() }
+        add("Shortcuts") { [weak self] in self?.shortcutList.show() }
         add("Open Settings File") { [weak self] in self?.openSettingsFile() }
         add("Open Log") { NSWorkspace.shared.open(AppInfo.logURL) }
+        add("Help") { if let url = URL(string: AppInfo.helpPage) { NSWorkspace.shared.open(url) } }
+        add("Check for Updates…") { [weak self] in self?.perform(.checkForUpdates) }
         menu.addItem(.separator())
         add("Quit ScreenShotX") { NSApp.terminate(nil) }
 
@@ -368,6 +494,128 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pins.clearGroup()
     }
 
+    // MARK: Pin groups
+
+    private func askForName(title: String, text: String, initial: String, button: String) -> String? {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        let field = NSTextField(string: initial)
+        field.frame = NSRect(x: 0, y: 0, width: 240, height: 24)
+        alert.accessoryView = field
+        alert.addButton(withTitle: button)
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let name = PinManifest.normalized(field.stringValue)
+        return name.isEmpty ? nil : name
+    }
+
+    private func promptNewGroup() {
+        guard
+            let name = askForName(
+                title: "New pin group", text: "Only the pins of the current group are shown.",
+                initial: "Group \(pins.groups.count + 1)", button: "Create")
+        else { return }
+        if !pins.createGroup(name) {
+            notifyUser(title: "The group was not created", text: "A group named “\(name)” already exists.")
+        }
+    }
+
+    private func promptRenameGroup() {
+        let old = pins.currentGroup
+        guard let name = askForName(title: "Rename “\(old)”", text: "", initial: old, button: "Rename"), name != old
+        else { return }
+        if !pins.renameGroup(old, to: name) {
+            notifyUser(title: "The group was not renamed", text: "A group named “\(name)” already exists.")
+        }
+    }
+
+    private func confirmCloseGroup() {
+        let name = pins.currentGroup
+        let count = pins.count(inGroup: name)
+        if count > 0 {
+            let alert = NSAlert()
+            alert.messageText = "Close “\(name)” and destroy its \(count) pin\(count == 1 ? "" : "s")?"
+            alert.informativeText = "Destroyed pins cannot be brought back."
+            alert.addButton(withTitle: "Close Group")
+            alert.addButton(withTitle: "Cancel")
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        pins.closeGroup(name)
+    }
+
+    // MARK: Updates
+
+    /// A quiet check at start-up, at most once a day (spec 06, 6.7).
+    private func scheduleUpdateCheck() {
+        guard settings.checkForUpdates else { return }
+        if let last = state.lastUpdateCheck, Date().timeIntervalSince(last) < 24 * 3600 { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.checkForUpdates(silent: true) }
+    }
+
+    private func checkForUpdates(silent: Bool) {
+        UpdateChecker.check { [weak self] outcome in
+            guard let self else { return }
+            self.state.lastUpdateCheck = Date()
+            self.state.save()
+            switch outcome {
+            case .newer(let version, let page):
+                Log.info("Update available: \(version)")
+                if silent {
+                    Notifier.shared.post(
+                        title: "ScreenShotX \(version) is available",
+                        body: "You have \(AppInfo.version). Click to open the download page.", link: page)
+                } else {
+                    let alert = NSAlert()
+                    alert.messageText = "ScreenShotX \(version) is available"
+                    alert.informativeText = "You have \(AppInfo.version)."
+                    alert.addButton(withTitle: "Open Download Page")
+                    alert.addButton(withTitle: "Later")
+                    NSApp.activate(ignoringOtherApps: true)
+                    if alert.runModal() == .alertFirstButtonReturn, let url = URL(string: page) {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            case .upToDate:
+                if !silent {
+                    self.notifyUser(title: "ScreenShotX is up to date", text: "Version \(AppInfo.version) is the newest release.")
+                }
+            case .failed(let reason):
+                Log.warning("Update check failed: \(reason)")
+                if !silent { self.notifyUser(title: "The update check did not finish", text: reason) }
+            }
+        }
+    }
+
+    // MARK: Main menu
+
+    /// The app has no menu bar of its own, but text fields in its windows
+    /// find Cut, Copy, Paste and Undo through the main menu's key equivalents.
+    private func buildMainMenu() {
+        let main = NSMenu()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        editItem.submenu = edit
+        main.addItem(editItem)
+        let window = NSMenu(title: "Window")
+        window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
+        windowItem.submenu = window
+        main.addItem(windowItem)
+        NSApp.mainMenu = main
+    }
+
     // MARK: Settings
 
     private func modificationDate(of url: URL) -> Date? {
@@ -386,6 +634,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsModified = onDisk
         state.regionHistory.limit = edited.maxHistoryAreas
         pins?.settings = edited
+        hotCorners.configure(edited.hotCorners, enabled: edited.hotCornersEnabled)
     }
 
     /// The one way to change a setting from code.
@@ -418,9 +667,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let hotkeysChanged =
                 updated.hotkeys != self.settings.hotkeys || updated.hotkeysEnabled != self.settings.hotkeysEnabled
                 || updated.allowSimpleHotkeys != self.settings.allowSimpleHotkeys
+            let cornersChanged =
+                updated.hotCorners != self.settings.hotCorners
+                || updated.hotCornersEnabled != self.settings.hotCornersEnabled
             self.settings = updated
             self.state.regionHistory.limit = updated.maxHistoryAreas
             self.saveSettings()
+            if cornersChanged { self.hotCorners.configure(updated.hotCorners, enabled: updated.hotCornersEnabled) }
             if hotkeysChanged {
                 self.registerHotkeys()
                 self.settingsWindow.update(failedHotkeys: self.failedHotkeys)

@@ -7,6 +7,7 @@ final class PinManager {
     var settings: Settings {
         didSet { closed.limit = settings.maxRecoverableClosedPins }
     }
+    /// Every pin of every group, back to front: the last one is on top.
     private(set) var windows: [PinWindow] = []
     private var closed: ClosedPinStack
     private var manifest = PinManifest()
@@ -20,14 +21,40 @@ final class PinManager {
     private var cleanupBlocked = false
     private var manifestURL: URL { AppInfo.pinsDirectory.appendingPathComponent("manifest.json") }
     var onChange: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
 
     init(settings: Settings) {
         self.settings = settings
         closed = ClosedPinStack(limit: settings.maxRecoverableClosedPins)
     }
 
-    var visibleCount: Int { windows.count }
+    /// Pins of the current group.
+    private var currentWindows: [PinWindow] { windows.filter { $0.record.group == manifest.currentGroup } }
+    var visibleCount: Int { currentWindows.count }
     var allHidden: Bool { manifest.allHidden }
+    var groups: [String] { manifest.groups }
+    var currentGroup: String { manifest.currentGroup }
+    func count(inGroup group: String) -> Int { windows.filter { $0.record.group == group }.count }
+
+    /// Frames of the pins on screen, front first, for window detection during
+    /// a capture (spec 01, 1.5).
+    var visibleFrames: [CGRect] {
+        manifest.allHidden ? [] : currentWindows.reversed().map(\.pinFrame)
+    }
+
+    /// Edges a dragged pin can line up with: the other pins and the displays.
+    func snapGuides(excluding pin: PinWindow) -> [CGRect] {
+        currentWindows.filter { $0 !== pin }.map(\.pinFrame) + NSScreen.screens.map(\.cgFrame)
+    }
+
+    /// Called when a pin takes the keyboard: it is now the front one. The
+    /// order is saved with the manifest (spec 03, 3.7).
+    func bringToFront(_ window: PinWindow) {
+        guard let index = windows.firstIndex(where: { $0 === window }), index != windows.count - 1 else { return }
+        windows.remove(at: index)
+        windows.append(window)
+        persist()
+    }
 
     // MARK: Creation
 
@@ -129,6 +156,7 @@ final class PinManager {
         // A new or restored pin that stayed invisible would look like a
         // failure, so pinning ends "hide all".
         if manifest.allHidden { setAllHidden(false) }
+        if window.record.group != manifest.currentGroup { switchGroup(window.record.group, flash: false) }
         if activate {
             window.makeKeyAndOrderFront(nil)
         } else {
@@ -142,6 +170,7 @@ final class PinManager {
     /// limit is exceeded.
     func close(_ window: PinWindow) {
         guard let index = windows.firstIndex(where: { $0 === window }) else { return }
+        window.endAnnotation()
         windows.remove(at: index)
         window.orderOut(nil)
         closedImages[window.record.id] = (window.image, window.imageScale)
@@ -154,6 +183,7 @@ final class PinManager {
 
     func destroy(_ window: PinWindow) {
         guard let index = windows.firstIndex(where: { $0 === window }) else { return }
+        window.endAnnotation()
         windows.remove(at: index)
         window.orderOut(nil)
         deleteFile(of: window.record)
@@ -166,6 +196,9 @@ final class PinManager {
             pinClipboard(at: nil)
             return
         }
+        var record = record
+        // A group that was closed in the meantime cannot take the pin back.
+        if !manifest.groups.contains(record.group) { record.group = manifest.currentGroup }
         let window = PinWindow(record: record, image: kept.image, imageScale: kept.scale, manager: self)
         windows.append(window)
         show(window, activate: settings.pinActivateOnCreate)
@@ -175,20 +208,240 @@ final class PinManager {
     func setAllHidden(_ hidden: Bool?) {
         let target = hidden ?? !manifest.allHidden
         manifest.allHidden = target
+        refreshVisibility()
+        persist()
+    }
+
+    /// Shows the pins of the current group, back to front so that their order
+    /// is kept, and hides the rest. Showing never takes the keyboard away from
+    /// whatever the user is doing (spec 03, 3.4).
+    private func refreshVisibility() {
         for window in windows {
-            // Showing must not steal focus from whatever the user is doing.
-            if target { window.orderOut(nil) } else { window.orderFrontRegardless() }
+            if window.record.group == manifest.currentGroup && !manifest.allHidden {
+                window.orderFrontRegardless()
+            } else {
+                window.endAnnotation()
+                window.orderOut(nil)
+            }
+        }
+    }
+
+    /// Destroys every pin of the current group.
+    func clearGroup() {
+        destroyPins(inGroup: manifest.currentGroup)
+        persist()
+    }
+
+    private func destroyPins(inGroup group: String) {
+        for window in windows where window.record.group == group {
+            window.endAnnotation()
+            window.orderOut(nil)
+            deleteFile(of: window.record)
+        }
+        windows.removeAll { $0.record.group == group }
+    }
+
+    // MARK: Groups (spec 03, 3.5)
+
+    func switchGroup(_ name: String, flash: Bool = true) {
+        guard manifest.groups.contains(name) else {
+            Log.warning("No pin group named '\(name)'")
+            NSSound.beep()
+            return
+        }
+        manifest.currentGroup = name
+        // Switching is a request to see that group.
+        manifest.allHidden = false
+        refreshVisibility()
+        if flash && settings.pinFlashOnGroupSwitch { flashCurrentGroup() }
+        persist()
+        Log.info("Pin group: \(name) (\(visibleCount) pins)")
+    }
+
+    func switchToNextGroup() {
+        guard manifest.groups.count > 1 else {
+            Toast.show("There is only one pin group")
+            return
+        }
+        switchGroup(manifest.nextGroup)
+        Toast.show("Pin group: \(manifest.currentGroup)")
+    }
+
+    @discardableResult
+    func createGroup(_ name: String, switchTo: Bool = true) -> Bool {
+        do {
+            try manifest.addGroup(name)
+        } catch {
+            Log.warning("Pin group '\(name)' not created: \(error)")
+            NSSound.beep()
+            return false
+        }
+        if switchTo { switchGroup(PinManifest.normalized(name), flash: false) } else { persist() }
+        return true
+    }
+
+    /// Closing a group destroys its pins.
+    @discardableResult
+    func closeGroup(_ name: String) -> Bool {
+        do {
+            try manifest.removeGroup(name)
+        } catch {
+            Log.warning("Pin group '\(name)' not closed: \(error)")
+            NSSound.beep()
+            return false
+        }
+        destroyPins(inGroup: name)
+        refreshVisibility()
+        persist()
+        return true
+    }
+
+    @discardableResult
+    func renameGroup(_ old: String, to new: String) -> Bool {
+        do {
+            try manifest.renameGroup(old, to: new)
+        } catch {
+            Log.warning("Pin group '\(old)' not renamed: \(error)")
+            NSSound.beep()
+            return false
+        }
+        let name = PinManifest.normalized(new)
+        for window in windows where window.record.group == old { window.record.group = name }
+        persist()
+        return true
+    }
+
+    func move(_ window: PinWindow, toGroup group: String) {
+        guard manifest.groups.contains(group), window.record.group != group else { return }
+        window.endAnnotation()
+        window.record.group = group
+        // On top of the pins already in that group.
+        if let index = windows.firstIndex(where: { $0 === window }) {
+            windows.remove(at: index)
+            windows.append(window)
+        }
+        refreshVisibility()
+        persist()
+    }
+
+    /// A brief fade so the user sees which pins just appeared.
+    private func flashCurrentGroup() {
+        for window in currentWindows {
+            let target = CGFloat(window.record.opacity) / 100
+            window.alphaValue = target * 0.35
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.35
+                window.animator().alphaValue = target
+            }
+        }
+    }
+
+    // MARK: Click-through, thumbnails, placement
+
+    /// The click-through hotkey (spec 03, 3.3): the pin under the pointer
+    /// switches; with no pin there, every pin takes the mouse again.
+    func toggleClickThrough(forceOff: Bool = false) {
+        let pointer = Coordinates.pointer
+        if !forceOff, !manifest.allHidden,
+            let target = currentWindows.last(where: { $0.pinFrame.contains(pointer) })
+        {
+            target.endAnnotation()
+            target.record.clickThrough.toggle()
+            target.apply()
+            Toast.show(
+                target.record.clickThrough ? "Click-through on: the pin ignores the mouse" : "Click-through off",
+                near: pointer)
+        } else {
+            let affected = windows.filter(\.record.clickThrough)
+            for window in affected {
+                window.record.clickThrough = false
+                window.apply()
+            }
+            Toast.show(affected.isEmpty ? "No pin is click-through" : "Click-through off for all pins")
         }
         persist()
     }
 
-    func clearGroup() {
-        for window in windows {
-            window.orderOut(nil)
-            deleteFile(of: window.record)
+    var hasClickThroughPins: Bool { windows.contains(where: \.record.clickThrough) }
+
+    /// Shift + double-click: shrink the pin to a small square around `point`,
+    /// or bring it back (spec 03, 3.3).
+    func toggleThumbnail(_ window: PinWindow, at point: CGPoint?) {
+        window.endAnnotation()
+        if window.record.thumbnail {
+            window.record.thumbnail = false
+        } else {
+            let size = window.record.displaySize
+            let anchor = point.map { CGPoint(x: $0.x - window.record.origin.x, y: $0.y - window.record.origin.y) }
+            window.record.thumbnailAnchor = CGPoint(
+                x: min(max(anchor?.x ?? size.width / 2, 0), size.width),
+                y: min(max(anchor?.y ?? size.height / 2, 0), size.height))
+            window.record.thumbnail = true
         }
-        windows.removeAll()
+        window.apply()
         persist()
+    }
+
+    /// Moves pins that no display shows any more back into view (spec 03).
+    func restoreOffscreenPins() {
+        let screens = NSScreen.screens.map(\.cgFrame)
+        guard let primary = screens.first else { return }
+        var moved = 0
+        for window in windows {
+            let frame = window.pinFrame
+            // Enough of the pin must be on a display to grab it.
+            let reachable = screens.contains { $0.intersection(frame).width >= 24 && $0.intersection(frame).height >= 24 }
+            guard !reachable else { continue }
+            let offset = CGFloat(moved % 8) * 24
+            let target = CGPoint(
+                x: (primary.midX - frame.width / 2 + offset).rounded(), y: (primary.midY - frame.height / 2 + offset).rounded())
+            window.record.origin.x += target.x - frame.minX
+            window.record.origin.y += target.y - frame.minY
+            window.apply()
+            moved += 1
+        }
+        Toast.show(moved == 0 ? "Every pin is already on a display" : "\(moved) pin\(moved == 1 ? "" : "s") moved back")
+        if moved > 0 { persist() }
+    }
+
+    /// Replaces a pin's bitmap and its backup file.
+    func replaceImage(of window: PinWindow, with output: OutputImage) {
+        window.replaceImage(output)
+        if settings.autoBackup {
+            do {
+                try Output.write(
+                    output, to: AppInfo.pinsDirectory.appendingPathComponent(window.record.imageFile), quality: -1)
+            } catch {
+                Log.error("Could not back up pin \(window.record.id): \(error)")
+            }
+        }
+        persist()
+    }
+
+    /// An image was dropped on a pin (spec 03, 3.3).
+    func drop(_ output: OutputImage, on window: PinWindow, keepOriginal: Bool) {
+        if keepOriginal {
+            pin(output, origin: CGPoint(x: window.record.origin.x + 24, y: window.record.origin.y + 24))
+        } else {
+            window.endAnnotation()
+            window.record.kind = .image
+            window.record.sourceText = nil
+            window.record.thumbnail = false
+            replaceImage(of: window, with: output)
+        }
+    }
+
+    func replaceFromFile(_ window: PinWindow) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+        let focus = FocusKeeper()
+        NSApp.activate(ignoringOtherApps: true)
+        let response = panel.runModal()
+        focus.restore()
+        guard response == .OK, let url = panel.url, let output = PinRendering.image(fromFile: url.path) else { return }
+        drop(output, on: window, keepOriginal: false)
     }
 
     /// Called at quit: pins that are still closed are gone for good.
@@ -204,6 +457,8 @@ final class PinManager {
     // MARK: Per-pin operations
 
     func zoom(_ window: PinWindow, steps: Int, anchor: CGPoint?) {
+        // A thumbnail has a fixed size (spec 03, 3.3).
+        guard !window.record.thumbnail else { return }
         let oldSize = window.record.displaySize
         window.record.zoom = PinTransform.zoom(window.record.zoom, steps: steps)
         let newSize = window.record.displaySize
@@ -232,6 +487,9 @@ final class PinManager {
     }
 
     func rotate(_ window: PinWindow, clockwise: Bool) {
+        // Annotations are drawn on the pin as it is turned now.
+        window.endAnnotation()
+        window.record.thumbnail = false
         // Rotate about the centre so the pin does not jump.
         let before = CGRect(origin: window.record.origin, size: window.record.displaySize)
         window.record.quarterTurns = PinTransform.rotated(window.record.quarterTurns, clockwise: clockwise)
@@ -243,6 +501,7 @@ final class PinManager {
     }
 
     func flip(_ window: PinWindow, horizontal: Bool) {
+        window.endAnnotation()
         if horizontal {
             window.record.flippedHorizontally.toggle()
         } else {
@@ -280,7 +539,8 @@ final class PinManager {
     }
 
     func saveWithPanel(_ window: PinWindow) {
-        Output.saveWithPanel(window.renderedOutput, settings: settings, windowTitle: nil) { _ in }
+        let focus = FocusKeeper()
+        Output.saveWithPanel(window.renderedOutput, settings: settings, windowTitle: nil) { _ in focus.restore() }
     }
 
     func quickSave(_ window: PinWindow) {
@@ -288,6 +548,10 @@ final class PinManager {
             let url = try Output.save(
                 window.renderedOutput, inFolder: settings.quickSaveFolder, settings: settings, windowTitle: nil)
             Log.info("Quick save: \(url.lastPathComponent)")
+            if settings.playSoundOnQuickSave { Sounds.playCapture() }
+            if settings.quickSaveNotification {
+                Notifier.shared.post(title: "Pin saved", body: url.path, revealPath: url.path)
+            }
         } catch {
             Log.error("Quick save failed: \(error)")
             NSSound.beep()
@@ -307,7 +571,16 @@ final class PinManager {
         if window.record.sourceText != nil { add("Copy Text") { [weak self] in self?.copyText(window) } }
         add("Save Image As…") { [weak self] in self?.saveWithPanel(window) }
         add("Quick Save") { [weak self] in self?.quickSave(window) }
+        add("Print…") { Printing.print(window.renderedOutput) }
         menu.addItem(.separator())
+        if !window.record.thumbnail {
+            add(window.isAnnotating ? "Finish Annotating" : "Show Toolbar") {
+                if window.isAnnotating { window.endAnnotation() } else { window.beginAnnotation() }
+            }
+        }
+        add("Thumbnail", checked: window.record.thumbnail) { [weak self] in
+            self?.toggleThumbnail(window, at: nil)
+        }
         add("Shadow", checked: window.record.shadow) { [weak self] in
             window.record.shadow.toggle()
             window.apply()
@@ -344,11 +617,28 @@ final class PinManager {
 
         menu.addItem(.separator())
         add("Paste") { [weak self] in self?.replaceFromClipboard(window) }
+        add("Replace by File…") { [weak self] in self?.replaceFromFile(window) }
+        let groupMenu = NSMenu()
+        for group in manifest.groups {
+            add(group, to: groupMenu, checked: group == window.record.group) { [weak self] in
+                self?.move(window, toGroup: group)
+            }
+        }
+        let groupItem = NSMenuItem(title: "Move to Group", action: nil, keyEquivalent: "")
+        groupItem.submenu = groupMenu
+        menu.addItem(groupItem)
+        if settings.autoBackup {
+            add("View in Folder") {
+                NSWorkspace.shared.activateFileViewerSelecting([
+                    AppInfo.pinsDirectory.appendingPathComponent(window.record.imageFile)
+                ])
+            }
+        }
         menu.addItem(.separator())
         add("Close") { [weak self] in self?.close(window) }
         add("Destroy") { [weak self] in self?.destroy(window) }
         menu.addItem(.separator())
-        let size = window.record.displaySize
+        let size = window.pinFrame.size
         let sizeItem = NSMenuItem(
             title: "\(Int(size.width.rounded())) × \(Int(size.height.rounded())) pt", action: nil, keyEquivalent: "")
         sizeItem.isEnabled = false
@@ -390,7 +680,16 @@ final class PinManager {
             Log.warning("The pin manifest could not be read; it was kept as \(aside.lastPathComponent)")
             return
         }
+        // An entry that could not be read was skipped. Its image must not be
+        // taken for an orphan and deleted (spec 03, 3.7).
+        let written =
+            ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]).flatMap { $0["pins"] as? [Any] }?.count
+        if written != saved.pins.count {
+            cleanupBlocked = true
+            Log.warning("Pin manifest: \((written ?? 0) - saved.pins.count) entries could not be read; no files were removed")
+        }
         manifest = saved
+        manifest.repairGroups()
         var restored = 0
         for record in saved.pins {
             let url = AppInfo.pinsDirectory.appendingPathComponent(record.imageFile)
@@ -403,9 +702,10 @@ final class PinManager {
             let scale = record.baseSize.width > 0 ? CGFloat(image.width) / record.baseSize.width : 1
             let window = PinWindow(record: record, image: image, imageScale: scale, manager: self)
             windows.append(window)
-            if !saved.allHidden { window.orderFrontRegardless() }
             restored += 1
         }
+        // In the saved order, so the pins stack as they did.
+        refreshVisibility()
         Log.info("Pins restored: \(restored) of \(saved.pins.count)")
         removeUnreferencedFiles(keeping: Set(saved.pins.map(\.imageFile)))
         onChange?()

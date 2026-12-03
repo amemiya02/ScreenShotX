@@ -8,10 +8,11 @@ import ScreenShotXCore
 /// itself (a capture started from the command line would otherwise appear
 /// without keyboard input), and the app in front keeps its state.
 final class OverlayWindow: NSPanel {
-    let shot: DisplayShot
+    /// The display's frame in global top-left-origin points.
+    let displayFrame: CGRect
 
-    init(screen: NSScreen, shot: DisplayShot, session: CaptureSession) {
-        self.shot = shot
+    init(screen: NSScreen, displayID: CGDirectDisplayID, frame: CGRect, session: CaptureSession) {
+        displayFrame = frame
         super.init(
             contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
@@ -30,7 +31,9 @@ final class OverlayWindow: NSPanel {
         acceptsMouseMovedEvents = true
         ignoresMouseEvents = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        let view = OverlayView(frame: NSRect(origin: .zero, size: screen.frame.size), shot: shot, session: session)
+        let view = OverlayView(
+            frame: NSRect(origin: .zero, size: screen.frame.size), displayID: displayID, displayFrame: frame,
+            session: session)
         contentView = view
         setFrame(screen.frame, display: false)
     }
@@ -49,6 +52,11 @@ final class OverlayWindow: NSPanel {
         super.sendEvent(event)
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let view = contentView as? OverlayView, view.textEntry.performKeyEquivalent(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
     // If the first responder ever falls back to the window itself (it does
     // when a text field is removed while it is ending editing), keys must
     // still reach the capture view rather than be dropped.
@@ -64,30 +72,31 @@ final class OverlayWindow: NSPanel {
 /// Draws one display's part of the capture screen and forwards input to the
 /// session in global coordinates.
 final class OverlayView: NSView {
-    private let shot: DisplayShot
+    private let displayID: CGDirectDisplayID
+    private let displayFrame: CGRect
     private unowned let session: CaptureSession
     private var shiftAlone = false
-    private var toolbarButtons: [(rect: CGRect, action: ToolbarAction)] = []
     private var scroll = ScrollStepper()
-    private var textField: NSTextField?
-    private var textOrigin: CGPoint = .zero
+    private let toolbar = AnnotationToolbar(items: AnnotationToolbar.captureItems)
+    let textEntry = AnnotationTextEntry()
+    private var currentCursor = NSCursor.crosshair
 
-    private enum ToolbarAction {
-        case tool(AnnotationTool)
-        case undo, redo, cancel
-        case output(CaptureRequest.Output)
-        case color(PixelColor)
-        case none
-    }
+    /// The frame this view shows: the live capture or a history record.
+    private var shot: DisplayShot? { session.shot(for: displayID) }
 
-    init(frame: NSRect, shot: DisplayShot, session: CaptureSession) {
-        self.shot = shot
+    init(frame: NSRect, displayID: CGDirectDisplayID, displayFrame: CGRect, session: CaptureSession) {
+        self.displayID = displayID
+        self.displayFrame = displayFrame
         self.session = session
         super.init(frame: frame)
         addTrackingArea(
             NSTrackingArea(
                 rect: .zero, options: [.activeAlways, .mouseMoved, .inVisibleRect, .cursorUpdate], owner: self,
                 userInfo: nil))
+        toolbar.needsRedraw = { [weak self] in self?.needsDisplay = true }
+        textEntry.onCommit = { [weak self] text, point in self?.session.addText(text, at: point) }
+        // Return, Esc and a click all end typing; none may leave a stale hook.
+        textEntry.onEnd = { [weak self] in self?.session.editor.commitPendingText = nil }
     }
 
     @available(*, unavailable)
@@ -99,16 +108,17 @@ final class OverlayView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    private func toLocal(_ rect: CGRect) -> CGRect { rect.offsetBy(dx: -shot.frame.minX, dy: -shot.frame.minY) }
+    private func toLocal(_ rect: CGRect) -> CGRect { rect.offsetBy(dx: -displayFrame.minX, dy: -displayFrame.minY) }
     private func toLocal(_ point: CGPoint) -> CGPoint {
-        CGPoint(x: point.x - shot.frame.minX, y: point.y - shot.frame.minY)
+        CGPoint(x: point.x - displayFrame.minX, y: point.y - displayFrame.minY)
     }
     private var globalPointer: CGPoint { Coordinates.pointer }
 
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        guard let context = NSGraphicsContext.current?.cgContext, let shot else { return }
+        let whiteboard = session.mode == .whiteboard
 
         // The frozen frame. The view is flipped, so flip back for CGImage.
         context.saveGState()
@@ -117,6 +127,16 @@ final class OverlayView: NSView {
         context.interpolationQuality = .none
         context.draw(shot.image, in: bounds)
         context.restoreGState()
+
+        // The captured pointer belongs to the picture, so it goes under the mask.
+        if session.cursorVisible, let cursor = session.cursorLayer, cursor.frame.intersects(displayFrame) {
+            let frame = toLocal(cursor.frame)
+            context.saveGState()
+            context.translateBy(x: frame.minX, y: frame.maxY)
+            context.scaleBy(x: 1, y: -1)
+            context.draw(cursor.image, in: CGRect(origin: .zero, size: frame.size))
+            context.restoreGState()
+        }
 
         // Dim everything except the active rectangle.
         let active = session.activeRect.map(toLocal)
@@ -127,21 +147,40 @@ final class OverlayView: NSView {
         context.fillPath(using: .evenOdd)
         context.restoreGState()
 
-        toolbarButtons.removeAll()
+        toolbar.clear()
         drawAnnotations(in: context)
         if let active {
-            drawBorder(active, in: context)
+            if !whiteboard { drawBorder(active, in: context) }
             if session.selection != nil {
-                if session.settings.showAnchors { drawAnchors(active, in: context) }
-                drawToolbar()
+                if session.settings.showAnchors, session.state == .region { drawAnchors(active, in: context) }
+                if session.toolbarVisible { drawToolbar() }
             }
             // One label, on the display that holds the top-left corner.
-            if let global = session.activeRect, session.screenFrame(at: global.origin) == shot.frame {
+            if !whiteboard, let global = session.activeRect, session.screenFrame(at: global.origin) == displayFrame {
                 drawSizeLabel(for: active)
             }
         }
-        if session.magnifierVisible, shot.frame.contains(session.pointer) { drawMagnifier(in: context) }
-        if session.settings.showKeyTips, shot.frame.contains(session.pointer) { drawKeyTips() }
+        let pointerHere = displayFrame.contains(session.pointer)
+        if session.magnifierVisible, pointerHere, !toolbar.contains(toLocal(session.pointer)) {
+            drawMagnifier(in: context, shot: shot)
+        }
+        if session.settings.showKeyTips, pointerHere, !whiteboard { drawKeyTips() }
+        if let notice = session.notice, pointerHere || whiteboard { drawNotice(notice) }
+    }
+
+    /// A short message near the top of the screen.
+    private func drawNotice(_ text: String) {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.white,
+        ]
+        let string = text as NSString
+        let textSize = string.size(withAttributes: attributes)
+        let frame = CGRect(
+            x: bounds.midX - textSize.width / 2 - 14, y: bounds.minY + 48, width: textSize.width + 28,
+            height: textSize.height + 14)
+        Theme.panel.setFill()
+        NSBezierPath(roundedRect: frame, xRadius: 8, yRadius: 8).fill()
+        string.draw(at: CGPoint(x: frame.minX + 14, y: frame.minY + 7), withAttributes: attributes)
     }
 
     private func drawBorder(_ rect: CGRect, in context: CGContext) {
@@ -183,119 +222,25 @@ final class OverlayView: NSView {
         // The toolbar belongs to the display that holds the selection's
         // bottom-right corner.
         let corner = CGPoint(x: selection.maxX - 1, y: selection.maxY - 1)
-        guard session.screenFrame(at: corner) == shot.frame else { return }
-        let items: [(symbol: String, action: ToolbarAction, help: String)] = [
-            ("rectangle", .tool(.rectangle), "Rectangle"),
-            ("circle", .tool(.ellipse), "Ellipse"),
-            ("arrow.up.right", .tool(.arrow), "Arrow"),
-            ("line.diagonal", .tool(.line), "Line"),
-            ("pencil", .tool(.pencil), "Pencil"),
-            ("highlighter", .tool(.marker), "Marker"),
-            ("checkerboard.rectangle", .tool(.mosaic), "Mosaic"),
-            ("drop", .tool(.blur), "Blur"),
-            ("textformat", .tool(.text), "Text"),
-            ("arrow.uturn.backward", .undo, "Undo"),
-            ("arrow.uturn.forward", .redo, "Redo"),
-            ("xmark", .cancel, "Cancel"),
-            ("pin", .output(.pin), "Pin to screen"),
-            ("square.and.arrow.down", .output(.fileDialog), "Save"),
-            ("doc.on.doc", .output(.clipboard), "Copy"),
-        ]
-        let buttonSize: CGFloat = 30
-        let size = CGSize(width: buttonSize * CGFloat(items.count) + 8, height: 32)
-        // Leave room for the palette row so it never falls off the screen.
-        let reserved = CGSize(width: size.width, height: size.height + 34)
+        guard session.screenFrame(at: corner) == displayFrame else { return }
+        // Room for the palette row is reserved so it never falls off the screen.
         let origin = SelectionGeometry.toolbarOrigin(
-            for: toLocal(selection), toolbarSize: reserved, gap: 8, within: bounds)
-        let frame = CGRect(origin: origin, size: size)
-        NSColor(white: 0.96, alpha: 0.97).setFill()
-        NSBezierPath(roundedRect: frame, xRadius: 6, yRadius: 6).fill()
-        for (index, item) in items.enumerated() {
-            let rect = CGRect(
-                x: frame.minX + 4 + buttonSize * CGFloat(index), y: frame.minY + 1, width: buttonSize, height: 30)
-            toolbarButtons.append((rect, item.action))
-            var selected = false
-            var enabled = true
-            switch item.action {
-            case .tool(let tool): selected = session.tool == tool
-            case .undo: enabled = session.document.canUndo
-            case .redo: enabled = session.document.canRedo
-            default: break
-            }
-            if selected {
-                Theme.accent.setFill()
-                NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5).fill()
-            }
-            let configuration = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
-                .applying(.init(paletteColors: [selected ? .white : .black]))
-            guard
-                let symbol = NSImage(systemSymbolName: item.symbol, accessibilityDescription: item.help)?
-                    .withSymbolConfiguration(configuration)
-            else { continue }
-            let symbolSize = symbol.size
-            symbol.draw(
-                in: CGRect(
-                    x: rect.midX - symbolSize.width / 2, y: rect.midY - symbolSize.height / 2,
-                    width: symbolSize.width, height: symbolSize.height),
-                from: .zero, operation: .sourceOver, fraction: enabled ? 0.9 : 0.3, respectFlipped: true, hints: nil)
-        }
-        if session.tool != nil { drawPalette(below: frame) }
-    }
-
-    /// The second bar: the size of the active tool and the colour presets.
-    private func drawPalette(below toolbar: CGRect) {
-        guard let tool = session.tool else { return }
-        let style = session.currentStyle
-        let usesColor = tool != .mosaic && tool != .blur
-        let swatch: CGFloat = 18
-        let colors = usesColor ? AnnotationPalette.colors : []
-        let label: String
-        switch tool {
-        case .mosaic, .blur: label = "Strength \(Int(style.strength))"
-        case .text: label = "Size \(Int(style.fontSize))"
-        default: label = "Width \(Int(style.lineWidth))"
-        }
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.black,
-        ]
-        let labelWidth = ceil((label as NSString).size(withAttributes: attributes).width)
-        let width = 10 + labelWidth + 10 + CGFloat(colors.count) * (swatch + 4) + 6
-        let frame = CGRect(x: toolbar.minX, y: toolbar.maxY + 4, width: width, height: 28)
-        NSColor(white: 0.96, alpha: 0.97).setFill()
-        NSBezierPath(roundedRect: frame, xRadius: 6, yRadius: 6).fill()
-        (label as NSString).draw(at: CGPoint(x: frame.minX + 10, y: frame.minY + 7), withAttributes: attributes)
-        var x = frame.minX + 10 + labelWidth + 10
-        for color in colors {
-            let rect = CGRect(x: x, y: frame.minY + 5, width: swatch, height: swatch)
-            NSColor(
-                srgbRed: CGFloat(color.red) / 255, green: CGFloat(color.green) / 255, blue: CGFloat(color.blue) / 255,
-                alpha: 1
-            ).setFill()
-            rect.fill()
-            let isCurrent = color == style.color
-            (isCurrent ? Theme.accent : NSColor(white: 0, alpha: 0.35)).setStroke()
-            let outline = NSBezierPath(rect: rect.insetBy(dx: -1, dy: -1))
-            outline.lineWidth = isCurrent ? 2 : 1
-            outline.stroke()
-            toolbarButtons.append((rect.insetBy(dx: -2, dy: -2), .color(color)))
-            x += swatch + 4
-        }
-        // The whole bar swallows clicks so they do not start a shape.
-        toolbarButtons.append((frame, .none))
+            for: toLocal(selection), toolbarSize: toolbar.size, gap: 8, within: bounds)
+        toolbar.draw(at: origin, editor: session.editor, pointer: toLocal(session.pointer), limits: bounds)
     }
 
     private func drawAnnotations(in context: CGContext) {
-        guard let selection = session.selection, !session.visibleAnnotations.isEmpty else { return }
+        guard let selection = session.selection, !session.editor.visibleAnnotations.isEmpty else { return }
         let local = toLocal(selection)
         context.saveGState()
         context.clip(to: local)
         context.translateBy(x: local.minX, y: local.minY)
         AnnotationRenderer.draw(
-            session.visibleAnnotations, base: session.baseImage()?.image, baseSize: local.size, in: context)
+            session.editor.visibleAnnotations, base: session.baseImage()?.image, baseSize: selection.size, in: context)
         context.restoreGState()
     }
 
-    private func drawMagnifier(in context: CGContext) {
+    private func drawMagnifier(in context: CGContext, shot: DisplayShot) {
         let pointer = toLocal(session.pointer)
         // 23 x 15 source pixels, each drawn as an 8 pt square.
         let columns = 23, rows = 15
@@ -392,9 +337,12 @@ final class OverlayView: NSView {
         if session.selection == nil {
             tips = [
                 ("W A S D", "Move the pointer by 1 pixel"),
-                ("Space / click", "Take the highlighted window"),
+                ("Space / click", "Take the highlighted \(session.elementMode ? "element" : "window")"),
+                ("Tab", "Detect \(session.elementMode ? "windows" : "interface elements")"),
                 ("⌘A", "Select this screen / all screens"),
                 ("R  ⇧R", "Reuse a previous region"),
+                (",  .", "Replay capture history"),
+                ("`", "Show / hide the captured pointer"),
                 ("Esc", "Cancel"),
             ]
         } else {
@@ -404,6 +352,8 @@ final class OverlayView: NSView {
                 ("↩  ⌘C", "Copy"),
                 ("⌘T", "Pin to screen"),
                 ("⌘S  ⇧⌘S", "Save / quick save"),
+                ("T  B  E", "Text / pencil / eraser"),
+                ("Space", "Hide / show the toolbar"),
                 ("Right click", "Choose again"),
             ]
         }
@@ -435,84 +385,107 @@ final class OverlayView: NSView {
 
     // MARK: Input
 
-    private func toolbarAction(at event: NSEvent) -> ToolbarAction? {
-        let local = convert(event.locationInWindow, from: nil)
-        return toolbarButtons.first { $0.rect.contains(local) }?.action
-    }
+    private func localPoint(of event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
 
-    override func mouseMoved(with event: NSEvent) { session.pointerMoved(to: globalPointer) }
+    override func mouseMoved(with event: NSEvent) {
+        session.pointerMoved(to: globalPointer)
+        updateCursor()
+    }
 
     override func mouseDown(with event: NSEvent) {
         shiftAlone = false
-        if let action = toolbarAction(at: event) {
+        if let action = toolbar.action(at: localPoint(of: event)) {
             switch action {
             case .tool(let tool): session.selectTool(tool)
             case .undo: session.undo()
             case .redo: session.redo()
             case .cancel: session.cancel()
-            case .output(let output): session.toolbarAction(output)
+            case .output(let output):
+                // Shift on the save button saves without asking (spec 01, 1.2).
+                let quick = output == .fileDialog && event.modifierFlags.contains(.shift)
+                session.toolbarAction(quick ? .quickSave : output)
             case .color(let color): session.setColor(color)
-            case .none: break
+            case .size(let steps): session.adjustLineWidth(steps: steps)
+            case .done, .none: break
             }
             return
         }
         let point = globalPointer
         if session.state == .editing, session.tool == .text, let selection = session.selection {
-            // A click either ends the text being typed or starts a new one.
-            if textField != nil {
-                commitText()
+            // A click either ends the text being typed (here or on another
+            // display) or starts a new one.
+            if textEntry.isEditing {
+                textEntry.commit()
+            } else if session.editor.commitPendingText != nil {
+                session.commitPendingText()
             } else if selection.contains(point) {
                 beginText(at: point)
             }
             return
         }
         session.mouseDown(at: point, clickCount: event.clickCount)
+        updateCursor()
     }
 
     // MARK: Text entry
 
     private func beginText(at point: CGPoint) {
-        let style = session.currentStyle
-        let attributes = AnnotationRenderer.textAttributes(for: style)
-        let field = NSTextField(string: "")
-        field.isBordered = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.font = attributes[.font] as? NSFont
-        field.textColor = attributes[.foregroundColor] as? NSColor
-        field.delegate = self
-        field.cell?.wraps = false
-        field.cell?.isScrollable = true
-        let local = toLocal(point)
-        // The field's text sits 2 pt inside its frame; offset so the committed
-        // text lands exactly where it was typed.
-        field.frame = CGRect(x: local.x - 2, y: local.y, width: max(40, bounds.maxX - local.x), height: CGFloat(style.fontSize) * 1.4)
-        addSubview(field)
-        window?.makeFirstResponder(field)
-        textField = field
-        textOrigin = point
-        session.commitPendingText = { [weak self] in self?.commitText() }
+        guard let selection = session.selection else { return }
+        textEntry.begin(
+            in: self, at: toLocal(point),
+            annotationPoint: CGPoint(x: point.x - selection.minX, y: point.y - selection.minY),
+            style: session.editor.currentStyle, scale: 1)
+        session.editor.commitPendingText = { [weak self] in self?.textEntry.commit() }
     }
 
-    var isEditingText: Bool { textField != nil }
+    var isEditingText: Bool { textEntry.isEditing }
 
-    func commitText() {
-        guard let field = textField else { return }
-        textField = nil
-        // Read the text from the live editor, then end editing explicitly.
-        // Removing a field that is still being edited leaves its field editor
-        // behind as first responder, and every later key press goes nowhere.
-        let text = field.currentEditor()?.string ?? field.stringValue
-        field.abortEditing()
-        window?.makeFirstResponder(self)
-        field.removeFromSuperview()
-        // Again on the next turn: when this runs from inside the field's own
-        // command handling, the text system may still adjust the responder.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.textField == nil, self.window?.firstResponder !== self else { return }
-            self.window?.makeFirstResponder(self)
+    func commitText() { textEntry.commit() }
+
+    // MARK: Pointer shape
+
+    /// Sets the pointer for what is under it: an arrow over the toolbar and
+    /// inside a chosen region, resize arrows on its handles, a crosshair where
+    /// a drag would choose a region or draw.
+    func updateCursor() {
+        guard displayFrame.contains(session.pointer) || window?.isKeyWindow == true else { return }
+        let cursor: NSCursor
+        if toolbar.contains(toLocal(session.pointer)) {
+            cursor = .arrow
+        } else {
+            switch session.pointerRole(at: session.pointer) {
+            case .choose, .draw: cursor = .crosshair
+            case .type: cursor = .iBeam
+            case .move, .plain: cursor = .arrow
+            case .moving: cursor = .closedHand
+            case .resize(let handle): cursor = Self.resizeCursor(for: handle)
+            }
         }
-        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { session.addText(text, at: textOrigin) }
+        if cursor !== currentCursor {
+            currentCursor = cursor
+            window?.invalidateCursorRects(for: self)
+        }
+        cursor.set()
+    }
+
+    private static func resizeCursor(for handle: SelectionHandle) -> NSCursor {
+        if #available(macOS 15.0, *) {
+            switch handle {
+            case .topLeft: return .frameResize(position: .topLeft, directions: .all)
+            case .top: return .frameResize(position: .top, directions: .all)
+            case .topRight: return .frameResize(position: .topRight, directions: .all)
+            case .right: return .frameResize(position: .right, directions: .all)
+            case .bottomRight: return .frameResize(position: .bottomRight, directions: .all)
+            case .bottom: return .frameResize(position: .bottom, directions: .all)
+            case .bottomLeft: return .frameResize(position: .bottomLeft, directions: .all)
+            case .left: return .frameResize(position: .left, directions: .all)
+            }
+        }
+        switch handle {
+        case .left, .right: return .resizeLeftRight
+        case .top, .bottom: return .resizeUpDown
+        default: return .crosshair
+        }
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -526,7 +499,12 @@ final class OverlayView: NSView {
         session.mouseDragged(to: globalPointer, shift: event.modifierFlags.contains(.shift))
     }
 
-    override func mouseUp(with event: NSEvent) { session.mouseUp(at: globalPointer) }
+    override func mouseUp(with event: NSEvent) {
+        session.mouseUp(at: globalPointer)
+        updateCursor()
+    }
+
+    override func keyUp(with event: NSEvent) { session.keyUp(event.keyCode) }
     override func rightMouseDown(with event: NSEvent) { session.rightClick(at: globalPointer) }
 
     override func otherMouseUp(with event: NSEvent) {
@@ -555,18 +533,6 @@ final class OverlayView: NSView {
         }
     }
 
-    override func cursorUpdate(with event: NSEvent) { NSCursor.crosshair.set() }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
-}
-
-extension OverlayView: NSTextFieldDelegate {
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        // Return and Esc both end the text; Esc must not leave the capture
-        // screen while typing (spec 02, 2.4).
-        if selector == #selector(NSResponder.insertNewline(_:)) || selector == #selector(NSResponder.cancelOperation(_:)) {
-            commitText()
-            return true
-        }
-        return false
-    }
+    override func cursorUpdate(with event: NSEvent) { updateCursor() }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: currentCursor) }
 }

@@ -26,7 +26,7 @@ What has not been done and will not be done: loading the reference product's exe
 
 | File | Content |
 |---|---|
-| [spec/01-capture.md](spec/01-capture.md) | Capture: triggers, selection, window and UI element detection, magnifier, color picking, capture history, whiteboard |
+| [spec/01-capture.md](spec/01-capture.md) | Capture: triggers, selection, window and UI element detection, magnifier, color picking, capture history, whiteboard, text recognition |
 | [spec/02-annotation.md](spec/02-annotation.md) | Annotation: tools, modifier key behavior, text, re-editing, palette, toolbar |
 | [spec/03-pin.md](spec/03-pin.md) | Pin: content sources, window operations, close and destroy, groups, backup and restore |
 | [spec/04-commands-hotkeys.md](spec/04-commands-hotkeys.md) | Global hotkeys, built-in key table, command-line interface, tray |

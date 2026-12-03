@@ -1,6 +1,6 @@
 # macOS manual test pass
 
-The capture screen needs a person at the keyboard: it takes over the display and the input devices, and the app needs the screen recording permission, which only the user can grant. Most of sections 1 to 5 were run once on the development Mac with scripted input and passed; see the status section of [macos.md](macos.md) for what exactly. Sections 6 (displays) and the items below that need real hardware or a person have not been run: a trackpad, an input method, a second display, real function keys. Work through the list once by hand and note every item that fails.
+The capture screen needs a person at the keyboard: it takes over the display and the input devices, and the app needs the screen recording permission, which only the user can grant. Most of sections 1 to 5 and parts of 8 were run on the development Mac with scripted input and passed; see the status section of [macos.md](macos.md) for what exactly. Section 6 (displays) and the items that need real hardware, a person or a permission have not been run: a trackpad, an input method, a second display, real function keys, the Accessibility permission. Work through the list once by hand and note every item that fails.
 
 ## Before you start
 
@@ -35,6 +35,11 @@ The capture screen needs a person at the keyboard: it takes over the display and
 - [ ] ⌘A selects the current screen; ⌘A again selects all screens.
 - [ ] After one successful capture, start another and press R: the previous region comes back.
 - [ ] Esc closes the capture screen at any point, and the app that was in front is in front again.
+- [ ] The pointer is a crosshair before a region is chosen; an arrow inside the chosen region and over the toolbar; resize arrows on the handles; a crosshair again outside the region.
+- [ ] While dragging out a region, hold Space: the region moves instead of resizing; release Space and it resizes again.
+- [ ] V copies the region's size as text, e.g. `501 × 301`.
+- [ ] `` ` `` shows and hides the pointer as it was when the screen froze; with it shown, the copied picture includes the pointer.
+- [ ] Tab switches to interface elements: buttons and fields inside the window under the pointer are highlighted instead of the whole window. Without the Accessibility permission, Tab closes the capture and explains how to grant it.
 
 ## 3. Output
 
@@ -54,11 +59,17 @@ For each tool: pick it, draw inside the region, then copy and check the pasted p
 - [ ] Line, arrow (Shift: snaps to 45° steps). The arrow head keeps its size on a long arrow.
 - [ ] Pencil, marker. The marker is translucent and text stays readable under it.
 - [ ] Mosaic, blur. They hide what is underneath, in the right place.
-- [ ] Text: click, type, press Return. Esc while typing ends the text but stays in the capture screen. A Chinese or Japanese input method works and its candidate window sits next to the text.
+- [ ] Text: click, type, press Return. Esc while typing ends the text but stays in the capture screen. A Chinese or Japanese input method works (Return confirms the composition first) and its candidate window sits next to the text, above the capture screen.
 - [ ] The wheel and the keys 1 / 2 change the stroke size; the second bar shows the value.
 - [ ] Color presets change the color of the next shape.
 - [ ] ⌘Z undoes, ⇧⌘Z redoes; the toolbar arrows dim when there is nothing to undo or redo.
 - [ ] Clicking the active tool again puts it away, and the region can be moved with the mouse again.
+- [ ] Step number: each click places the next number. Eraser: a stroke over annotations shows the original picture again; undo brings them back.
+- [ ] Tab switches rectangle / ellipse, line / arrow, mosaic / blur. T, B and E select text, pencil and eraser.
+- [ ] Resting on a toolbar button highlights it and shows its name; the − and + buttons on the second bar change the size.
+- [ ] While typing text, ⌘V pastes and ⌘A selects all of the text.
+- [ ] ⌥C with a tool selected takes the color under the pointer as the pen color.
+- [ ] Space hides the toolbar and shows it again.
 
 ## 5. Pins
 
@@ -74,6 +85,14 @@ For each tool: pick it, draw inside the region, then copy and check the pasted p
 - [ ] Quit and restart: the pins that were open are back in the same place, size, rotation and opacity.
 - [ ] Pins stay visible over a full-screen app and on every desktop.
 
+- [ ] Space on a pin opens the toolbar below it. Draw, press Esc: the drawing stays on the pin, also after rotating it and after a restart.
+- [ ] ⇧ + double-click shrinks the pin to a small square around the click; the same again restores it.
+- [ ] Hold ⇧ while dragging a pin next to another pin or a screen edge: the edges line up.
+- [ ] Pinch on a trackpad zooms the pin.
+- [ ] Drag an image file from Finder onto a pin: the pin shows that image.
+- [ ] Set a hotkey for "Toggle click-through", point at a pin and press it: clicks go through the pin to the window below. Press it again over the pin: the pin takes clicks again.
+- [ ] Menu → Pin Groups → Create New Group…: the pins disappear and the new group is empty. Switch back: they return, in the same stacking order. "Move to Group" in a pin's menu moves it.
+
 ## 6. Displays
 
 - [ ] With a second display at a different scale factor: a capture freezes both; a region can span both; the copied picture is seamless and sharp.
@@ -83,3 +102,16 @@ For each tool: pick it, draw inside the region, then copy and check the pasted p
 ## 7. Timing
 
 - [ ] Choose "Open Log" from the menu. Each capture logs `Capture ready [N ms]`. On the built-in display the target is a median at or below 80 ms and a 90th percentile at or below 150 ms (spec 06, 6.1).
+
+## 8. Everything else
+
+- [ ] `,` during a capture shows the previous capture with its region and annotations; `.` goes forward again and finally back to the live screen. "Clear Capture History" in the menu empties it.
+- [ ] Menu → Whiteboard: a white screen with the pencil. Space shows the toolbar. One Esc shows a hint; a second Esc closes.
+- [ ] The text recognition button on the capture toolbar copies the text in the region; a QR code in the region gives its content.
+- [ ] ⇧⌘S during a capture: a notification shows the saved path, and clicking it reveals the file in Finder.
+- [ ] ⌘P during a capture or on a pin opens the print panel.
+- [ ] Menu → Custom Capture…: enter a position, a size and a delay; the capture starts after the delay with that region.
+- [ ] Settings → General → hot corners: choose "Hide / show all pins" for a corner and rest the pointer there; the pins hide. Move away and back; they show.
+- [ ] Settings → General → Open at login: the app appears under System Settings → General → Login Items.
+- [ ] Menu → Check for Updates… reports that the app is up to date (no release has been published yet).
+- [ ] The app's icon shows in Finder and in the notification.

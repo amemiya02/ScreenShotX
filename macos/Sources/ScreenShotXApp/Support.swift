@@ -22,6 +22,14 @@ enum AppInfo {
     static var stateURL: URL { supportDirectory.appendingPathComponent("state.json") }
     static var lockURL: URL { supportDirectory.appendingPathComponent("instance.lock") }
     static var logURL: URL { supportDirectory.appendingPathComponent("screenshotx.log") }
+    static var historyDirectory: URL {
+        let url = supportDirectory.appendingPathComponent("history", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+    static let releasesAPI = "https://api.github.com/repos/amemiya02/ScreenShotX/releases/latest"
+    static let releasesPage = "https://github.com/amemiya02/ScreenShotX/releases"
+    static let helpPage = "https://github.com/amemiya02/ScreenShotX#readme"
     static var pinsDirectory: URL {
         let url = supportDirectory.appendingPathComponent("pins", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -111,6 +119,20 @@ extension KeyModifiers {
 /// App-wide mutable state that is not a user setting.
 struct AppState: Codable {
     var regionHistory = RegionHistory(limit: 8)
+    /// Annotation styles by tool name (spec 02, 2.5).
+    var styles: [String: AnnotationStyle] = [:]
+    /// When the last automatic update check ran.
+    var lastUpdateCheck: Date?
+
+    init() {}
+
+    /// Lenient, so a state file from an older build still loads.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        regionHistory = (try? c.decodeIfPresent(RegionHistory.self, forKey: .regionHistory)) ?? RegionHistory(limit: 8)
+        styles = (try? c.decodeIfPresent([String: AnnotationStyle].self, forKey: .styles)) ?? [:]
+        lastUpdateCheck = try? c.decodeIfPresent(Date.self, forKey: .lastUpdateCheck)
+    }
 
     static func load() -> AppState {
         guard let data = try? Data(contentsOf: AppInfo.stateURL),

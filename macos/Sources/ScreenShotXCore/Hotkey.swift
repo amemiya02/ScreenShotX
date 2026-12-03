@@ -14,7 +14,7 @@ public struct KeyModifiers: OptionSet, Hashable, Codable, Sendable {
 /// A key plus modifiers. `keyCode` is the macOS virtual key code, which
 /// identifies a physical key, so shortcuts keep working on non-US layouts
 /// (spec 04, 4.2).
-public struct KeyCombo: Hashable, Codable, Sendable {
+public struct KeyCombo: Hashable, Sendable {
     public var keyCode: UInt16
     public var modifiers: KeyModifiers
 
@@ -59,9 +59,83 @@ public struct KeyCombo: Hashable, Codable, Sendable {
     }
 }
 
+/// The shared text form of a hotkey (spec 05, 5.5): modifiers and one key
+/// joined with `+`, for example `Mod+Shift+A`.
+extension KeyCombo: Codable {
+    /// Parses the text form. Nil when the text is empty, malformed, or names a
+    /// key this platform does not have.
+    public init?(text: String) {
+        let parts = text.split(separator: "+", omittingEmptySubsequences: false).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        // "Mod++" is not supported; the keypad plus is written `Plus`.
+        guard let keyName = parts.last, !keyName.isEmpty, !parts.contains("") else { return nil }
+        var modifiers: KeyModifiers = []
+        for part in parts.dropLast() {
+            switch part.lowercased() {
+            // The Windows key is the primary modifier's key on a Mac.
+            case "mod", "meta": modifiers.insert(.command)
+            case "ctrl": modifiers.insert(.control)
+            case "alt": modifiers.insert(.option)
+            case "shift": modifiers.insert(.shift)
+            default: return nil
+            }
+        }
+        guard let code = KeyCode.code(forSharedName: keyName) else { return nil }
+        self.init(keyCode: code, modifiers: modifiers)
+    }
+
+    /// The text form, or nil for a key that has no shared name.
+    public var text: String? {
+        guard let name = KeyCode.sharedName(for: keyCode) else { return nil }
+        var parts: [String] = []
+        if modifiers.contains(.command) { parts.append("Mod") }
+        if modifiers.contains(.control) { parts.append("Ctrl") }
+        if modifiers.contains(.option) { parts.append("Alt") }
+        if modifiers.contains(.shift) { parts.append("Shift") }
+        return (parts + [name]).joined(separator: "+")
+    }
+
+    private enum LegacyKeys: String, CodingKey { case keyCode, modifiers }
+
+    /// Reads the text form, and the object with a key code that earlier
+    /// macOS builds wrote.
+    public init(from decoder: Decoder) throws {
+        if let text = try? decoder.singleValueContainer().decode(String.self) {
+            guard let combo = KeyCombo(text: text) else {
+                throw DecodingError.dataCorrupted(
+                    .init(codingPath: decoder.codingPath, debugDescription: "Not a hotkey: \(text)"))
+            }
+            self = combo
+            return
+        }
+        let c = try decoder.container(keyedBy: LegacyKeys.self)
+        self.init(
+            keyCode: try c.decode(UInt16.self, forKey: .keyCode),
+            modifiers: try c.decodeIfPresent(KeyModifiers.self, forKey: .modifiers) ?? [])
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        if let text {
+            var container = encoder.singleValueContainer()
+            try container.encode(text)
+        } else {
+            // A key without a shared name can only be kept in the old form.
+            var c = encoder.container(keyedBy: LegacyKeys.self)
+            try c.encode(keyCode, forKey: .keyCode)
+            try c.encode(modifiers, forKey: .modifiers)
+        }
+    }
+}
+
 /// macOS virtual key codes used by the app.
 public enum KeyCode {
     public static let a: UInt16 = 0
+    public static let b: UInt16 = 11
+    public static let e: UInt16 = 14
+    public static let leftBracket: UInt16 = 33
+    public static let rightBracket: UInt16 = 30
+    public static let f5: UInt16 = 96
     public static let s: UInt16 = 1
     public static let d: UInt16 = 2
     public static let z: UInt16 = 6
@@ -112,14 +186,49 @@ public enum KeyCode {
     }()
 
     public static func name(for keyCode: UInt16) -> String? { names[keyCode] }
+
+    /// Function keys beyond F12 that a Mac keyboard can have.
+    private static let extendedFunctionKeys: [UInt16] = [105, 107, 113, 106, 64, 79, 80, 90]
+
+    /// Names of the shared hotkey format (spec 05, 5.5) for keys that are not
+    /// a single letter, digit or punctuation mark.
+    private static let sharedSpecialNames: [UInt16: String] = [
+        space: "Space", tab: "Tab", returnKey: "Enter", escape: "Esc", delete: "Backspace", 117: "Delete",
+        114: "Insert", 115: "Home", 119: "End", 116: "PageUp", 121: "PageDown",
+        left: "Left", right: "Right", up: "Up", down: "Down", 69: "Plus",
+    ]
+
+    public static func sharedName(for keyCode: UInt16) -> String? {
+        if let special = sharedSpecialNames[keyCode] { return special }
+        if let index = functionKeys.firstIndex(of: keyCode) { return "F\(index + 1)" }
+        if let index = extendedFunctionKeys.firstIndex(of: keyCode) { return "F\(index + 13)" }
+        // Letters, digits and punctuation are named by what the key carries
+        // on a US keyboard.
+        if let name = names[keyCode], name.count == 1, name.unicodeScalars.allSatisfy({ $0.isASCII }) { return name }
+        return nil
+    }
+
+    private static let codesBySharedName: [String: UInt16] = {
+        var map: [String: UInt16] = [:]
+        for code in UInt16(0)...127 {
+            if let name = sharedName(for: code), map[name.lowercased()] == nil { map[name.lowercased()] = code }
+        }
+        return map
+    }()
+
+    /// The key for a name of the shared format, ignoring case. Nil for keys a
+    /// Mac does not have, such as `PrintScreen`.
+    public static func code(forSharedName name: String) -> UInt16? { codesBySharedName[name.lowercased()] }
 }
 
 /// The commands that can have a global hotkey.
 public enum HotkeyAction: String, CaseIterable, Codable, Sendable {
     case capture
     case captureAndCopy
+    case customCapture
     case pin
     case togglePins
+    case switchGroup
     case toggleClickThrough
 
     /// Defaults follow the reference product on macOS (spec 04, 4.2).
@@ -127,8 +236,10 @@ public enum HotkeyAction: String, CaseIterable, Codable, Sendable {
         switch self {
         case .capture: return .function(1)
         case .captureAndCopy: return .function(1, modifiers: [.command])
+        case .customCapture: return .function(1, modifiers: [.shift])
         case .pin: return .function(3)
         case .togglePins: return .function(3, modifiers: [.shift])
+        case .switchGroup: return .function(3, modifiers: [.command])
         case .toggleClickThrough: return nil
         }
     }

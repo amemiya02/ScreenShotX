@@ -8,43 +8,45 @@ The app builds, is signed with a development identity, and runs as a menu-bar ap
 
 | Area | State |
 |---|---|
-| Core logic (`ScreenShotXCore`) | Selection geometry, capture state machine, color formats, file name templates, command parser, hotkey model, settings, pin model, clipboard classification, annotation model. Covered by unit tests |
-| App shell | Menu-bar status item, single instance with command forwarding, global hotkeys, log file |
-| Capture | Freezes every display with ScreenCaptureKit; window detection; selection with handles, keyboard nudging, region history; magnifier and color picking; copy, pin, save, quick save, auto save; preset regions and silent captures from the command line |
-| Annotation | Rectangle, ellipse, line, arrow, pencil, marker, mosaic, blur, text; undo and redo; color presets; stroke size by wheel or keys |
-| Pins | From captures, clipboard images, image files, text, HTML and color values; move, zoom, opacity, rotate, flip; close / hide all / destroy with the recoverable-close stack; context menu; backup and restore across launches |
-| Settings | A settings window with capture, pin, output and hotkey pages; hotkeys can be re-recorded. The JSON file stays editable by hand and edits are picked up |
-| Not started | Capture history replay, UI element detection, pin groups, thumbnail mode, click-through hotkey, whiteboard, hot corners, text recognition, update checks, app icon |
+| Core logic (`ScreenShotXCore`) | Selection geometry, capture state machine, color formats, file name templates, command parser, hotkey model, settings, pin model and groups, snapping, clipboard classification, annotation model, capture history records, version comparison, hot corners. Covered by 372 unit tests |
+| App shell | Menu-bar status item, single instance with command forwarding, global hotkeys, hot corners, start at login, update check, log file, application icon |
+| Capture | Freezes every display with ScreenCaptureKit; window and UI element detection; selection with handles, keyboard nudging, region history; magnifier and color picking; captured pointer as a layer; capture history replay; whiteboard; copy, pin, save, quick save, auto save, print, text recognition; preset regions, the custom capture dialog and silent captures from the command line |
+| Annotation | Rectangle, ellipse, line, arrow, pencil, marker, mosaic, blur, text, step number, eraser; undo and redo; color presets; sizes by wheel, keys or buttons; styles remembered per tool. The same toolbar and editor serve the capture screen and pins |
+| Pins | From captures, clipboard images, image files, text, HTML and color values; move (with snapping), zoom (wheel, keys, pinch), opacity, rotate, flip, thumbnail mode, click-through, annotation, drag and drop; close / hide all / destroy with the recoverable-close stack; groups; context menu; backup and restore across launches, including stacking order |
+| Settings | A settings window with general, capture, pin, output and hotkey pages; hotkeys can be re-recorded. The JSON file stays editable by hand and edits are picked up |
+| Not implemented | Listed at the end of the "ScreenShotX choices" sections of the spec (01, 1.13; 02, 2.7; 03, 3.9; 04, 4.7) |
 
 What has been verified by running it on the development Mac (one built-in display, 2x):
 
-- Build, 322 unit tests, launch (30–60 ms to ready), command forwarding, the refusal message without the screen recording permission.
+- Build, 372 unit tests, launch, command forwarding, the refusal message without the screen recording permission.
 - Capture: the frozen frame, window highlighting, the magnifier, drag selection with the size label, keyboard nudging, growing and shrinking, select-all, click-to-take-window, right-click and Esc behavior, color copy, the F1 hotkey.
+- Pointer shape: arrow inside the region and over the toolbar, crosshair while choosing or drawing. Toolbar buttons highlight under the pointer and show their label after a moment.
 - Output: copy (pixel-identical to the screen at 2x), pin at the captured position, quick save, the save panel and returning from it, silent captures from the command line.
-- Annotation: rectangle, circle, line, arrow, pencil, marker, mosaic, blur, text entry with Return and Esc, undo and redo; the copied image matches the preview.
-- Pins: keyboard right after creation, rotate, flip, zoom, opacity, copy (matches what is shown), close and restore, destroy, the context menu, restore after restart, text and clipboard pins, the settings window.
-- Timing: 11 captures, ready in 47–125 ms, median 63 ms. The target is a median of 80 ms.
+- Annotation: rectangle, circle, line, arrow, pencil, marker, mosaic, blur, step numbers, eraser, text entry with Return and Esc, undo and redo, Tab between mosaic and blur, the wheel changing width and strength; the copied image matches the preview.
+- Text with a Chinese input method (Pinyin): letters compose in the field, Return first confirms the composition and a second Return or a click ends the text. Where the candidate window appears was not looked at.
+- Capture history: a capture is recorded, `,` shows it again with its region and annotations, `.` returns to the live screen.
+- Whiteboard: opens blank with the pencil, draws, asks for a second Esc.
+- Text recognition from the command line: Chinese and English text in a region came back as text.
+- Pins: keyboard right after creation, rotate, flip, zoom, opacity, copy (matches what is shown), close and restore, destroy, the context menu, restore after restart, text and clipboard pins, annotating a pin and keeping the result through a rotation, thumbnail mode, creating a group and switching between groups, closing a group.
+- Timing: capture ready in 47–177 ms over the runs so far, typically about 60 ms. The target is a median of 80 ms.
 
-Not yet exercised: a second display (mixed scale factors, plugging and unplugging), a real trackpad, a Chinese or Japanese input method in the text tool, the remaining items of [macos-manual-test.md](macos-manual-test.md).
+Not yet exercised: a second display (mixed scale factors, plugging and unplugging), a real trackpad (scrolling and pinch), UI element detection (it needs the Accessibility permission, which has not been granted on this Mac), click-through on a real pin, snapping, drag and drop onto a pin, hot corners, the quick-save notification, printing, QR codes and barcodes, start at login, the update check finding a newer release (no release exists yet), and the remaining items of [macos-manual-test.md](macos-manual-test.md).
 
-Three defects only showed up when the capture screen was first run, and are fixed: a capture started from the command line appeared without keyboard input; the marker was invisible on dark backgrounds; Esc and Return stopped working after typing a text annotation.
+Defects that only showed up when the app was run, all fixed: a capture started from the command line appeared without keyboard input; the marker was invisible on dark backgrounds; Esc and Return stopped working after typing a text annotation; the pointer stayed a crosshair after a region was chosen and toolbar buttons gave no feedback under the pointer.
 
 Observation of the reference product 2.11.3 free edition is partly done; results are in [observations/macos-reference-2.11.3.md](../observations/macos-reference-2.11.3.md) and folded into the spec. The remaining items are in the observation checklist.
 
 ## Known issues
 
-Found by code review and not fixed yet.
-
 - Any process running as the same user can send commands to the app, including a silent full-screen capture to a file. This is inherent in having a command line that drives a process holding the screen recording permission; the reference product works the same way. It should be stated in user documentation, and silent captures could be made opt-in.
-- Text entry while annotating: ⌘V, ⌘A and ⌘Z do not work inside the text field (the app has no Edit menu), and clicking another display while typing leaves the first field uncommitted.
-- If one display fails to capture, the whole capture fails. Mirrored displays may be captured twice.
-- The front-to-back order of pins is not saved; after a restart or "show all" pins stack in creation order.
-- Quick save shows no notification yet.
-- The app's own pins are not offered as window-detection targets.
-- A capture that spans two displays, and a rotated pin when copied or saved, are converted to sRGB; a single-display capture keeps the display's color space.
-- The overlay sits at the pop-up menu window level so that input-method candidate windows can appear above it. Whether they do needs a check with a Chinese or Japanese input method.
-- With the mosaic tool selected, the scroll wheel did not change the strength in one test; the keys 1 and 2 were not tried. Needs a look.
-- Settings window: no control yet for the capture sound, the color format list, or text pin font; edit the JSON file for those.
+- A capture that spans two displays, and a rotated or annotated pin when copied or saved, are converted to sRGB; a single-display capture keeps the display's color space.
+- The overlay sits at the pop-up menu window level so that input-method candidate windows can appear above it. Composition works with Pinyin; that the candidate window is visible above the overlay still needs a look by a person.
+- Text recognition: the first use after a restart of the Mac can take the system up to a minute to prepare (a message is shown meanwhile); after that it takes well under a second.
+- A pin manifest entry that cannot be read is skipped and then left out when the manifest is next written; its image file is kept.
+- Annotating a pin makes the drawing part of the image when annotation ends, at the image's own resolution; it cannot be taken back after that.
+- Capture history stores every display as a PNG, about 5 MB per Retina display and record. With the default of 20 records that is on the order of 100 MB per display.
+- The update check has nothing to find until a release is published on GitHub; a missing release counts as "up to date".
+- Settings window: no control yet for the capture pointer layer default per session, text pin colors, or custom hot-corner commands other than the presets; edit the JSON file for those.
 
 The manual pass that will confirm or clear these is in [macos-manual-test.md](macos-manual-test.md).
 
@@ -75,15 +77,21 @@ macos/
     ScreenShotXCore/        platform-neutral logic, no AppKit, strict concurrency
     ScreenShotXApp/         AppKit application (Swift 5 language mode, see below)
   Tests/ScreenShotXCoreTests/
-  Resources/Info.plist
-  Scripts/bundle.sh
+  Resources/Info.plist, AppIcon.icns
+  Scripts/bundle.sh         builds and signs build/ScreenShotX.app
+  Scripts/make-icon.swift   draws AppIcon.icns
 ```
 
 - All model geometry is in one space: global points with a top-left origin, as `CGDisplayBounds` reports them. Conversions to AppKit's bottom-left space live in `Support.swift`.
 - The app target is built in Swift 5 language mode because ScreenCaptureKit and Carbon are not annotated for strict concurrency. The core library is built in Swift 6 mode.
 - Hotkeys use Carbon `RegisterEventHotKey`; no accessibility permission is needed for them.
 - The capture overlay is a non-activating panel. It takes the keyboard without making the app active, so the app in front is left as it was and "another app became active" is detected through `NSWorkspace`.
-- A second process finds the first through an advisory file lock and sends its command as JSON in a distributed notification.
+- A second process finds the first through an advisory file lock and sends its command as JSON in a distributed notification. Relative paths in the command are made absolute by the sending process.
+- `settings.json` follows spec 05, 5.5: hotkeys as text, and keys this build does not know are kept when the file is rewritten (`SettingsStore.merged`).
+- `AnnotationEditor` and `AnnotationToolbar` are shared by the capture screen and pins. The toolbar is drawn by hand into the host view rather than built from controls, because the capture screen is one big custom-drawn view; on a pin it lives in a small child panel that never takes the keyboard.
+- The pointer shape on the capture screen is set on every mouse move from what a click would do there (`CaptureSession.pointerRole`); cursor rectangles alone are not reliable for a panel that does not activate the app.
+- UI element queries run on their own queue with a 0.2 s messaging timeout; only the newest answer is used.
+- Capture history is written on a background queue after the capture screen has closed.
 
 ## Tech stack
 
@@ -91,13 +99,13 @@ macos/
 |---|---|
 | Language | Swift 6 |
 | Capture overlay, pin windows | AppKit, `NSPanel` (non-activating, always on top) |
-| Settings and other ordinary UI | SwiftUI (not started) |
+| Settings and other ordinary UI | SwiftUI |
 | Drawing | Core Graphics / Core Animation, Metal where needed |
 | Screen capture | ScreenCaptureKit |
 | Window and element detection | `CGWindowList` + Accessibility API |
 | Global hotkeys | Carbon `RegisterEventHotKey` |
 | Text recognition | Vision |
-| Distribution | Developer ID signing + notarization, distributed from the website; updates via Sparkle |
+| Distribution | Developer ID signing + notarization, distributed from the website. Until then the update check only points at the GitHub release page (spec 06, 6.7) |
 
 Not on the Mac App Store: UI element detection depends on the Accessibility API, which is not available inside the sandbox.
 
@@ -135,7 +143,8 @@ The same minimal loop as on Windows: global hotkey → freeze all screens → se
 | File | Content |
 |---|---|
 | `settings.json` | User settings. Missing keys take their defaults |
-| `state.json` | Region history |
+| `state.json` | Region history, annotation styles, time of the last update check |
+| `history/<number>/` | Capture history: `record.json` and one PNG per display |
 | `pins/manifest.json`, `pins/<id>.png` | Pin backup |
 | `screenshotx.log` | Log, rotated at 2 MB |
 | `instance.lock` | Single-instance lock |

@@ -131,3 +131,15 @@ Windows, provisional until the reference product's toolbar has been observed the
 - The marker is a freehand stroke five times the current stroke size at 40 % opacity.
 - Mosaic and blur have the rectangle mode only. Mosaic blocks are 10 × the primary screen's scale factor and aligned to the origin of the whole desktop, so the same spot looks the same however the rectangle is drawn. Blur has a fixed strength (radius 6 × scale factor).
 - Text is typed into a native edit box so that input methods work; a click outside it or a right click ends typing.
+
+macOS: [decision]
+
+- Annotation data is described in platform-independent JSON, with one schema shared by both platforms; capture history replay rebuilds annotations from it.
+- Tools: rectangle, ellipse, arrow, line, pencil, marker, mosaic, blur, text, step number, eraser. Each has its own toolbar button; Tab switches between the two of a pair (rectangle / ellipse, line / arrow, mosaic / blur). Mosaic and blur work in rectangle mode only; the eraser in brush mode only. Polylines, the magnifier annotation, rounded rectangles, filled shapes, line styles and text styling (bold, italic, outline, font) are not implemented.
+- Step number: a click places a filled circle with the next number, starting at 1 and counting from the highest number present. Its size follows the stroke size.
+- Eraser: a stroke that shows the unannotated picture again. It is an annotation like any other, so undo brings back what it hid.
+- The second bar shows the size value with − and + buttons and, for tools that paint, the color presets. The value is the stroke width, the font size for text, or the strength for mosaic and blur.
+- A toolbar button under the pointer is highlighted, and after about half a second a label with its name and shortcut appears.
+- Stroke size, color, font size and strength are remembered per tool across restarts and are shared by the capture screen and pins.
+- Annotating a pin: Space or "Show toolbar" in the context menu opens the toolbar below the pin. Esc, Space or the toolbar's check mark ends annotation, and what was drawn then becomes part of the pin's image (together with its rotation and flips), so it survives restarts. Undo covers the current annotation session only. A pin in thumbnail mode cannot be annotated.
+- While a text annotation is being typed, `Mod+V`, `Mod+C`, `Mod+X`, `Mod+A` and `Mod+Z` act on the text.

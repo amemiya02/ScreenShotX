@@ -17,6 +17,10 @@ enum AnnotationRenderer {
     }
     private static var effectCache: [EffectKey: CGImage] = [:]
 
+    /// The cache is keyed by the identity of the base image, which is only
+    /// unique while that image is alive. Called when an editing session ends.
+    static func resetCache() { effectCache.removeAll() }
+
     /// Draws into a context that is already set up as the selection's space:
     /// origin at its top-left corner, y down, one unit per point.
     ///
@@ -90,6 +94,33 @@ enum AnnotationRenderer {
                 context.addLine(to: points[1])
             }
             context.strokePath()
+        case .eraser:
+            // The stroke becomes a window onto the unannotated picture.
+            guard let base, annotation.points.count >= 2 else { return }
+            context.move(to: annotation.points[0])
+            for point in annotation.points.dropFirst() { context.addLine(to: point) }
+            context.replacePathWithStrokedPath()
+            context.clip()
+            context.translateBy(x: 0, y: baseSize.height)
+            context.scaleBy(x: 1, y: -1)
+            context.draw(base, in: CGRect(origin: .zero, size: baseSize))
+        case .number:
+            guard let center = annotation.points.first, let text = annotation.text else { return }
+            let radius = AnnotationGeometry.badgeRadius(lineWidth: CGFloat(style.lineWidth))
+            context.fillEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+            // White digits, or black on a light badge.
+            let luminance = 0.299 * Double(style.color.red) + 0.587 * Double(style.color.green) + 0.114 * Double(style.color.blue)
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: radius * (text.count > 2 ? 0.85 : 1.15), weight: .bold),
+                .foregroundColor: luminance > 170 ? NSColor.black : NSColor.white,
+            ]
+            let size = (text as NSString).size(withAttributes: attributes)
+            let graphics = NSGraphicsContext(cgContext: context, flipped: true)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = graphics
+            (text as NSString).draw(
+                at: CGPoint(x: center.x - size.width / 2, y: center.y - size.height / 2), withAttributes: attributes)
+            NSGraphicsContext.restoreGraphicsState()
         case .mosaic, .blur:
             drawEffect(annotation, base: base, baseSize: baseSize, in: context)
         case .text:

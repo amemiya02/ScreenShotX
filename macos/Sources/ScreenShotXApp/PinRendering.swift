@@ -28,6 +28,14 @@ enum PinRendering {
         return nil
     }
 
+    /// The image carried by a drag: an image file, or bitmap data.
+    static func droppedImage(from pasteboard: NSPasteboard) -> OutputImage? {
+        let urls =
+            (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        if let file = urls.first(where: { ClipboardClassifier.isImageFile($0.path) }) { return image(fromFile: file.path) }
+        return image(from: pasteboard)
+    }
+
     static func image(fromFile path: String) -> OutputImage? {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), let rep = NSBitmapImageRep(data: data),
             let cgImage = rep.cgImage

@@ -21,6 +21,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/ScreenShotX" "$APP/Contents/MacOS/ScreenShotX"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
+# The icon is drawn by Scripts/make-icon.swift; run that after changing it.
+cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
 IDENTITY="${SCREENSHOTX_SIGN_IDENTITY:-}"
 if [ -z "$IDENTITY" ]; then

@@ -33,14 +33,56 @@ final class AnnotationTests: XCTestCase {
     }
 
     func testIsFreehandForEveryTool() {
-        let freehand: Set<AnnotationTool> = [.pencil, .marker]
+        let freehand: Set<AnnotationTool> = [.pencil, .marker, .eraser]
         for tool in AnnotationTool.allCases {
             XCTAssertEqual(tool.isFreehand, freehand.contains(tool), "\(tool)")
         }
     }
 
-    func testToolHasNineCases() {
-        XCTAssertEqual(AnnotationTool.allCases.count, 9)
+    func testToolHasElevenCases() {
+        XCTAssertEqual(AnnotationTool.allCases.count, 11)
+    }
+
+    func testSiblingsPairUp() {
+        for tool in AnnotationTool.allCases {
+            if let sibling = tool.sibling { XCTAssertEqual(sibling.sibling, tool, "\(tool)") }
+        }
+        XCTAssertEqual(AnnotationTool.rectangle.sibling, .ellipse)
+        XCTAssertEqual(AnnotationTool.line.sibling, .arrow)
+        XCTAssertEqual(AnnotationTool.mosaic.sibling, .blur)
+        XCTAssertNil(AnnotationTool.text.sibling)
+        XCTAssertNil(AnnotationTool.eraser.sibling)
+    }
+
+    func testUsesColor() {
+        let colorless: Set<AnnotationTool> = [.mosaic, .blur, .eraser]
+        for tool in AnnotationTool.allCases { XCTAssertEqual(tool.usesColor, !colorless.contains(tool), "\(tool)") }
+    }
+
+    func testEraserDefaultIsWide() {
+        XCTAssertEqual(AnnotationStyle.defaultStyle(for: .eraser).lineWidth, 16)
+    }
+
+    func testNumberAnnotations() {
+        var document = AnnotationDocument()
+        XCTAssertEqual(document.nextNumber, 1)
+        let style = AnnotationStyle()
+        XCTAssertTrue(document.add(Annotation(tool: .number, style: style, points: [CGPoint(x: 5, y: 5)], text: "1")))
+        XCTAssertTrue(document.add(Annotation(tool: .number, style: style, points: [CGPoint(x: 9, y: 9)], text: "2")))
+        XCTAssertEqual(document.nextNumber, 3)
+        document.undo()
+        XCTAssertEqual(document.nextNumber, 2)
+        // A badge without a number or a place is dropped.
+        XCTAssertFalse(document.add(Annotation(tool: .number, style: style, points: [], text: "4")))
+        XCTAssertFalse(document.add(Annotation(tool: .number, style: style, points: [.zero], text: nil)))
+        XCTAssertGreaterThanOrEqual(AnnotationGeometry.badgeRadius(lineWidth: 1), 9)
+        XCTAssertGreaterThan(AnnotationGeometry.badgeRadius(lineWidth: 10), AnnotationGeometry.badgeRadius(lineWidth: 3))
+    }
+
+    func testEraserNeedsAStroke() {
+        let style = AnnotationStyle.defaultStyle(for: .eraser)
+        XCTAssertTrue(Annotation(tool: .eraser, style: style, points: [.zero]).isNegligible)
+        XCTAssertFalse(Annotation(tool: .eraser, style: style, points: [.zero, CGPoint(x: 9, y: 0)]).isNegligible)
     }
 
     // MARK: Styles
@@ -54,7 +96,7 @@ final class AnnotationTests: XCTestCase {
     }
 
     func testDefaultStyleForNonMarkerToolsEqualsBase() {
-        for tool in AnnotationTool.allCases where tool != .marker {
+        for tool in AnnotationTool.allCases where tool != .marker && tool != .eraser {
             XCTAssertEqual(AnnotationStyle.defaultStyle(for: tool), AnnotationStyle(), "\(tool)")
         }
     }

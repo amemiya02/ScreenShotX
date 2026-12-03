@@ -53,7 +53,10 @@ final class SettingsTests: XCTestCase {
 
     func testDefaultHotkeys() {
         let s = Settings()
-        XCTAssertEqual(s.hotkeys.count, 4)
+        XCTAssertEqual(s.hotkeys.count, 6)
+        XCTAssertEqual(s.hotkey(for: .customCapture), .function(1, modifiers: [.shift]))
+        XCTAssertEqual(s.hotkey(for: .switchGroup), .function(3, modifiers: [.command]))
+        XCTAssertNil(s.hotkey(for: .toggleClickThrough))
         XCTAssertEqual(s.hotkey(for: .capture), .function(1))
         XCTAssertEqual(s.hotkey(for: .captureAndCopy), .function(1, modifiers: [.command]))
         XCTAssertEqual(s.hotkey(for: .pin), .function(3))
@@ -166,10 +169,12 @@ final class SettingsTests: XCTestCase {
     }
 
     func testHotkeysDecoding() throws {
+        // The object form of earlier macOS builds is still read.
         let s = try decode(#"{"hotkeys": {"capture": {"keyCode": 0, "modifiers": 3}}}"#)
         XCTAssertEqual(s.hotkey(for: .capture), KeyCombo(keyCode: 0, modifiers: [.command, .shift]))
-        XCTAssertNil(s.hotkey(for: .pin))  // an explicit map replaces the defaults
-        XCTAssertEqual(try decode(#"{"hotkeys": {}}"#).hotkeys, [:])
+        // An action missing from the object keeps its default (spec 05, 5.5).
+        XCTAssertEqual(s.hotkey(for: .pin), .function(3))
+        XCTAssertEqual(try decode(#"{"hotkeys": {}}"#).hotkeys, Settings.defaultHotkeys)
         XCTAssertEqual(try decode(#"{"hotkeys": 5}"#).hotkeys, Settings.defaultHotkeys)
     }
 

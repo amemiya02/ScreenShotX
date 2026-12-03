@@ -196,18 +196,29 @@ capture                         Start a capture
   --full                        All displays
   --screen                      The display under the pointer
   --last                        Region of the last successful capture
+  --window                      The front window of the active application
   --delay SECONDS               Wait before freezing the screen (0–3600, may be fractional)
   -o, --output TARGETS          clipboard | pin | quick-save | file-dialog | file:PATH
-                                Several targets joined with ';'
+                                | ocr | print. Several targets joined with ';'
+custom-capture                  Ask for a region and a delay, then capture
+whiteboard                      A blank screen to draw on
 pin                             Pin the clipboard content
   --text TEXT                   Pin this text instead
   --file PATH [PATH...]         Pin these image files instead
   --pos X Y                     Top-left corner of the pin
 show-pins | hide-pins | toggle-pins
+restore-pins                    Move pins that are off every display back into view
+click-through                   Toggle click-through on the pin under the pointer,
+                                or turn it off on all pins when there is none
+group new NAME                  Create a group and switch to it
+group switch NAME | group next
+group close NAME                Close a group and destroy its pins
+group rename OLD NEW
 clear-group                     Destroy every pin in the current group
 clear-history                   Delete the capture history
 enable-hotkeys | disable-hotkeys | toggle-hotkeys
 preferences                     Open the settings
+check-updates                   Look for a newer release
 quit
 --help, --version
 ```
@@ -216,14 +227,19 @@ Rules:
 
 - At most one region option per capture. Giving two is an error.
 - Coordinates and sizes are in the platform's logical units (points on macOS), with the origin at the top-left corner of the primary display and y growing downward. Displays to the left of or above the primary one have negative coordinates.
-- Output targets run in the fixed order of section 1.11 whatever order they are written in; a target named twice runs once.
+- Output targets run in this order whatever order they are written in: `file:`, `file-dialog`, `print`, `quick-save`, `clipboard`, `ocr`, `pin`. A target named twice runs once. `ocr` comes after `clipboard`, so with both the recognized text is what stays on the clipboard.
 - A capture with a preset region and at least one output target completes without showing any UI.
 - `--text` always pins the text as text, even when it looks like a color value. Color detection applies to clipboard content only.
 - Exit codes: 0 when the command was accepted, 2 for a usage error. When the app is not running, the invocation starts it and then performs the command; `quit` with nothing running exits 0.
 - [decision] Windows measures in physical pixels of the virtual screen instead of logical units: with screens at different scale factors there is no single logical coordinate space. Whole numbers only.
-- [decision] `click-through`: with a pin under the pointer, toggle click-through on that pin; otherwise turn click-through off on every pin. Implemented on Windows; macOS has to follow.
-- [decision] Windows: `capture --window` presets the region to the active window. `--config PATH` before the command, on the invocation that starts the app, names the config file to use; the pins, history and other data live next to it.
+- [decision] `click-through`: with a pin under the pointer, toggle click-through on that pin; otherwise turn click-through off on every pin. Implemented on both. macOS also accepts `click-through off`, which turns it off on every pin whatever is under the pointer.
+- [decision] `capture --window` presets the region to the active window (both platforms). Windows: `--config PATH` before the command, on the invocation that starts the app, names the config file to use; the pins, history and other data live next to it.
 - [decision] Only a preset region: the capture screen opens with that region selected. Only output targets: the capture screen opens and the output runs as soon as a selection is confirmed.
 - [decision] Windows: exit code 1 when an instance is running but the command could not be handed to it. `--config` given while an instance is already running is ignored, with a note on the console.
 - [decision] Relative paths in `file:PATH` and `--file` are taken from the caller's working directory, not the running app's.
-- Not implemented yet on either platform: active-window region (macOS), custom capture dialog, print, run an external command, wait for annotation, group commands, whiteboard, color picking as a command, a blocking option.
+- Implemented on macOS only so far: `custom-capture`, `whiteboard`, `restore-pins`, the `group` commands, `check-updates`, and the output targets `ocr` and `print`.
+- Not implemented yet on either platform: run an external command, wait for annotation, "only mark as successful", color picking as a command, barcodes from an image file, a blocking option, popping up the tray menu.
+
+Hotkey actions and their setting keys: `capture` (F1), `captureAndCopy` (`Mod+F1`), `customCapture` (Shift+F1), `pin` (F3), `togglePins` (Shift+F3), `switchGroup` (`Mod+F3`), `toggleClickThrough` (unset). [decision]
+
+Hot corners: the setting `hotCorners` maps `topLeft`, `topRight`, `bottomLeft` and `bottomRight` to a command line as written above without the program name, for example `"topLeft": "toggle-pins"`. The command runs when the pointer has rested in the corner for about half a second with no mouse button down, once per visit. `hotCornersEnabled` turns all of them off. [decision]

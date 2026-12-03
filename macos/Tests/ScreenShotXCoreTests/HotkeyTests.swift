@@ -202,7 +202,9 @@ final class HotkeyActionTests: XCTestCase {
         XCTAssertEqual(HotkeyAction.pin.rawValue, "pin")
         XCTAssertEqual(HotkeyAction.togglePins.rawValue, "togglePins")
         XCTAssertEqual(HotkeyAction.toggleClickThrough.rawValue, "toggleClickThrough")
-        XCTAssertEqual(HotkeyAction.allCases.count, 5)
+        XCTAssertEqual(HotkeyAction.customCapture.rawValue, "customCapture")
+        XCTAssertEqual(HotkeyAction.switchGroup.rawValue, "switchGroup")
+        XCTAssertEqual(HotkeyAction.allCases.count, 7)
     }
 
     func testCodable() throws {

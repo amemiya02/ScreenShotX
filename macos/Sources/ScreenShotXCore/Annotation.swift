@@ -4,6 +4,10 @@ import Foundation
 /// Annotation tools (spec 02, 2.2).
 public enum AnnotationTool: String, Codable, CaseIterable, Sendable {
     case rectangle, ellipse, line, arrow, pencil, marker, mosaic, blur, text
+    /// Paints the original pixels back over earlier annotations.
+    case eraser
+    /// A numbered badge; each one placed counts up (spec 02, 2.2).
+    case number
 
     /// Tools whose shape is defined by two corner points.
     public var isBox: Bool {
@@ -14,7 +18,29 @@ public enum AnnotationTool: String, Codable, CaseIterable, Sendable {
     }
 
     /// Tools that record the whole pointer path.
-    public var isFreehand: Bool { self == .pencil || self == .marker }
+    public var isFreehand: Bool { self == .pencil || self == .marker || self == .eraser }
+
+    /// The other shape behind the same key: Tab switches between the two
+    /// (spec 02, 2.2).
+    public var sibling: AnnotationTool? {
+        switch self {
+        case .rectangle: return .ellipse
+        case .ellipse: return .rectangle
+        case .line: return .arrow
+        case .arrow: return .line
+        case .mosaic: return .blur
+        case .blur: return .mosaic
+        default: return nil
+        }
+    }
+
+    /// Tools that paint with a colour. The others rework the pixels below.
+    public var usesColor: Bool {
+        switch self {
+        case .mosaic, .blur, .eraser: return false
+        default: return true
+        }
+    }
 }
 
 public struct AnnotationStyle: Equatable, Codable, Sendable {
@@ -50,6 +76,7 @@ public struct AnnotationStyle: Equatable, Codable, Sendable {
     public static func defaultStyle(for tool: AnnotationTool) -> AnnotationStyle {
         switch tool {
         case .marker: return AnnotationStyle(color: RGBColor(red: 255, green: 242, blue: 0), opacity: 0.4, lineWidth: 16)
+        case .eraser: return AnnotationStyle(lineWidth: 16)
         default: return AnnotationStyle()
         }
     }
@@ -88,7 +115,9 @@ public struct Annotation: Equatable, Codable, Identifiable, Sendable {
         switch tool {
         case .text:
             return (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .pencil, .marker:
+        case .number:
+            return points.isEmpty || (text ?? "").isEmpty
+        case .pencil, .marker, .eraser:
             return points.count < 2
         case .line, .arrow:
             guard points.count >= 2 else { return true }
@@ -110,6 +139,11 @@ public struct AnnotationDocument: Equatable, Codable, Sendable {
     private var redoStack: [Annotation] = []
 
     public init() {}
+
+    /// The number the next step badge gets: one more than the highest so far.
+    public var nextNumber: Int {
+        (annotations.filter { $0.tool == .number }.compactMap { Int($0.text ?? "") }.max() ?? 0) + 1
+    }
 
     public var canUndo: Bool { !annotations.isEmpty }
     public var canRedo: Bool { !redoStack.isEmpty }
@@ -195,6 +229,9 @@ public enum AnnotationGeometry {
         let ratio = (total - length) / total
         return CGPoint(x: start.x + (tip.x - start.x) * ratio, y: start.y + (tip.y - start.y) * ratio)
     }
+
+    /// The radius of a step badge for a stroke size.
+    public static func badgeRadius(lineWidth: CGFloat) -> CGFloat { max(9, lineWidth * 3 + 3) }
 
     /// Drops points that are closer than `minimumDistance` to the previous
     /// kept point, to keep freehand paths small without changing their shape.

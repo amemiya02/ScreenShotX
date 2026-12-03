@@ -9,6 +9,9 @@ final class SettingsModel: ObservableObject {
     }
     /// Hotkey actions the system refused to register, shown next to the field.
     @Published var failedHotkeys: Set<String> = []
+    /// Start at login is kept by the system, not in the settings file.
+    @Published var launchAtLogin = LoginItem.isEnabled
+    @Published var loginItemError: String?
     private let onChange: (AppSettings) -> Void
 
     init(settings: AppSettings, onChange: @escaping (AppSettings) -> Void) {
@@ -54,20 +57,88 @@ private struct SettingsView: View {
 
     var body: some View {
         TabView {
+            generalTab.tabItem { Label("General", systemImage: "gearshape") }
             captureTab.tabItem { Label("Capture", systemImage: "viewfinder") }
             pinTab.tabItem { Label("Pins", systemImage: "pin") }
             outputTab.tabItem { Label("Output", systemImage: "square.and.arrow.down") }
             hotkeyTab.tabItem { Label("Hotkeys", systemImage: "keyboard") }
         }
-        .frame(width: 520, height: 430)
+        .frame(width: 540, height: 480)
         .padding(12)
+    }
+
+    private static let cornerCommands: [(title: String, line: String)] = [
+        ("Nothing", ""), ("Capture", "capture"), ("Capture and copy the screen", "capture --screen -o clipboard"),
+        ("Pin from the clipboard", "pin"), ("Hide / show all pins", "toggle-pins"),
+        ("Switch pin group", "group next"), ("Whiteboard", "whiteboard"),
+    ]
+
+    private var generalTab: some View {
+        Form {
+            Section("Start-up") {
+                Toggle(
+                    "Open ScreenShotX at login",
+                    isOn: Binding(
+                        get: { model.launchAtLogin },
+                        set: { wanted in
+                            model.loginItemError = LoginItem.setEnabled(wanted)
+                            model.launchAtLogin = LoginItem.isEnabled
+                        }))
+                if let error = model.loginItemError {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                }
+                Toggle("Look for a newer version once a day", isOn: $model.settings.checkForUpdates)
+            }
+            Section("Data") {
+                Toggle("Keep pins across restarts", isOn: $model.settings.autoBackup)
+                Stepper(
+                    "Captures kept in the history: \(model.settings.maxHistoryRecords)",
+                    value: $model.settings.maxHistoryRecords, in: 0...200)
+                Text("Captures and pins are stored only on this Mac, in ~/Library/Application Support/ScreenShotX.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Hot corners") {
+                Toggle("Run a command when the pointer rests in a corner", isOn: $model.settings.hotCornersEnabled)
+                ForEach(ScreenCorner.allCases, id: \.rawValue) { corner in
+                    Picker(Self.cornerTitle(corner), selection: cornerBinding(corner)) {
+                        ForEach(cornerChoices(for: corner), id: \.line) { Text($0.title).tag($0.line) }
+                    }
+                    .disabled(!model.settings.hotCornersEnabled)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private static func cornerTitle(_ corner: ScreenCorner) -> String {
+        switch corner {
+        case .topLeft: return "Top left"
+        case .topRight: return "Top right"
+        case .bottomLeft: return "Bottom left"
+        case .bottomRight: return "Bottom right"
+        }
+    }
+
+    private func cornerBinding(_ corner: ScreenCorner) -> Binding<String> {
+        Binding(
+            get: { model.settings.hotCorners[corner.rawValue] ?? "" },
+            set: { model.settings.hotCorners[corner.rawValue] = $0.isEmpty ? nil : $0 })
+    }
+
+    /// The presets, plus whatever command was typed into the settings file.
+    private func cornerChoices(for corner: ScreenCorner) -> [(title: String, line: String)] {
+        let current = model.settings.hotCorners[corner.rawValue] ?? ""
+        if Self.cornerCommands.contains(where: { $0.line == current }) { return Self.cornerCommands }
+        return Self.cornerCommands + [(current, current)]
     }
 
     private var captureTab: some View {
         Form {
             Section("Detection") {
                 Toggle("Detect windows under the pointer", isOn: $model.settings.detectWindows)
-                Toggle("Capture the mouse pointer", isOn: $model.settings.captureCursor)
+                Toggle("Detect interface elements (needs the Accessibility permission)", isOn: $model.settings.detectElements)
+                Text("Tab switches between the two during a capture.").font(.caption).foregroundStyle(.secondary)
+                Toggle("Show the captured mouse pointer", isOn: $model.settings.captureCursor)
             }
             Section("Behavior") {
                 Toggle("Cancel the capture when another app becomes active", isOn: $model.settings.cancelOnDeactivate)
@@ -83,11 +154,36 @@ private struct SettingsView: View {
                 Toggle("Show key tips", isOn: $model.settings.showKeyTips)
             }
             Section("Color values") {
+                ForEach(ColorFormat.allCases, id: \.rawValue) { format in
+                    Toggle(
+                        Self.formatTitle(format),
+                        isOn: Binding(
+                            get: { model.settings.colorFormats.contains(format) },
+                            set: { on in
+                                var formats = model.settings.colorFormats.filter { $0 != format }
+                                if on { formats.append(format) }
+                                // At least one format must stay.
+                                if !formats.isEmpty {
+                                    model.settings.colorFormats = ColorFormat.allCases.filter(formats.contains)
+                                }
+                            }))
+                }
                 Toggle("HEX in uppercase", isOn: $model.settings.uppercaseHex)
                 Toggle("Copy HEX without '#'", isOn: $model.settings.omitHexHash)
             }
         }
         .formStyle(.grouped)
+    }
+
+    private static func formatTitle(_ format: ColorFormat) -> String {
+        switch format {
+        case .rgb: return "RGB (0–255)"
+        case .rgbFloat: return "RGB (0–1)"
+        case .hex: return "HEX"
+        case .hsv: return "HSV"
+        case .hsl: return "HSL"
+        case .hsi: return "HSI"
+        }
     }
 
     private var pinTab: some View {
@@ -104,7 +200,14 @@ private struct SettingsView: View {
             Section("Behavior") {
                 Toggle("Zoom at the pointer", isOn: $model.settings.pinZoomAtPointer)
                 Toggle("Show pins on all desktops", isOn: $model.settings.pinOnAllSpaces)
-                Toggle("Keep pins across restarts", isOn: $model.settings.autoBackup)
+                Toggle("Flash the pins when switching groups", isOn: $model.settings.pinFlashOnGroupSwitch)
+                Toggle("Keep the pin when an image is dropped on it", isOn: $model.settings.pinKeepOriginalOnDrop)
+                Stepper(
+                    "Thumbnail size: \(model.settings.thumbnailSize) pt", value: $model.settings.thumbnailSize,
+                    in: 10...500, step: 10)
+                Stepper(
+                    "Snap distance (⇧ drag): \(model.settings.pinSnapDistance) pt",
+                    value: $model.settings.pinSnapDistance, in: 0...200, step: 5)
                 Stepper(
                     "Closed pins that can be brought back: \(model.settings.maxRecoverableClosedPins)",
                     value: $model.settings.maxRecoverableClosedPins, in: 0...100)
@@ -116,6 +219,9 @@ private struct SettingsView: View {
                     "Maximum width: \(model.settings.textPinMaxWidth) pt", value: $model.settings.textPinMaxWidth,
                     in: 100...4000, step: 50)
                 Stepper("Margin: \(model.settings.textPinMargin) pt", value: $model.settings.textPinMargin, in: 0...100)
+                Stepper(
+                    "Font size: \(Int(model.settings.textPinFontSize)) pt", value: $model.settings.textPinFontSize,
+                    in: 6...72)
             }
         }
         .formStyle(.grouped)
@@ -133,6 +239,11 @@ private struct SettingsView: View {
             }
             Section("Quick save") {
                 folderRow("Folder", path: $model.settings.quickSaveFolder)
+                Toggle("Show a notification with the saved path", isOn: $model.settings.quickSaveNotification)
+                Toggle("Play a sound", isOn: $model.settings.playSoundOnQuickSave)
+            }
+            Section("Clipboard") {
+                Toggle("Play a sound when a capture is copied", isOn: $model.settings.playSoundOnCopy)
             }
             Section("Auto save") {
                 Toggle("Save every successful capture", isOn: $model.settings.autoSave)
@@ -173,8 +284,11 @@ private struct SettingsView: View {
                 Toggle("Enable global hotkeys", isOn: $model.settings.hotkeysEnabled)
                 hotkeyRow("Capture", .capture)
                 hotkeyRow("Capture and copy", .captureAndCopy)
+                hotkeyRow("Custom capture", .customCapture)
                 hotkeyRow("Pin", .pin)
                 hotkeyRow("Hide / show all pins", .togglePins)
+                hotkeyRow("Switch to another pin group", .switchGroup)
+                hotkeyRow("Toggle click-through", .toggleClickThrough)
             }
             Section {
                 Toggle("Allow single keys as global hotkeys", isOn: $model.settings.allowSimpleHotkeys)

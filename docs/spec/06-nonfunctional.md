@@ -85,4 +85,4 @@ ScreenShotX: [decision]
 ## 6.7 Updates
 
 - Check for updates silently at startup and notify when a new version exists. [observed] macOS defaults: check on startup on, and check every 24 hours. [observed macOS 2.11.3]
-- [decision] macOS uses Sparkle; Windows to be decided.
+- [decision] Until signed installers are published, the check only compares the running version with the latest release on the project's GitHub page and, when that is newer, shows a notification that opens the download page. It runs at most once a day, can be turned off, and sends nothing but the request itself. Installing in place (Sparkle on macOS; Windows to be decided) comes with signed, notarized builds.

@@ -31,6 +31,12 @@ public struct PinRecord: Equatable, Codable, Identifiable, Sendable {
     /// The original text when the pin was made from text.
     public var sourceText: String?
     public var group: String = PinManifest.defaultGroup
+    /// Thumbnail mode: the pin shows only a small square of itself
+    /// (spec 03, 3.3).
+    public var thumbnail = false
+    /// The point of the pin, in points from its top-left corner at the current
+    /// zoom, that the thumbnail is centred on.
+    public var thumbnailAnchor: CGPoint = .zero
 
     public init(
         id: UUID = UUID(), kind: PinKind, imageFile: String, origin: CGPoint, baseSize: CGSize,
@@ -50,7 +56,12 @@ public struct PinRecord: Equatable, Codable, Identifiable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
-        imageFile = try c.decode(String.self, forKey: .imageFile)
+        // A file name inside the pins folder; a path is never followed out of
+        // it (spec 03, 3.10).
+        imageFile = (try c.decode(String.self, forKey: .imageFile) as NSString).lastPathComponent
+        guard !imageFile.isEmpty, imageFile != ".", imageFile != ".." else {
+            throw DecodingError.dataCorruptedError(forKey: .imageFile, in: c, debugDescription: "Not a file name")
+        }
         origin = try c.decode(CGPoint.self, forKey: .origin)
         baseSize = try c.decode(CGSize.self, forKey: .baseSize)
         kind = (try? c.decodeIfPresent(PinKind.self, forKey: .kind)) ?? .image
@@ -64,6 +75,19 @@ public struct PinRecord: Equatable, Codable, Identifiable, Sendable {
         clickThrough = (try? c.decodeIfPresent(Bool.self, forKey: .clickThrough)) ?? false
         sourceText = try? c.decodeIfPresent(String.self, forKey: .sourceText)
         group = (try? c.decodeIfPresent(String.self, forKey: .group)) ?? PinManifest.defaultGroup
+        thumbnail = (try? c.decodeIfPresent(Bool.self, forKey: .thumbnail)) ?? false
+        thumbnailAnchor = (try? c.decodeIfPresent(CGPoint.self, forKey: .thumbnailAnchor)) ?? .zero
+    }
+
+    /// The window's frame on screen: the whole pin, or the thumbnail square
+    /// around the anchor.
+    public func frame(thumbnailSize: CGFloat) -> CGRect {
+        let full = CGRect(origin: origin, size: displaySize)
+        guard thumbnail else { return full }
+        let side = max(1, thumbnailSize)
+        return CGRect(
+            x: (origin.x + thumbnailAnchor.x - side / 2).rounded(), y: (origin.y + thumbnailAnchor.y - side / 2).rounded(),
+            width: side, height: side)
     }
 
     /// The on-screen size in points, after rotation and zoom.
@@ -106,6 +130,36 @@ public enum PinTransform {
     }
 }
 
+/// Aligning a dragged pin with its neighbours (spec 03, 3.3: snapping).
+public enum PinSnapping {
+    /// Moves `frame` so that an edge within `distance` of an edge of one of
+    /// the `guides` lines up with it. Each axis snaps on its own, to the
+    /// nearest candidate.
+    public static func snapped(_ frame: CGRect, to guides: [CGRect], distance: CGFloat) -> CGRect {
+        guard distance > 0 else { return frame }
+        var bestX: CGFloat?, bestY: CGFloat?
+        func consider(_ delta: CGFloat, _ best: inout CGFloat?) {
+            guard abs(delta) <= distance else { return }
+            if let current = best, abs(current) <= abs(delta) { return }
+            best = delta
+        }
+        for guide in guides {
+            // Only neighbours that overlap, or nearly do, on the other axis.
+            let near = frame.insetBy(dx: -distance, dy: -distance).intersects(guide)
+            guard near else { continue }
+            for edge in [guide.minX, guide.maxX] {
+                consider(edge - frame.minX, &bestX)
+                consider(edge - frame.maxX, &bestX)
+            }
+            for edge in [guide.minY, guide.maxY] {
+                consider(edge - frame.minY, &bestY)
+                consider(edge - frame.maxY, &bestY)
+            }
+        }
+        return frame.offsetBy(dx: bestX ?? 0, dy: bestY ?? 0)
+    }
+}
+
 /// The index of everything that is pinned, written next to the bitmaps.
 public struct PinManifest: Equatable, Codable, Sendable {
     public static let currentVersion = 1
@@ -143,6 +197,58 @@ public struct PinManifest: Equatable, Codable, Sendable {
 
     private struct SkippedValue: Decodable {
         init(from decoder: Decoder) throws {}
+    }
+
+    /// Why a group name was refused.
+    public enum GroupError: Error, Equatable {
+        case emptyName, duplicate, unknown, lastGroup
+    }
+
+    public static func normalized(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public mutating func addGroup(_ name: String) throws {
+        let name = Self.normalized(name)
+        guard !name.isEmpty else { throw GroupError.emptyName }
+        guard !groups.contains(name) else { throw GroupError.duplicate }
+        groups.append(name)
+    }
+
+    /// The group after the current one, wrapping around.
+    public var nextGroup: String {
+        guard let index = groups.firstIndex(of: currentGroup), !groups.isEmpty else {
+            return groups.first ?? PinManifest.defaultGroup
+        }
+        return groups[(index + 1) % groups.count]
+    }
+
+    /// Removes a group from the list. The caller destroys its pins. The last
+    /// remaining group cannot be removed.
+    public mutating func removeGroup(_ name: String) throws {
+        guard groups.contains(name) else { throw GroupError.unknown }
+        guard groups.count > 1 else { throw GroupError.lastGroup }
+        let following = nextGroup
+        groups.removeAll { $0 == name }
+        if currentGroup == name { currentGroup = following == name ? groups[0] : following }
+    }
+
+    public mutating func renameGroup(_ old: String, to new: String) throws {
+        let new = Self.normalized(new)
+        guard let index = groups.firstIndex(of: old) else { throw GroupError.unknown }
+        guard !new.isEmpty else { throw GroupError.emptyName }
+        guard new == old || !groups.contains(new) else { throw GroupError.duplicate }
+        groups[index] = new
+        if currentGroup == old { currentGroup = new }
+        for i in pins.indices where pins[i].group == old { pins[i].group = new }
+    }
+
+    /// Makes the lists consistent after loading: the current group and every
+    /// pin's group exist in `groups`.
+    public mutating func repairGroups() {
+        if groups.isEmpty { groups = [PinManifest.defaultGroup] }
+        for pin in pins where !groups.contains(pin.group) { groups.append(pin.group) }
+        if !groups.contains(currentGroup) { currentGroup = groups[0] }
     }
 }
 

@@ -92,7 +92,7 @@ final class ScreenCapturer {
         let scales = Dictionary(
             uniqueKeysWithValues: NSScreen.screens.map { ($0.displayID, $0.backingScaleFactor) })
 
-        return try await withThrowingTaskGroup(of: DisplayShot.self) { group in
+        let shots = await withTaskGroup(of: DisplayShot?.self) { group in
             for display in shareable.displays {
                 let scale = scales[display.displayID] ?? 1
                 group.addTask {
@@ -103,17 +103,49 @@ final class ScreenCapturer {
                     configuration.showsCursor = showCursor
                     configuration.captureResolution = .best
                     configuration.scalesToFit = false
-                    let image = try await SCScreenshotManager.captureImage(
-                        contentFilter: filter, configuration: configuration)
-                    return DisplayShot(
-                        displayID: display.displayID, frame: CGDisplayBounds(display.displayID), scale: scale,
-                        image: image)
+                    do {
+                        let image = try await SCScreenshotManager.captureImage(
+                            contentFilter: filter, configuration: configuration)
+                        return DisplayShot(
+                            displayID: display.displayID, frame: CGDisplayBounds(display.displayID), scale: scale,
+                            image: image)
+                    } catch {
+                        // One display failing must not cost the others.
+                        Log.error("Display \(display.displayID) could not be captured: \(error.localizedDescription)")
+                        return nil
+                    }
                 }
             }
             var shots: [DisplayShot] = []
-            for try await shot in group { shots.append(shot) }
+            for await shot in group {
+                // Mirrored displays report the same frame; one copy is enough.
+                if let shot, !shots.contains(where: { $0.frame == shot.frame }) { shots.append(shot) }
+            }
             // Stable order: main display first, then left to right.
             return shots.sorted { ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY) }
+        }
+        guard !shots.isEmpty else {
+            content = nil
+            throw CaptureError.failed("No display could be captured.")
+        }
+        return shots
+    }
+
+    /// Blank frames for the whiteboard, one per display.
+    static func blankShots(color: CGColor = CGColor(gray: 1, alpha: 1)) -> [DisplayShot] {
+        NSScreen.screens.compactMap { screen in
+            let scale = screen.backingScaleFactor
+            let width = Int((screen.frame.width * scale).rounded()), height = Int((screen.frame.height * scale).rounded())
+            guard
+                let context = CGContext(
+                    data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            else { return nil }
+            context.setFillColor(color)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            guard let image = context.makeImage() else { return nil }
+            return DisplayShot(displayID: screen.displayID, frame: screen.cgFrame, scale: scale, image: image)
         }
     }
 
@@ -181,6 +213,26 @@ enum ImageComposer {
         }
         guard let image = context.makeImage() else { return nil }
         return (image, scale)
+    }
+
+    /// Paints the captured pointer onto an image whose top-left corner is at
+    /// `origin` in global points.
+    static func overlay(_ cursor: CursorLayer, on base: OutputImage, origin: CGPoint) -> OutputImage {
+        guard
+            let context = CGContext(
+                data: nil, width: base.image.width, height: base.image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: base.image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return base }
+        let height = CGFloat(base.image.height)
+        context.draw(base.image, in: CGRect(x: 0, y: 0, width: CGFloat(base.image.width), height: height))
+        let x = (cursor.frame.minX - origin.x) * base.scale
+        let top = (cursor.frame.minY - origin.y) * base.scale
+        let w = cursor.frame.width * base.scale, h = cursor.frame.height * base.scale
+        context.interpolationQuality = .high
+        context.draw(cursor.image, in: CGRect(x: x, y: height - top - h, width: w, height: h))
+        guard let image = context.makeImage() else { return base }
+        return OutputImage(image: image, scale: base.scale)
     }
 
     /// The colour of the pixel under a global point.

@@ -8,16 +8,54 @@ enum CaptureResult {
     case completed(region: CGRect)
 }
 
+/// The mouse pointer as it was when the screen was frozen, kept apart from the
+/// frozen picture so it can be shown or left out (spec 01, 1.7).
+struct CursorLayer {
+    let image: CGImage
+    /// Where the pointer image sits, in global top-left-origin points.
+    let frame: CGRect
+
+    /// The pointer currently on screen.
+    static func current() -> CursorLayer? {
+        guard let cursor = NSCursor.currentSystem else { return nil }
+        let size = cursor.image.size
+        var rect = CGRect(origin: .zero, size: size)
+        guard size.width > 0, let image = cursor.image.cgImage(forProposedRect: &rect, context: nil, hints: nil) else {
+            return nil
+        }
+        let pointer = Coordinates.pointer
+        return CursorLayer(
+            image: image,
+            frame: CGRect(x: pointer.x - cursor.hotSpot.x, y: pointer.y - cursor.hotSpot.y, width: size.width, height: size.height))
+    }
+}
+
 /// One run of the capture screen: frozen frames on every display, a selection
 /// shared by all of them, and the actions that end it (spec 01).
 ///
 /// All geometry is in global top-left-origin points.
 final class CaptureSession {
-    let shots: [DisplayShot]
+    enum Mode {
+        case capture
+        /// Blank screens to draw on instead of frozen ones (spec 01, 1.9).
+        case whiteboard
+    }
+
+    /// What the pointer would do where it is, which decides its shape.
+    enum PointerRole {
+        case choose, move, moving, resize(SelectionHandle), draw, type, plain
+    }
+
+    /// The frames on screen: the live capture, or a history record.
+    private(set) var shots: [DisplayShot]
+    private let liveShots: [DisplayShot]
     let windows: [DetectedWindow]
     var settings: Settings
     let regionHistory: RegionHistory
+    let mode: Mode
+    let editor = AnnotationEditor()
     private let pins: PinManager
+    private let history: CaptureHistory
     private let request: CaptureRequest
     private let completion: (CaptureResult) -> Void
     private let startedAt: CFAbsoluteTime
@@ -30,19 +68,14 @@ final class CaptureSession {
             // corner. When that corner moves, shift them the other way so they
             // stay over the same pixels of the frozen picture.
             guard let old = oldValue, let new = selection, old.origin != new.origin else { return }
-            let dx = old.minX - new.minX, dy = old.minY - new.minY
-            document.translate(dx: dx, dy: dy)
-            draftAnchor = CGPoint(x: draftAnchor.x + dx, y: draftAnchor.y + dy)
-            if var current = draft {
-                current.points = current.points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
-                draft = current
-            }
+            editor.translate(dx: old.minX - new.minX, dy: old.minY - new.minY)
         }
     }
     /// True while a save panel opened by this session is on screen.
     private var awaitingPanel = false
     private var activationObserver: NSObjectProtocol?
-    /// The window under the pointer, offered as the region before one is chosen.
+    /// The window or element under the pointer, offered as the region before
+    /// one is chosen.
     private(set) var candidate: CGRect?
     private(set) var pointer: CGPoint = .zero
     private(set) var colorFormatIndex = 0
@@ -58,36 +91,60 @@ final class CaptureSession {
     }
     private var drag: Drag?
     private var dragMoved = false
+    private var lastDragPoint: CGPoint = .zero
+    /// Space held during a drag moves the selection instead (spec 01, 1.4).
+    private var spaceHeld = false
 
-    // Annotation (spec 02). Points are relative to the selection's top-left.
-    private(set) var tool: AnnotationTool?
-    private(set) var document = AnnotationDocument()
-    /// The shape being drawn right now.
-    private(set) var draft: Annotation?
-    private var draftAnchor: CGPoint = .zero
-    private var styles: [AnnotationTool: AnnotationStyle] = [:]
-    private var baseCache: (rect: CGRect, image: OutputImage)?
-    /// Lets the view commit a text field that is still being edited.
-    var commitPendingText: (() -> Void)?
+    private var baseCache: (rect: CGRect, cursor: Bool, generation: Int, image: OutputImage)?
+    private var shotsGeneration = 0
 
-    var currentStyle: AnnotationStyle {
-        guard let tool else { return AnnotationStyle() }
-        return styles[tool] ?? AnnotationStyle.defaultStyle(for: tool)
-    }
+    // The captured pointer (spec 01, 1.7).
+    let cursorLayer: CursorLayer?
+    private(set) var cursorShown: Bool
 
-    /// Everything to draw: finished annotations plus the one in progress.
-    var visibleAnnotations: [Annotation] {
-        draft.map { document.annotations + [$0] } ?? document.annotations
-    }
+    // Element detection (spec 01, 1.5).
+    private(set) var elementMode: Bool
+    private let detector = ElementDetector()
+    /// Called after the session ended because element detection was asked for
+    /// without the Accessibility permission.
+    var onNeedsAccessibility: (() -> Void)?
+
+    // Capture history replay (spec 01, 1.8).
+    private var historyNames: [String]?
+    private var historyIndex: Int?
+
+    /// Space hides and shows the toolbar (spec 02, 2.1).
+    private(set) var toolbarHidden = false
+    /// A short message shown on the capture screen for a moment.
+    private(set) var notice: String?
+    private var noticeGeneration = 0
+    private var lastEscape: TimeInterval = 0
+
+    var tool: AnnotationTool? { editor.tool }
 
     /// The unannotated pixels of the current selection, cached per rectangle.
+    /// The captured pointer belongs to the live capture, not to a replayed one.
+    var cursorVisible: Bool { cursorShown && cursorLayer != nil && historyIndex == nil }
+
     func baseImage() -> OutputImage? {
         guard let selection else { return nil }
-        if let baseCache, baseCache.rect == selection { return baseCache.image }
+        let withCursor = cursorVisible
+        if let baseCache, baseCache.rect == selection, baseCache.cursor == withCursor,
+            baseCache.generation == shotsGeneration
+        {
+            return baseCache.image
+        }
         guard let cropped = ImageComposer.crop(selection, from: shots) else { return nil }
-        let image = OutputImage(image: cropped.image, scale: cropped.scale)
-        baseCache = (selection, image)
+        var image = OutputImage(image: cropped.image, scale: cropped.scale)
+        if withCursor, let cursorLayer, cursorLayer.frame.intersects(selection) {
+            image = ImageComposer.overlay(cursorLayer, on: image, origin: selection.origin)
+        }
+        baseCache = (selection, withCursor, shotsGeneration, image)
         return image
+    }
+
+    func shot(for displayID: CGDirectDisplayID) -> DisplayShot? {
+        shots.first { $0.displayID == displayID }
     }
 
     private func local(_ point: CGPoint) -> CGPoint {
@@ -95,64 +152,37 @@ final class CaptureSession {
         return CGPoint(x: point.x - selection.minX, y: point.y - selection.minY)
     }
 
-    func selectTool(_ newTool: AnnotationTool) {
-        commitPendingText?()
-        commitDraft()
-        // Choosing the active tool again puts it away.
-        let input: CaptureInput = tool == newTool ? .toolDeselected : .toolSelected
-        tool = tool == newTool ? nil : newTool
-        if case .stay(let next) = CaptureStateMachine.next(from: state, on: input) { state = next }
+    /// Keeps the state in step with whether a tool is selected.
+    private func syncState() {
+        guard selection != nil else { return }
+        state = editor.tool == nil ? .region : .editing
+    }
+
+    func selectTool(_ newTool: AnnotationTool, toggle: Bool = true) {
+        guard selection != nil else { return }
+        editor.select(newTool, toggle: toggle)
+        syncState()
         redraw()
     }
 
-    func setColor(_ color: PixelColor) {
-        guard let tool else { return }
-        var style = currentStyle
-        style.color = color
-        styles[tool] = style
-        redraw()
-    }
+    func setColor(_ color: PixelColor) { editor.setColor(color) }
+    func adjustLineWidth(steps: Int) { editor.adjustSize(steps: steps) }
+    func undo() { editor.undo() }
+    func redo() { editor.redo() }
 
-    func adjustLineWidth(steps: Int) {
-        guard let tool else { return }
-        if tool == .mosaic || tool == .blur {
-            var style = currentStyle
-            style.strength = min(max(style.strength + Double(steps), 2), 60)
-            styles[tool] = style
-        } else if tool == .text {
-            var style = currentStyle
-            style.fontSize = min(max(style.fontSize + Double(steps), 8), 200)
-            styles[tool] = style
-        } else {
-            styles[tool] = currentStyle.adjustingLineWidth(steps: steps)
+    /// Adds a text annotation at a point in the selection's own space.
+    func addText(_ text: String, at point: CGPoint) { editor.addText(text, at: point) }
+
+    private func showNotice(_ text: String) {
+        notice = text
+        noticeGeneration += 1
+        let token = noticeGeneration
+        redraw()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+            guard let self, token == self.noticeGeneration else { return }
+            self.notice = nil
+            self.redraw()
         }
-        redraw()
-    }
-
-    func undo() {
-        commitPendingText?()
-        document.undo()
-        redraw()
-    }
-
-    func redo() {
-        document.redo()
-        redraw()
-    }
-
-    /// Adds a text annotation. `point` is global.
-    func addText(_ text: String, at point: CGPoint) {
-        document.add(Annotation(tool: .text, style: currentStyle, points: [local(point)], text: text))
-        redraw()
-    }
-
-    private func commitDraft() {
-        guard var finished = draft else { return }
-        draft = nil
-        if finished.tool.isFreehand {
-            finished.points = AnnotationGeometry.thinned(finished.points, minimumDistance: 1.5)
-        }
-        document.add(finished)
     }
 
     /// The union of all displays.
@@ -160,19 +190,27 @@ final class CaptureSession {
 
     init(
         shots: [DisplayShot], windows: [DetectedWindow], settings: Settings, regionHistory: RegionHistory,
-        pins: PinManager, request: CaptureRequest, startedAt: CFAbsoluteTime,
-        completion: @escaping (CaptureResult) -> Void
+        pins: PinManager, history: CaptureHistory, request: CaptureRequest, mode: Mode = .capture,
+        cursorLayer: CursorLayer? = nil, startedAt: CFAbsoluteTime, completion: @escaping (CaptureResult) -> Void
     ) {
         self.shots = shots
+        liveShots = shots
         self.windows = windows
         self.settings = settings
         self.regionHistory = regionHistory
         self.pins = pins
+        self.history = history
         self.request = request
+        self.mode = mode
+        self.cursorLayer = cursorLayer
+        cursorShown = settings.captureCursor
+        elementMode = settings.detectElements && ElementDetector.isTrusted
         self.startedAt = startedAt
         self.completion = completion
         desktop = shots.reduce(CGRect.null) { $0.union($1.frame) }
         previousApp = NSWorkspace.shared.frontmostApplication
+        editor.onChange = { [weak self] in self?.redraw() }
+        detector.onResult = { [weak self] frame in self?.elementFound(frame) }
     }
 
     // MARK: Presentation
@@ -181,17 +219,38 @@ final class CaptureSession {
         pointer = Coordinates.pointer
         for screen in NSScreen.screens {
             guard let shot = shots.first(where: { $0.displayID == screen.displayID }) else { continue }
-            let window = OverlayWindow(screen: screen, shot: shot, session: self)
+            let window = OverlayWindow(screen: screen, displayID: shot.displayID, frame: shot.frame, session: self)
             overlayWindows.append(window)
         }
-        applyPresetRegion()
+        if mode == .whiteboard {
+            // Straight into drawing, with nothing else on screen.
+            selection = desktop
+            editor.select(.pencil, toggle: false)
+            state = .editing
+            toolbarHidden = true
+        } else {
+            applyPresetRegion()
+        }
         // A preset region with outputs completes without showing anything, and
         // one that opened a save panel must not cover it.
         if finished || awaitingPanel { return }
         updateCandidate()
         for window in overlayWindows { window.orderFrontRegardless() }
-        // The overlay does not activate this app, so "another app became
-        // active" is watched for directly (spec 01, 1.3).
+        watchForOtherApps()
+        // Key status goes to the display under the pointer so that keyboard
+        // shortcuts work immediately.
+        let keyWindow = overlayWindows.first { $0.displayFrame.contains(pointer) } ?? overlayWindows.first
+        keyWindow?.makeKeyAndOrderFront(nil)
+        keyWindow?.makeFirstResponder(keyWindow?.contentView)
+        let elapsed = (CFAbsoluteTimeGetCurrent() - startedAt) * 1000
+        Log.info(
+            "Capture ready [\(Int(elapsed.rounded())) ms], displays: \(shots.count), keyboard: \(keyWindow?.isKeyWindow ?? false)")
+    }
+
+    /// The overlay does not activate this app, so "another app became active"
+    /// is watched for directly (spec 01, 1.3).
+    private func watchForOtherApps() {
+        guard activationObserver == nil else { return }
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] note in
@@ -199,14 +258,6 @@ final class CaptureSession {
             guard app?.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
             self?.applicationDidResignActive()
         }
-        // Key status goes to the display under the pointer so that keyboard
-        // shortcuts work immediately.
-        let keyWindow = overlayWindows.first { $0.shot.frame.contains(pointer) } ?? overlayWindows.first
-        keyWindow?.makeKeyAndOrderFront(nil)
-        keyWindow?.makeFirstResponder(keyWindow?.contentView)
-        let elapsed = (CFAbsoluteTimeGetCurrent() - startedAt) * 1000
-        Log.info(
-            "Capture ready [\(Int(elapsed.rounded())) ms], displays: \(shots.count), keyboard: \(keyWindow?.isKeyWindow ?? false)")
     }
 
     private func applyPresetRegion() {
@@ -222,6 +273,9 @@ final class CaptureSession {
         case .activeScreen: choose(screenFrame(at: pointer))
         case .last:
             if let last = regionHistory.region(at: 0, loop: false) { choose(last.intersection(desktop)) }
+        case .activeWindow:
+            let ownPID = ProcessInfo.processInfo.processIdentifier
+            if let front = windows.first(where: { $0.ownerPID != ownPID }) { choose(front.frame.intersection(desktop).integral) }
         }
     }
 
@@ -230,7 +284,29 @@ final class CaptureSession {
     }
 
     private func redraw() {
-        for window in overlayWindows { window.contentView?.needsDisplay = true }
+        for window in overlayWindows {
+            window.contentView?.needsDisplay = true
+            (window.contentView as? OverlayView)?.updateCursor()
+        }
+    }
+
+    var toolbarVisible: Bool { selection != nil && !toolbarHidden }
+
+    func pointerRole(at point: CGPoint) -> PointerRole {
+        if let drag {
+            switch drag {
+            case .creating: return .choose
+            case .moving: return .moving
+            case .resizing(let handle): return .resize(handle)
+            }
+        }
+        guard let selection else { return .choose }
+        if state == .editing {
+            guard selection.contains(point) else { return .plain }
+            return tool == .text ? .type : .draw
+        }
+        if let handle = SelectionGeometry.handle(at: point, in: selection, tolerance: 6) { return .resize(handle) }
+        return selection.contains(point) ? .move : .choose
     }
 
     /// The rectangle drawn at full brightness.
@@ -242,6 +318,7 @@ final class CaptureSession {
     }
 
     var magnifierVisible: Bool {
+        if mode == .whiteboard { return false }
         // While annotating, the magnifier only appears on request.
         if state == .editing { return optionHeld }
         if case .creating = drag { return true }
@@ -261,7 +338,7 @@ final class CaptureSession {
     }
 
     private func updateCandidate() {
-        guard settings.detectWindows, selection == nil else {
+        guard settings.detectWindows || elementMode, selection == nil else {
             candidate = nil
             return
         }
@@ -270,21 +347,123 @@ final class CaptureSession {
         // full-screen window never spills onto the next one (spec 01, 1.5).
         if let window = windows.first(where: { $0.frame.contains(pointer) }) {
             let clipped = window.frame.intersection(screen)
-            candidate = clipped.isNull || clipped.isEmpty ? screen : clipped.integral
+            let frame = clipped.isNull || clipped.isEmpty ? screen : clipped.integral
+            // Keep showing an element of the same window until the answer for
+            // the new position arrives, so the highlight does not flicker.
+            if !(elementMode && elementWindow == frame && candidate.map(frame.contains) == true) { candidate = frame }
+            elementWindow = frame
+            if elementMode, window.ownerPID != ProcessInfo.processInfo.processIdentifier, historyIndex == nil {
+                detector.query(at: pointer, pid: window.ownerPID)
+            }
         } else {
             candidate = screen
+            elementWindow = nil
         }
+    }
+
+    /// The frame of the window the current element query belongs to.
+    private var elementWindow: CGRect?
+
+    private func elementFound(_ frame: CGRect?) {
+        guard elementMode, state == .noRegion, selection == nil, drag == nil, let elementWindow else { return }
+        let clipped = frame.map { $0.intersection(elementWindow).integral }
+        if let clipped, !clipped.isNull, clipped.width >= 2, clipped.height >= 2, clipped.contains(pointer) {
+            candidate = clipped
+        } else {
+            candidate = elementWindow
+        }
+        redraw()
+    }
+
+    /// Tab before a region is chosen (spec 01, 1.5).
+    private func toggleElementMode() {
+        if elementMode {
+            elementMode = false
+            detector.cancel()
+            showNotice("Detecting windows")
+        } else if ElementDetector.isTrusted {
+            elementMode = true
+            showNotice("Detecting interface elements")
+        } else {
+            // The system prompt cannot be shown over the capture screen.
+            let callback = onNeedsAccessibility
+            cancel()
+            callback?()
+            return
+        }
+        updateCandidate()
+    }
+
+    // MARK: History replay
+
+    /// `,` and `.`: show an earlier capture, with its region and annotations,
+    /// ready to be edited further (spec 01, 1.8).
+    private func stepHistory(_ delta: Int) {
+        guard mode == .capture else { return }
+        // Replaying replaces what is on screen; unsaved drawing would be lost.
+        if historyIndex == nil, !editor.document.isEmpty || editor.isDrawing {
+            showNotice("Undo or output the annotations before replaying history")
+            return
+        }
+        editor.finishPending()
+        let names = historyNames ?? history.recordNames()
+        historyNames = names
+        let now = liveShots.map { (frame: $0.frame, scale: Double($0.scale)) }
+        var index = (historyIndex ?? names.count) + delta
+        while index >= 0 && index < names.count {
+            // Records made with another display arrangement are passed over.
+            if let loaded = history.load(names[index]), loaded.record.matches(displays: now) {
+                show(loaded.record, shots: loaded.shots)
+                historyIndex = index
+                showNotice("History \(names.count - index) of \(names.count)")
+                return
+            }
+            index += delta
+        }
+        if index >= names.count, historyIndex != nil {
+            // Past the newest record: back to the live capture.
+            editor.finishPending()
+            editor.select(nil)
+            shots = liveShots
+            shotsGeneration += 1
+            historyIndex = nil
+            selection = nil
+            editor.document = AnnotationDocument()
+            state = .noRegion
+            updateCandidate()
+            showNotice("Current screen")
+        } else {
+            showNotice(names.isEmpty ? "No capture history yet" : "No more history")
+        }
+    }
+
+    private func show(_ record: CaptureRecord, shots recorded: [DisplayShot]) {
+        editor.finishPending()
+        editor.select(nil)
+        // Same order and display identifiers as the windows on screen.
+        shots = liveShots.map { live in
+            guard let match = recorded.first(where: { $0.frame == live.frame }) else { return live }
+            return DisplayShot(displayID: live.displayID, frame: live.frame, scale: match.scale, image: match.image)
+        }
+        shotsGeneration += 1
+        // Clear first: assigning a selection shifts the annotations that are
+        // there, and the record's annotations are already in place.
+        selection = nil
+        selection = record.selection.intersection(desktop)
+        editor.document = record.annotations
+        candidate = nil
+        state = .region
     }
 
     func mouseDown(at point: CGPoint, clickCount: Int) {
         pointer = point
         dragMoved = false
+        lastDragPoint = point
         if state == .editing, let tool, let selection {
             // In editing the mouse draws; the region is adjusted with the
             // keyboard only.
             guard selection.contains(point), tool != .text else { return }
-            draftAnchor = local(point)
-            draft = Annotation(tool: tool, style: currentStyle, points: [draftAnchor, draftAnchor])
+            editor.begin(at: local(point))
             return
         }
         if let selection {
@@ -306,25 +485,18 @@ final class CaptureSession {
 
     func mouseDragged(to point: CGPoint, shift: Bool) {
         pointer = point
-        if var current = draft, let selection {
-            // Keep the shape inside the selection.
-            let clamped = CGPoint(
-                x: min(max(point.x, selection.minX), selection.maxX),
-                y: min(max(point.y, selection.minY), selection.maxY))
-            var target = local(clamped)
-            if current.tool.isFreehand {
-                if shift, current.points.count >= 2 {
-                    // Shift turns the stroke into a straight segment from the
-                    // last free point.
-                    current.points[current.points.count - 1] = target
-                } else {
-                    current.points.append(target)
-                }
-            } else {
-                if shift { target = AnnotationGeometry.constrained(target, from: draftAnchor, tool: current.tool) }
-                current.points[1] = target
-            }
-            draft = current
+        let delta = CGPoint(x: point.x - lastDragPoint.x, y: point.y - lastDragPoint.y)
+        lastDragPoint = point
+        if editor.isDrawing, let selection {
+            editor.drag(to: local(point), shift: shift, within: CGRect(origin: .zero, size: selection.size))
+            return
+        }
+        if spaceHeld, case .creating(let anchor) = drag, let selection {
+            // Space: move the whole selection, then carry on from there.
+            let moved = SelectionGeometry.moved(selection, dx: delta.x, dy: delta.y, within: desktop)
+            drag = .creating(
+                anchor: CGPoint(x: anchor.x + moved.minX - selection.minX, y: anchor.y + moved.minY - selection.minY))
+            self.selection = moved
             redraw()
             return
         }
@@ -361,13 +533,14 @@ final class CaptureSession {
 
     func mouseUp(at point: CGPoint) {
         pointer = point
-        if draft != nil {
-            commitDraft()
+        if editor.isDrawing {
+            editor.end()
             redraw()
             return
         }
         defer {
             drag = nil
+            spaceHeld = false
             redraw()
         }
         guard let drag else { return }
@@ -382,16 +555,18 @@ final class CaptureSession {
     func rightClick(at point: CGPoint) {
         pointer = point
         // A right click first ends whatever is being drawn or typed.
-        commitPendingText?()
-        commitDraft()
+        editor.finishPending()
+        // The whiteboard has no region to go back to.
+        if mode == .whiteboard { return }
         switch CaptureStateMachine.next(from: state, on: .rightClick) {
         case .quit: cancel()
         case .stay(let next):
             state = next
             if next == .noRegion {
                 selection = nil
-                document.clear()
-                tool = nil
+                editor.select(nil)
+                editor.document = AnnotationDocument()
+                toolbarHidden = false
                 updateCandidate()
             }
             redraw()
@@ -427,25 +602,105 @@ final class CaptureSession {
         }
     }
 
+    func keyUp(_ keyCode: UInt16) {
+        if keyCode == KeyCode.space { spaceHeld = false }
+    }
+
     /// Returns true when the key was handled.
     func keyDown(_ keyCode: UInt16, modifiers: KeyModifiers, isRepeat: Bool) -> Bool {
+        let editing = state == .editing
+        // Keys that switch something must not flip back and forth while held.
+        let switches: Set<UInt16> = [KeyCode.escape, KeyCode.space, KeyCode.grave, KeyCode.tab, KeyCode.v]
+        if isRepeat, switches.contains(keyCode) || (keyCode == KeyCode.one && modifiers == [.shift]) {
+            // Space held during a drag is the exception: it is a hold.
+            return true
+        }
+        if mode == .whiteboard {
+            // Nothing that would change the region applies to a whiteboard.
+            let regionKeys: Set<UInt16> = [
+                KeyCode.r, KeyCode.comma, KeyCode.period, KeyCode.left, KeyCode.right, KeyCode.up, KeyCode.down,
+                KeyCode.grave, KeyCode.tab,
+            ]
+            if regionKeys.contains(keyCode) && !(keyCode == KeyCode.tab) { return false }
+            if keyCode == KeyCode.a && modifiers == [.command] { return false }
+        }
         switch (keyCode, modifiers) {
         case (KeyCode.escape, _):
+            if mode == .whiteboard {
+                // One Esc is too easy to hit while drawing (spec 01, 1.9).
+                let now = ProcessInfo.processInfo.systemUptime
+                if now - lastEscape > 0.7 {
+                    lastEscape = now
+                    showNotice("Press Esc again to leave the whiteboard")
+                    return true
+                }
+            }
             cancel()
         case (KeyCode.z, [.command]):
             undo()
         case (KeyCode.z, [.command, .shift]), (KeyCode.y, [.command]):
             redo()
-        case (KeyCode.one, []) where state == .editing, (33, []) where state == .editing:
+        case (KeyCode.one, []) where editing, (KeyCode.leftBracket, []) where editing:
             adjustLineWidth(steps: -1)
-        case (KeyCode.two, []) where state == .editing, (30, []) where state == .editing:
+        case (KeyCode.two, []) where editing, (KeyCode.rightBracket, []) where editing:
             adjustLineWidth(steps: 1)
-        case (KeyCode.w, []) where state == .editing, (KeyCode.a, []) where state == .editing,
-            (KeyCode.s, []) where state == .editing, (KeyCode.d, []) where state == .editing,
-            (KeyCode.c, []) where state == .editing, (KeyCode.r, _) where state == .editing,
-            (KeyCode.space, []) where state == .editing:
+        case (KeyCode.tab, []):
+            // Tab means different things before and after the region is set
+            // (spec 04, 4.3).
+            if editing {
+                editor.selectSibling()
+            } else if selection == nil {
+                toggleElementMode()
+                return true
+            } else {
+                return false
+            }
+        case (KeyCode.t, []) where selection != nil:
+            selectTool(.text, toggle: false)
+        case (KeyCode.b, []) where selection != nil:
+            selectTool(.pencil, toggle: false)
+        case (KeyCode.e, []) where selection != nil:
+            selectTool(.eraser, toggle: false)
+        case (KeyCode.c, [.option]) where editing:
+            // Take the colour under the pointer as the pen colour.
+            guard let color = ImageComposer.color(at: pointer, in: shots) else { return false }
+            setColor(PixelColor(red: color.red, green: color.green, blue: color.blue))
+        case (KeyCode.space, []):
+            if drag != nil {
+                spaceHeld = true
+                return true
+            }
+            if selection == nil {
+                guard let candidate else { return false }
+                choose(candidate)
+            } else {
+                toolbarHidden.toggle()
+            }
+        case (KeyCode.w, []) where editing, (KeyCode.a, []) where editing,
+            (KeyCode.s, []) where editing, (KeyCode.d, []) where editing,
+            (KeyCode.c, []) where editing, (KeyCode.r, _) where editing, (KeyCode.v, []) where editing:
             // Letter shortcuts for choosing a region are off while annotating.
             return false
+        case (KeyCode.comma, []):
+            stepHistory(-1)
+            return true
+        case (KeyCode.period, []):
+            stepHistory(1)
+            return true
+        case (KeyCode.grave, []), (KeyCode.one, [.shift]):
+            guard cursorLayer != nil, historyIndex == nil else {
+                showNotice(historyIndex == nil ? "The pointer was not captured" : "A replayed capture has no pointer")
+                return true
+            }
+            cursorShown.toggle()
+            showNotice(cursorShown ? "Pointer shown" : "Pointer hidden")
+        case (KeyCode.v, []):
+            guard let selection else { return false }
+            Output.copy(text: "\(Int(selection.width.rounded())) × \(Int(selection.height.rounded()))")
+            showNotice("Size copied")
+        case (KeyCode.p, [.command]):
+            guard selection != nil else { return false }
+            finish(outputs: [.print])
         case (KeyCode.returnKey, []), (KeyCode.keypadEnter, []), (KeyCode.c, [.command]):
             guard selection != nil else { return false }
             finish(outputs: [.clipboard])
@@ -466,9 +721,6 @@ final class CaptureSession {
             selection = target
             candidate = nil
             if state == .noRegion { state = .region }
-        case (KeyCode.space, []):
-            guard selection == nil, let candidate else { return false }
-            choose(candidate)
         case (KeyCode.r, []), (KeyCode.r, [.shift]):
             historyOffset += modifiers.contains(.shift) ? -1 : 1
             if historyOffset < 0 { historyOffset = 0 }
@@ -557,12 +809,15 @@ final class CaptureSession {
         finish(outputs: [output])
     }
 
+    /// The pointer left the capture screen's text field for another display.
+    func commitPendingText() { editor.commitPendingText?() }
+
     private func finish(outputs: [CaptureRequest.Output]) {
-        commitPendingText?()
-        commitDraft()
+        editor.finishPending()
         guard !finished, let selection, let base = baseImage() else { return }
-        let output = AnnotationRenderer.compose(base, annotations: document.annotations)
-        let title = windows.first?.title
+        let output = AnnotationRenderer.compose(base, annotations: editor.document.annotations)
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let title = windows.first { $0.ownerPID != ownPID }?.title
 
         // The save panel needs the overlay out of the way but the session
         // alive, so it is handled before the session is torn down.
@@ -576,7 +831,8 @@ final class CaptureSession {
                 if url == nil && outputs.count == 1 {
                     // Cancelling the panel returns to the capture screen.
                     for window in self.overlayWindows { window.orderFrontRegardless() }
-                    let key = self.overlayWindows.first { $0.shot.frame.contains(self.pointer) } ?? self.overlayWindows.first
+                    self.watchForOtherApps()
+                    let key = self.overlayWindows.first { $0.displayFrame.contains(self.pointer) } ?? self.overlayWindows.first
                     key?.makeKeyAndOrderFront(nil)
                     key?.makeFirstResponder(key?.contentView)
                     return
@@ -598,6 +854,22 @@ final class CaptureSession {
             switch target {
             case .clipboard:
                 Output.copy(output)
+                if settings.playSoundOnCopy { Sounds.playCapture() }
+            case .ocr:
+                // The first recognition after a restart can take the system a
+                // long time to prepare; say that something is happening.
+                Toast.show("Recognizing text…", seconds: 120)
+                TextRecognizer.recognize(output.image) { text in
+                    if text.isEmpty {
+                        NSSound.beep()
+                        Toast.show("No text found")
+                    } else {
+                        Output.copy(text: text)
+                        Toast.show("Text copied (\(text.count) characters)")
+                    }
+                }
+            case .print:
+                Printing.print(output)
             case .pin:
                 let origin = settings.pinUseCapturePosition ? region.origin : nil
                 pins.pin(output, origin: origin)
@@ -606,14 +878,20 @@ final class CaptureSession {
                     let url = try Output.save(
                         output, inFolder: settings.quickSaveFolder, settings: settings, windowTitle: title)
                     Log.info("Quick save: \(url.lastPathComponent)")
+                    if settings.playSoundOnQuickSave { Sounds.playCapture() }
+                    if settings.quickSaveNotification {
+                        Notifier.shared.post(title: "Capture saved", body: url.path, revealPath: url.path)
+                    }
                 } catch {
                     Log.error("Quick save failed: \(error)")
+                    Notifier.shared.post(title: "Quick save failed", body: error.localizedDescription)
                 }
             case .file(let path):
                 do {
                     try Output.write(output, to: Output.expand(path), quality: settings.imageQuality)
                 } catch {
                     Log.error("Save to file failed: \(error)")
+                    Notifier.shared.post(title: "The capture could not be saved", body: path)
                 }
             case .fileDialog:
                 break
@@ -621,6 +899,10 @@ final class CaptureSession {
         }
         if settings.autoSave {
             _ = try? Output.save(output, inFolder: settings.autoSaveFolder, settings: settings, windowTitle: title)
+        }
+        if mode == .capture {
+            history.add(
+                shots: shots, selection: region, annotations: editor.document, limit: settings.maxHistoryRecords)
         }
         Log.info(
             "Capture done (\(Int(region.minX)), \(Int(region.minY)), \(Int(region.width)) x \(Int(region.height)))")
@@ -630,6 +912,9 @@ final class CaptureSession {
     private func dismiss(restoreFocus: Bool) {
         if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
         activationObserver = nil
+        detector.cancel()
+        AnnotationRenderer.resetCache()
+        NSCursor.arrow.set()
         for window in overlayWindows {
             window.orderOut(nil)
             window.close()
