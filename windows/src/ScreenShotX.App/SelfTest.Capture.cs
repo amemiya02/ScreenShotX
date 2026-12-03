@@ -225,7 +225,7 @@ internal static unsafe partial class SelfTest
             Pump(150);
             SaveScreen(Path.Combine(directory, "cross-lines-hints.png"), bounds, out _);
             session.OnAltKey(true);
-            session.OnAltCombination();
+            session.OnAltCombination(0);
             session.OnAltKey(false);
             bool stillOn = session.CrossLines;
             session.OnAltKey(true);
@@ -397,6 +397,434 @@ internal static unsafe partial class SelfTest
         finally
         {
             if (!host.IsNull) PInvoke.DestroyWindow(host);
+            Pump(50);
+        }
+    }
+
+    /// <summary>
+    /// Text recognition, printing up to the page, the toolbar's labels and new controls, brush
+    /// and rectangle modes, text styles, the selection's proportions, the whiteboard's options
+    /// and the settings that used to be ignored.
+    /// </summary>
+    private static void RunCaptureTools(string directory, RectI bounds, RectI selection, bool testClipboard, StringBuilder report, Action<string, bool, string> check)
+    {
+        void Check(string name, bool ok, string detail = "") => check(name, ok, detail);
+        PointI At(int dx, int dy) => new(selection.X + dx, selection.Y + dy);
+        bool Is(byte[] image, int offset, uint rgb) => image[offset] == (rgb & 0xFF) && image[offset + 1] == ((rgb >> 8) & 0xFF) && image[offset + 2] == ((rgb >> 16) & 0xFF);
+        int In(int dx, int dy) => (dy * selection.Width + dx) * 4;
+        const int ScanC = 0x2E;
+
+        var session = new CaptureSession();
+        session.Prepare();
+        Pump(100);
+        var before = AppSettings.Current.Clone();
+        bool hints = PinHint.Enabled, silent = Dialogs.Silent;
+        PinHint.Enabled = false;
+        Dialogs.Silent = true;
+        AnnotationEditor.StylesFile = null;
+        void WaitForOcr()
+        {
+            long start = Stopwatch.GetTimestamp();
+            while (session.OcrPending && Stopwatch.GetElapsedTime(start).TotalSeconds < 30) Pump(50);
+        }
+
+        try
+        {
+            // 17. Text recognition: a picture with known text, made here.
+            const int textWidth = 640, textHeight = 160;
+            byte[] textPicture, blank = new byte[textWidth * textHeight * 4];
+            Array.Fill(blank, (byte)0xFF);
+            using (var canvas = Frame.Create(new RectI(0, 0, textWidth, textHeight)))
+            {
+                new Span<byte>(canvas.Pixels, canvas.Stride * canvas.Height).Fill(0xFF);
+                var font = PInvoke.CreateFont(-56, 0, 0, 0, 400, 0, 0, 0, FONT_CHARSET.DEFAULT_CHARSET, FONT_OUTPUT_PRECISION.OUT_DEFAULT_PRECIS,
+                    FONT_CLIP_PRECISION.CLIP_DEFAULT_PRECIS, FONT_QUALITY.ANTIALIASED_QUALITY, 0, "Segoe UI");
+                var old = PInvoke.SelectObject(canvas.DC, font);
+                PInvoke.SetBkMode(canvas.DC, BACKGROUND_MODE.TRANSPARENT);
+                var where = new RECT { left = 30, top = 40, right = textWidth, bottom = textHeight };
+                fixed (char* t = "Capture 2468 test")
+                    PInvoke.DrawText(canvas.DC, t, 17, &where, DRAW_TEXT_FORMAT.DT_NOPREFIX | DRAW_TEXT_FORMAT.DT_SINGLELINE);
+                PInvoke.SelectObject(canvas.DC, old);
+                PInvoke.DeleteObject(font);
+                PInvoke.GdiFlush();
+                textPicture = canvas.CopyOpaque(canvas.Bounds);
+            }
+            ImageCodec.Save(Path.Combine(directory, "ocr-input.png"), textPicture, textWidth, textHeight);
+
+            bool language = false;
+            var asking = new Thread(() => language = TextRecognizer.HasLanguage());
+            asking.Start();
+            asking.Join(20000);
+            report.AppendLine($"Text recognition: a recognition language is {(language ? "installed" : "NOT installed")}");
+
+            OcrResult? direct = null;
+            TextRecognizer.RecognizeInBackground(textPicture, textWidth, textHeight, r => direct = r);
+            long began = Stopwatch.GetTimestamp();
+            while (direct is null && Stopwatch.GetElapsedTime(began).TotalSeconds < 30) Pump(50);
+            report.AppendLine($"Text recognition: {direct?.Outcome} \"{direct?.Text}\"");
+            Check("the text in a picture is recognized on this machine",
+                direct is { } got && (language ? got.Outcome == OcrOutcome.Text && got.Text.Contains("2468") && got.Text.Contains("Capture", StringComparison.OrdinalIgnoreCase) : got.Outcome == OcrOutcome.NoLanguage),
+                $"{direct?.Outcome} \"{direct?.Text}\"");
+
+            if (testClipboard)
+            {
+                const string clipboardBefore = "ScreenShotX self-test: before recognition";
+                ClipboardText.Set(default, clipboardBefore);
+                session.Recognize(textPicture, textWidth, textHeight);
+                Check("recognition runs in the background and says so meanwhile", session.OcrPending && PinHint.LastText == Strings.OcrWorking);
+                WaitForOcr();
+                var found = session.LastOcr;
+                string? copied = ClipboardText.TryGet(default);
+                if (language)
+                {
+                    Check("the recognized text is copied, and a message says how much",
+                        found is { Outcome: OcrOutcome.Text } && copied == found.Value.Text && PinHint.LastText == string.Format(Strings.OcrCopied, found.Value.Text.Length),
+                        $"{found?.Outcome} \"{found?.Text}\", clipboard \"{copied}\", {PinHint.LastText}");
+                }
+                else
+                {
+                    Check("without a recognition language the message says so and the clipboard is left alone",
+                        found is { Outcome: OcrOutcome.NoLanguage } && PinHint.LastText == Strings.OcrNoLanguage && copied == clipboardBefore, $"{found?.Outcome}, {PinHint.LastText}");
+                }
+
+                ClipboardText.Set(default, clipboardBefore);
+                session.Recognize(blank, textWidth, textHeight);
+                WaitForOcr();
+                Check("when no text is found the clipboard is left alone and a message says so",
+                    session.LastOcr is { Outcome: OcrOutcome.Nothing or OcrOutcome.NoLanguage } && ClipboardText.TryGet(default) == clipboardBefore &&
+                    PinHint.LastText == (language ? Strings.OcrNothing : Strings.OcrNoLanguage), $"{session.LastOcr?.Outcome}, {PinHint.LastText}");
+            }
+
+            // The toolbar button ends the capture and recognizes its selection.
+            Check("capture starts", session.Start(Stopwatch.GetTimestamp()));
+            session.Model!.Select(selection);
+            session.InvalidateAll();
+            Pump(100);
+            int ocrIndex = Array.IndexOf(AnnotationEditor.Buttons, ToolbarButton.Ocr);
+            Check("the toolbar has a text recognition button between cancel and pin",
+                ocrIndex == Array.IndexOf(AnnotationEditor.Buttons, ToolbarButton.Cancel) + 1 && ocrIndex == Array.IndexOf(AnnotationEditor.Buttons, ToolbarButton.Pin) - 1 &&
+                session.ToolbarLayout!.Buttons.Length == AnnotationEditor.Buttons.Length);
+            if (testClipboard)
+            {
+                session.Press(ToolbarButton.Ocr);
+                bool ended = !session.IsActive && session.OcrPending;
+                WaitForOcr();
+                Check("its button ends the capture and recognizes the selection", ended && !session.OcrPending && session.LastOcr is not null, $"{session.LastOcr?.Outcome}");
+            }
+            else session.Cancel("self-test");
+            Pump(50);
+
+            // 18. Printing, up to the page: a device context in memory stands in for the printer.
+            using (var page = Frame.Create(new RectI(0, 0, 400, 300)))
+            {
+                new Span<byte>(page.Pixels, page.Stride * page.Height).Fill(0xFF);
+                var red = new byte[200 * 100 * 4];
+                for (int i = 0; i < red.Length; i += 4) (red[i], red[i + 1], red[i + 2], red[i + 3]) = (0, 0, 255, 255);
+                var place = Printing.Render(page.DC, red, 200, 100, 1f, 400, 300, 96, 96);
+                PInvoke.GdiFlush();
+                byte[] printed = page.CopyOpaque(page.Bounds);
+                int Page(int x, int y) => (y * 400 + x) * 4;
+                Check("a picture smaller than the page is printed at its natural size in the middle",
+                    place == new RectI(100, 100, 200, 100) && Is(printed, Page(100, 100), 0xFF0000) && Is(printed, Page(299, 199), 0xFF0000) &&
+                    Is(printed, Page(99, 150), 0xFFFFFF) && Is(printed, Page(300, 150), 0xFFFFFF) && Is(printed, Page(200, 99), 0xFFFFFF) && Is(printed, Page(200, 200), 0xFFFFFF), $"{place}");
+
+                new Span<byte>(page.Pixels, page.Stride * page.Height).Fill(0xFF);
+                var green = new byte[800 * 800 * 4];
+                for (int i = 0; i < green.Length; i += 4) (green[i], green[i + 1], green[i + 2], green[i + 3]) = (0, 255, 0, 255);
+                // From a 200 % screen: 800 pixels are 400 logical units, still more than the page is high.
+                place = Printing.Render(page.DC, green, 800, 800, 2f, 400, 300, 96, 96);
+                PInvoke.GdiFlush();
+                printed = page.CopyOpaque(page.Bounds);
+                Check("a larger picture is made to fit, keeping its proportions",
+                    place == new RectI(50, 0, 300, 300) && Is(printed, Page(200, 150), 0x00FF00) && Is(printed, Page(52, 2), 0x00FF00) && Is(printed, Page(347, 297), 0x00FF00) &&
+                    Is(printed, Page(48, 150), 0xFFFFFF) && Is(printed, Page(351, 150), 0xFFFFFF), $"{place}");
+            }
+            Check("capture starts", session.Start(Stopwatch.GetTimestamp()));
+            session.Model!.Select(selection);
+            Dialogs.Shown.Clear();
+            session.PrintSelection();
+            Check("printing asks for a printer first, and giving up there returns to the capture",
+                Dialogs.Shown.Contains("print dialog") && session.IsActive && session.Model.Selection == selection);
+
+            // 19. The toolbar: the button under the pointer, its label, the size of mosaic and blur.
+            var editor = session.Editor!;
+            var window = session.WindowAt(At(0, 0));
+            session.InvalidateAll();
+            Pump(100);
+            byte[] plain = session.Frame!.CopyOpaque(selection);
+            void Drag(PointI from, PointI to)
+            {
+                session.OnLeftDown(window, from);
+                session.OnMouseMove(new PointI((from.X + to.X) / 2, (from.Y + to.Y) / 2));
+                session.OnMouseMove(to);
+                session.OnLeftUp(to);
+            }
+            PointI Centre(RectI r) => new(r.X + r.Width / 2, r.Y + r.Height / 2);
+            var layout = session.ToolbarLayout!;
+            int save = Array.IndexOf(AnnotationEditor.Buttons, ToolbarButton.Save);
+            session.OnMouseMove(Centre(layout.Buttons[save]));
+            bool hovered = session.HoverButton == save && session.TooltipText is null;
+            session.ShowTooltipNow();
+            Pump(100);
+            SaveScreen(Path.Combine(directory, "toolbar-tooltip.png"), bounds, out _);
+            Check("the button under the pointer is marked, and after a moment labelled with its name and shortcut",
+                hovered && session.TooltipText == Strings.ToolbarTip(ToolbarButton.Save) && session.TooltipText.Contains("Ctrl+S") && session.TooltipText.Contains("Shift"), $"{session.TooltipText}");
+            session.OnMouseMove(At(selection.Width / 2, selection.Height / 2));
+            Check("the label goes when the pointer leaves the toolbar", session.HoverButton == -1 && session.TooltipText is null);
+            Check("every button has a label", AnnotationEditor.Buttons.All(b => Strings.ToolbarTip(b).Length > 0));
+
+            float scale = session.MonitorAt(At(0, 0)).Scale;
+            AnnotationEditor.Styles[AnnotationKind.Mosaic] = ToolStyle.Default(AnnotationKind.Mosaic);
+            AnnotationEditor.Styles[AnnotationKind.Blur] = ToolStyle.Default(AnnotationKind.Blur);
+            session.Press(ToolbarButton.Mosaic);
+            bool strengthShown = editor.SizeKind == SizeKind.Strength && editor.StrokeDip == ToolStyle.DefaultStrength;
+            editor.StepSize(8);
+            Drag(At(20, 20), At(140, 100));
+            var coarse = editor.Document.Items[^1];
+            editor.StepSize(-14);
+            Drag(At(160, 20), At(280, 100));
+            var fine = editor.Document.Items[^1];
+            Check("the size of the mosaic tool is its strength, and each mosaic keeps the strength it was drawn with",
+                strengthShown && coarse.Strength == MathF.Round(20 * scale) && fine.Strength == MathF.Round(6 * scale) && editor.NeededSources().Count == 2 &&
+                AnnotationEditor.Styles[AnnotationKind.Mosaic].Strength == 6, $"{coarse.Strength}, {fine.Strength}, {editor.NeededSources().Count} sources");
+            layout = session.ToolbarLayout!;
+            session.OnMouseMove(Centre(layout.Options[editor.Options.ToList().IndexOf(ToolOption.SizeValue)]));
+            session.ShowTooltipNow();
+            Check("the label of the size says what it is", session.TooltipText == string.Format(Strings.TipStrength, "6"), $"{session.TooltipText}");
+            session.OnMouseMove(At(selection.Width / 2, selection.Height / 2));
+
+            // 20. Brush and rectangle modes.
+            session.PressOption(ToolOption.Mode, window);
+            bool brush = editor.ToolIsStroke && editor.SizeKind == SizeKind.LineWidth;
+            Drag(At(20, 130), At(140, 130));
+            var mosaicStroke = editor.Document.Items[^1];
+            session.PressOption(ToolOption.Mode, window);
+            Check("mosaic can be brushed on: the mode cell switches between rectangle and brush",
+                brush && AnnotationGeometry.IsStroke(mosaicStroke) && mosaicStroke.Points.Count >= 3 && mosaicStroke.Form == AnnotationForm.Stroke && !editor.ToolIsStroke &&
+                AnnotationEditor.Styles[AnnotationKind.Mosaic].Form == AnnotationForm.Auto, $"{mosaicStroke.Form}, {mosaicStroke.Points.Count} points");
+
+            AnnotationEditor.Styles[AnnotationKind.Rectangle] = ToolStyle.Default(AnnotationKind.Rectangle) with { Filled = true, Color = 0xE53935 };
+            AnnotationEditor.Styles[AnnotationKind.Eraser] = ToolStyle.Default(AnnotationKind.Eraser);
+            AnnotationEditor.Styles[AnnotationKind.Marker] = ToolStyle.Default(AnnotationKind.Marker);
+            session.Press(ToolbarButton.Rectangle);
+            Drag(At(300, 20), At(420, 140));
+            session.Press(ToolbarButton.Eraser);
+            session.PressOption(ToolOption.Mode, window);
+            Drag(At(340, 60), At(380, 100));
+            var erased = editor.Document.Items[^1];
+            session.Press(ToolbarButton.Marker);
+            session.PressOption(ToolOption.Mode, window);
+            Drag(At(300, 160), At(420, 220));
+            var markerBox = editor.Document.Items[^1];
+            session.OnRightClick();
+            byte[] composed = editor.Compose(session.Frame!, selection, session.PrimaryScale);
+            Check("the eraser in rectangle mode clears a box, the marker in rectangle mode tints one",
+                erased.Form == AnnotationForm.Box && erased.Points.Count == 2 && markerBox.Form == AnnotationForm.Box &&
+                Is(composed, In(310, 30), 0xE53935) && composed.AsSpan(In(360, 80), 3).SequenceEqual(plain.AsSpan(In(360, 80), 3)) &&
+                !composed.AsSpan(In(360, 190), 3).SequenceEqual(plain.AsSpan(In(360, 190), 3)) && composed.AsSpan(In(360, 240), 3).SequenceEqual(plain.AsSpan(In(360, 240), 3)),
+                $"{erased.Form}, {markerBox.Form}");
+            string written = AnnotationJson.Write(editor.Document.Items, new PointF2(selection.Left, selection.Top));
+            var reread = AnnotationJson.Read(written, new PointF2(selection.Left, selection.Top));
+            Check("the modes are kept in the annotation data", written.Contains("\"mode\"") && reread is not null && reread.Count == editor.Document.Items.Count &&
+                reread.Select(a => a.Form).SequenceEqual(editor.Document.Items.Select(a => a.Form)));
+
+            // 21. Strokes: picked up, moved, made larger; drawn as a curve.
+            AnnotationEditor.Styles[AnnotationKind.Pen] = ToolStyle.Default(AnnotationKind.Pen) with { Color = 0x1E88E5, LineWidth = 4 };
+            session.Press(ToolbarButton.Pen);
+            session.OnLeftDown(window, At(40, 260));
+            foreach (var (dx, dy) in ((int, int)[])[(60, 300), (80, 260), (100, 300), (120, 260)]) session.OnMouseMove(At(dx, dy));
+            session.OnLeftUp(At(120, 260));
+            var stroke = editor.Document.Items[^1];
+            bool notByPlainPress = editor.GripAt(At(50, 280)) is null && editor.SelectedId is null;
+            bool taken = editor.BeginEdit(At(50, 280), any: true);
+            editor.DragEdit(At(80, 290), false);
+            editor.EndEdit();
+            var moved = editor.Document.Find(stroke.Id)!;
+            Check("with Ctrl a stroke is picked up and moved; a plain press with the pen still draws",
+                notByPlainPress && taken && editor.SelectedId == stroke.Id && moved.Points[0] == new PointF2(stroke.Points[0].X + 30, stroke.Points[0].Y + 10) && moved.Points.Count == stroke.Points.Count);
+            var (bl, bt, br, bb) = AnnotationGeometry.Bounds(moved);
+            bool scaled = editor.ScaleSelected(2);
+            var (sl, st, sr, sb) = AnnotationGeometry.Bounds(editor.Document.Find(stroke.Id)!);
+            Check("the wheel with Shift makes the annotation picked up larger about its middle",
+                scaled && MathF.Abs((sr - sl) - (br - bl) * 1.21f) < 0.5f && MathF.Abs((sl + sr) - (bl + br)) < 0.5f && MathF.Abs((st + sb) - (bt + bb)) < 0.5f, $"{br - bl} -> {sr - sl}");
+            editor.Undo();
+            editor.Undo();
+            editor.Deselect();
+            composed = editor.Compose(session.Frame!, selection, session.PrimaryScale);
+            // The pen turned sharply at (60,300); the curve cuts that corner, so the corner itself is left bare.
+            Check("a pen stroke is drawn as a smooth curve through its points",
+                composed.AsSpan(In(60, 300), 3).SequenceEqual(plain.AsSpan(In(60, 300), 3)) && Is(composed, In(70, 280), 0x1E88E5) && Is(composed, In(90, 280), 0x1E88E5),
+                $"corner {composed[In(60, 300) + 2]},{composed[In(60, 300) + 1]},{composed[In(60, 300)]}");
+
+            // 22. Opacity, Alt+C.
+            layout = session.ToolbarLayout!;
+            int opacityCell = editor.Options.ToList().IndexOf(ToolOption.Opacity);
+            var (trackLeft, trackRight) = CaptureSession.OpacityTrack(layout.Options[opacityCell]);
+            var middle = new PointI((trackLeft + trackRight) / 2, layout.Options[opacityCell].Y + layout.Options[opacityCell].Height / 2);
+            session.OnLeftDown(window, middle);
+            bool half = MathF.Abs(editor.Style.Opacity - 0.5f) < 0.051f;
+            session.OnMouseMove(new PointI(trackLeft - 50, middle.Y));
+            bool least = editor.Style.Opacity == ToolStyle.MinOpacity;
+            session.OnMouseMove(new PointI(trackRight + 50, middle.Y));
+            session.OnLeftUp(new PointI(trackRight + 50, middle.Y));
+            Check("the opacity slider is three cells wide and follows the pointer while it is held",
+                layout.Options[opacityCell].Width == layout.Options[0].Width * 3 && half && least && editor.Style.Opacity == 1f, $"{editor.Style.Opacity}");
+            session.OnMouseMove(At(305, 25));
+            bool used = session.OnAltCombination(ScanC);
+            Check("Alt+C gives the tool the colour under the pointer", used && editor.Color == session.ColorAt(At(305, 25)) && !session.OnAltCombination(0x2D), $"{editor.Color:X6}");
+
+            // 23. Text styles.
+            AnnotationEditor.Styles[AnnotationKind.Text] = ToolStyle.Default(AnnotationKind.Text) with { Color = 0x000000 };
+            session.Press(ToolbarButton.Text);
+            editor.AddText("Style", At(440, 30), 28);
+            var regular = editor.Document.Items[^1];
+            session.PressOption(ToolOption.Bold, window);
+            session.PressOption(ToolOption.Italic, window);
+            session.PressOption(ToolOption.Outline, window);
+            var styled = editor.Document.Find(regular.Id)!;
+            Dialogs.Shown.Clear();
+            session.PressOption(ToolOption.Font, window);
+            bool asked = Dialogs.Shown.Contains("font dialog");
+            editor.SetFont("Consolas", true, false);
+            var refonted = editor.Document.Find(regular.Id)!;
+            Check("bold, italic and outline are options of the text tool, and the text picked up follows them",
+                styled is { Bold: true, Italic: true, Outline: true } && !regular.Bold && AnnotationRenderer.MeasureText(styled).Width > AnnotationRenderer.MeasureText(regular).Width,
+                $"{AnnotationRenderer.MeasureText(regular).Width} -> {AnnotationRenderer.MeasureText(styled).Width}");
+            Check("the font comes from the system's font dialog",
+                asked && refonted is { FontName: "Consolas", Bold: true, Italic: false } && AnnotationEditor.Styles[AnnotationKind.Text].FontName == "Consolas" &&
+                AnnotationRenderer.MeasureText(refonted).Width != AnnotationRenderer.MeasureText(styled).Width);
+            editor.Deselect();
+            composed = editor.Compose(session.Frame!, selection, session.PrimaryScale);
+            int dark = 0, light = 0;
+            for (int y = 30; y < 70; y++)
+            for (int x = 440; x < 540; x++)
+            {
+                if (Is(composed, In(x, y), 0x000000)) dark++;
+                if (Is(composed, In(x, y), 0xFFFFFF)) light++;
+            }
+            Check("outlined text is drawn with a contrasting edge", dark > 40 && light > 40, $"{dark} black, {light} white pixels");
+            Pump(100);
+            SaveScreen(Path.Combine(directory, "capture-tools.png"), bounds, out _);
+            session.OnRightClick();
+
+            // 24. The selection's size and proportions.
+            Check("a typed size is applied from the selection's corner", session.ApplyTypedSize("320 x 200") && session.Model.Selection == new RectI(selection.X, selection.Y, 320, 200), $"{session.Model.Selection}");
+            Check("anything else is turned down with a notice", !session.ApplyTypedSize("wide") && session.Message == Strings.NoticeBadSize && session.Model.Selection!.Value.Width == 320);
+            session.SetRatio(1);
+            bool square = session.Model.Selection == new RectI(selection.X, selection.Y, 320, 320);
+            session.Model.MoveEdge(HitZone.Right, -20);
+            Check("fixed proportions reshape the selection and hold while it is resized", square && session.Model.Selection == new RectI(selection.X, selection.Y, 300, 300), $"{session.Model.Selection}");
+            session.SetRatio(null);
+            session.Model.Select(selection);
+
+            // 25. Settings that used to be ignored.
+            var settings = AppSettings.Current;
+            settings.ShowKeyTips = false;
+            settings.SelectionBorderWidth = 8;
+            settings.ShowAnchors = false;
+            session.InvalidateAll();
+            Pump(100);
+            SaveScreen(Path.Combine(directory, "border-wide.png"), bounds, out byte[] wide);
+            int Screen(int x, int y) => ((y - bounds.Top) * bounds.Width + (x - bounds.Left)) * 4;
+            int outer = Math.Max(2, (int)(8 * scale) - 2), midY = selection.Y + selection.Height / 3;
+            bool wideBorder = Is(wide, Screen(selection.X - outer, midY), OverlayStyle.AccentRgb) && Is(wide, Screen(selection.X - 1, midY), OverlayStyle.AccentRgb);
+            settings.SelectionBorderWidth = 1;
+            session.InvalidateAll();
+            Pump(100);
+            SaveScreen(Path.Combine(directory, "border-thin.png"), bounds, out byte[] thin);
+            Check("the border of the selection is as wide as the settings say",
+                wideBorder && !Is(thin, Screen(selection.X - outer, midY), OverlayStyle.AccentRgb), $"probe {outer} px out");
+            settings.ShowAnchors = true;
+            session.InvalidateAll();
+            Pump(100);
+            SaveScreen(Path.Combine(directory, "border-handles.png"), bounds, out byte[] handles);
+            // The screen is frozen: around the selection's corner the two pictures differ by the handle alone.
+            int changed = 0, reach = (int)(8 * scale);
+            for (int y = selection.Y - reach; y < selection.Y + reach; y++)
+            for (int x = selection.X - reach; x < selection.X + reach; x++)
+                if (!thin.AsSpan(Screen(x, y), 3).SequenceEqual(handles.AsSpan(Screen(x, y), 3))) changed++;
+            Check("the handles can be turned off", changed > 12, $"{changed} pixels of handle at the corner");
+
+            settings.ColorFormats = ["hex", "hsl", "nonsense"];
+            session.Model.Clear();
+            session.OnMouseMove(At(11, 11));
+            string first = session.FormatColor(0x336699);
+            session.OnKeyDown(VIRTUAL_KEY.VK_SHIFT, 0);
+            string second = session.FormatColor(0x336699);
+            session.OnKeyDown(VIRTUAL_KEY.VK_SHIFT, 0);
+            Check("Shift goes through the colour formats of the settings", session.MagnifierVisible && first == "#336699" && second == "hsl(210, 50, 40)" && session.FormatColor(0x336699) == first, $"{first}, {second}");
+            session.Model.Select(selection);
+
+            settings.ConfirmOnEscape = true;
+            session.OnKeyDown(VIRTUAL_KEY.VK_ESCAPE, 0);
+            bool waits = session.IsActive && session.Message == Strings.NoticeConfirmEscape;
+            session.OnKeyDown(VIRTUAL_KEY.VK_ESCAPE, 0);
+            Check("with annotations and the setting on, only a second Esc leaves", waits && !session.IsActive);
+            Check("capture starts", session.Start(Stopwatch.GetTimestamp()));
+            session.Model!.Select(selection);
+            session.OnKeyDown(VIRTUAL_KEY.VK_ESCAPE, 0);
+            Check("without annotations one Esc is enough", !session.IsActive);
+            settings.ConfirmOnEscape = false;
+            Pump(50);
+
+            // 26. The Windows key, and programs left out of detection.
+            settings.BlockWinKey = true;
+            bool idle = !WinKeyHook.Installed;
+            Check("capture starts", session.Start(Stopwatch.GetTimestamp()));
+            bool watching = WinKeyHook.Installed;
+            session.Cancel("self-test");
+            Check("the Windows key is watched only while a capture is open, and only when the setting asks for it", idle && watching && !WinKeyHook.Installed);
+            settings.BlockWinKey = false;
+            Check("capture starts", session.Start(Stopwatch.GetTimestamp()));
+            bool unwatched = !WinKeyHook.Installed;
+            string? own = ElementFinder.ProcessName(session.WindowAt(At(0, 0)).Handle);
+            session.Cancel("self-test");
+            Pump(50);
+            Check("a window's program is known by its file name", unwatched && own is not null && own.Equals(Path.GetFileName(Environment.ProcessPath), StringComparison.OrdinalIgnoreCase), $"{own}");
+
+            var card = PInvoke.CreateWindowEx(WINDOW_EX_STYLE.WS_EX_TOPMOST, "STATIC", "ScreenShotX self-test",
+                WINDOW_STYLE.WS_POPUP | WINDOW_STYLE.WS_VISIBLE | WINDOW_STYLE.WS_BORDER, bounds.Left + 140, bounds.Top + 140, 300, 200, default, default, default, null);
+            try
+            {
+                Pump(200);
+                var all = WindowFinder.Snapshot();
+                int count = all.Count;
+                var probe = new PointI(bounds.Left + 200, bounds.Top + 200);
+                bool there = all.HandleAt(probe) == card;
+                int removed = all.Exclude([own ?? "?"]);
+                Check("windows of the programs on the exclusion list are not offered",
+                    there && removed >= 1 && all.Count == count - removed && all.HandleAt(probe) != card && WindowFinder.Snapshot().Exclude([]) == 0,
+                    $"{removed} of {count} removed");
+            }
+            finally
+            {
+                if (!card.IsNull) PInvoke.DestroyWindow(card);
+            }
+
+            // 27. The whiteboard's options.
+            var screen = session.MonitorAt(At(0, 0)).Bounds;
+            PInvoke.GetCursorPos(out var pointer);
+            PInvoke.SetCursorPos(selection.X + 5, selection.Y + 5);
+            Check("the whiteboard opens", session.StartWhiteboard(new WhiteboardCommand { Color = 0x203040, CurrentScreen = true }));
+            Pump(150);
+            SaveScreen(Path.Combine(directory, "whiteboard-colour.png"), bounds, out byte[] board);
+            Check("it takes a fill colour and can keep to the screen under the pointer",
+                session.IsWhiteboard && session.Model!.Selection == screen && session.Frame!.Bounds == screen && Is(board, Screen(screen.X + 40, screen.Y + 40), 0x203040) &&
+                Is(board, Screen(screen.Right - 40, screen.Bottom - 40), 0x203040), $"{session.Model?.Selection}");
+            session.Cancel("self-test");
+            PInvoke.SetCursorPos(pointer.X, pointer.Y);
+            Pump(50);
+        }
+        finally
+        {
+            if (session.IsActive) session.Cancel("self-test");
+            AppSettings.Replace(before);
+            PinHint.Enabled = hints;
+            Dialogs.Silent = silent;
+            Dialogs.Shown.Clear();
+            foreach (var kind in Enum.GetValues<AnnotationKind>()) AnnotationEditor.Styles[kind] = ToolStyle.Default(kind);
+            AnnotationEditor.StylesFile = null;
+            PinWindow.DestroyAll();
             Pump(50);
         }
     }

@@ -24,7 +24,8 @@ internal sealed class ElementFinder
     private Worker _worker = new();
 
     /// <summary>Asks for the element at p inside window. The answer is announced by posting message to notify, with the query number as wParam.</summary>
-    public void Ask(int query, HWND window, PointI p, HWND notify, uint message)
+    /// <param name="conservative">Do not ask the program itself: only its child windows are looked at (spec 01 §1.5).</param>
+    public void Ask(int query, HWND window, PointI p, HWND notify, uint message, bool conservative = false)
     {
         if (_worker.BusyMilliseconds > StuckMilliseconds)
         {
@@ -32,13 +33,36 @@ internal sealed class ElementFinder
             _worker.Abandon();
             _worker = new Worker();
         }
-        _worker.Ask(new Request(query, window, p, notify, message));
+        _worker.Ask(new Request(query, window, p, notify, message, conservative));
     }
 
-    /// <summary>The newest answer, once; null when there is none.</summary>
-    public (int Query, RectI? Rect)? Take() => _worker.Take();
+    /// <summary>
+    /// The newest answer, once; null when there is none. Chain holds every element found on the
+    /// way down, the largest first; Rect is the last of them.
+    /// </summary>
+    public (int Query, RectI? Rect, List<RectI> Chain)? Take() => _worker.Take();
 
-    private readonly record struct Request(int Query, HWND Window, PointI Point, HWND Notify, uint Message);
+    private readonly record struct Request(int Query, HWND Window, PointI Point, HWND Notify, uint Message, bool Conservative);
+
+    /// <summary>The file name of the program a window belongs to, such as "app.exe"; null when it cannot be told.</summary>
+    public static unsafe string? ProcessName(HWND window)
+    {
+        uint id = 0;
+        if (PInvoke.GetWindowThreadProcessId(window, &id) == 0 || id == 0) return null;
+        var process = PInvoke.OpenProcess(Windows.Win32.System.Threading.PROCESS_ACCESS_RIGHTS.PROCESS_QUERY_LIMITED_INFORMATION, false, id);
+        if (process.IsNull) return null;
+        try
+        {
+            char* buffer = stackalloc char[1024];
+            uint length = 1024;
+            if (!PInvoke.QueryFullProcessImageName(process, default, buffer, &length) || length == 0) return null;
+            return Path.GetFileName(new string(buffer, 0, (int)length));
+        }
+        finally
+        {
+            PInvoke.CloseHandle(process);
+        }
+    }
 
     private sealed unsafe class Worker
     {
@@ -53,7 +77,7 @@ internal sealed class ElementFinder
         private readonly object _gate = new();
         private readonly AutoResetEvent _wake = new(false);
         private Request? _next;
-        private (int Query, RectI? Rect)? _answer;
+        private (int Query, RectI? Rect, List<RectI> Chain)? _answer;
         private long _busySince;
         private volatile bool _abandoned;
 
@@ -78,7 +102,7 @@ internal sealed class ElementFinder
             _wake.Set();
         }
 
-        public (int Query, RectI? Rect)? Take()
+        public (int Query, RectI? Rect, List<RectI> Chain)? Take()
         {
             lock (_gate)
             {
@@ -121,10 +145,11 @@ internal sealed class ElementFinder
                             _next = null;
                         }
                         Interlocked.Exchange(ref _busySince, Stopwatch.GetTimestamp());
-                        RectI? rect = null;
+                        var chain = new List<RectI>();
                         try
                         {
-                            rect = Find(automation, walker, request.Window, request.Point);
+                            if (request.Conservative) FindChildWindows(request.Window, request.Point, chain);
+                            else Find(automation, walker, request.Window, request.Point, chain);
                         }
                         catch (Exception ex)
                         {
@@ -132,7 +157,7 @@ internal sealed class ElementFinder
                         }
                         Interlocked.Exchange(ref _busySince, 0);
                         if (_abandoned) break;
-                        lock (_gate) _answer = (request.Query, rect);
+                        lock (_gate) _answer = (request.Query, chain.Count > 0 ? chain[^1] : null, chain);
                         PInvoke.PostMessage(request.Notify, request.Message, (WPARAM)(nuint)request.Query, default);
                     }
                 }
@@ -189,16 +214,15 @@ internal sealed class ElementFinder
             ((delegate* unmanaged[Stdcall]<IUIAutomationTreeWalker*, IUIAutomationElement*, IUIAutomationElement**, HRESULT>)(*(void***)walker)[slot])(walker, from, to);
 
         /// <summary>The bounds of the smallest element under the window's own that contains p; null if there is none, or the window does not answer.</summary>
-        private static RectI? Find(IUIAutomation* automation, IUIAutomationTreeWalker* walker, HWND window, PointI p)
+        private static void Find(IUIAutomation* automation, IUIAutomationTreeWalker* walker, HWND window, PointI p, List<RectI> chain)
         {
             // Asking a window that does not respond would only wait for the time limit (spec 01 §1.5).
-            if (PInvoke.IsHungAppWindow(window)) return null;
+            if (PInvoke.IsHungAppWindow(window)) return;
             IUIAutomationElement* element = null;
-            if (ElementFromHandle(automation, window, &element).Failed || element is null) return null;
+            if (ElementFromHandle(automation, window, &element).Failed || element is null) return;
 
             long start = Stopwatch.GetTimestamp();
             bool TimeUp() => Stopwatch.GetElapsedTime(start).TotalMilliseconds > BudgetMilliseconds;
-            RectI? found = null;
             for (int depth = 0; depth < MaxDepth && element is not null && !TimeUp(); depth++)
             {
                 IUIAutomationElement* best = null;
@@ -236,10 +260,43 @@ internal sealed class ElementFinder
 
                 element->Release();
                 element = best;
-                if (best is not null) found = bestRect;
+                if (best is not null) chain.Add(bestRect);
             }
             if (element is not null) element->Release();
-            return found;
+        }
+
+        [ThreadStatic] private static List<RectI>? _children;
+        [ThreadStatic] private static PointI _childPoint;
+
+        /// <summary>
+        /// The conservative way: the program is not asked anything. Only the child windows the
+        /// system itself knows about are looked at, the largest first.
+        /// </summary>
+        private static void FindChildWindows(HWND window, PointI p, List<RectI> chain)
+        {
+            _children = chain;
+            _childPoint = p;
+            try
+            {
+                PInvoke.EnumChildWindows(window, &ChildCallback, default);
+            }
+            finally
+            {
+                _children = null;
+            }
+            chain.Sort((a, b) => ((long)b.Width * b.Height).CompareTo((long)a.Width * a.Height));
+        }
+
+        [System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
+        private static BOOL ChildCallback(HWND child, LPARAM state)
+        {
+            if (_children is not { } list || list.Count >= MaxChildren) return false;
+            if (PInvoke.IsWindowVisible(child) && PInvoke.GetWindowRect(child, out var r))
+            {
+                var rect = RectI.FromEdges(r.left, r.top, r.right, r.bottom);
+                if (!rect.IsEmpty && rect.Contains(_childPoint)) list.Add(rect);
+            }
+            return true;
         }
     }
 }

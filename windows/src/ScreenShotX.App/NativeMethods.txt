@@ -256,6 +256,13 @@ ID2D1BitmapBrush
 // Pins: shadow, animated images, printing, pasting converted content, the group manager
 SendInput
 INPUT
+// Capture screen: text recognition, printing, Windows key guard, excluded programs, fonts
+RoInitialize
+RoGetActivationFactory
+WindowsCreateString
+WindowsDeleteString
+WindowsGetStringRawBuffer
+PrintDlgW
 StartDocW
 StartPage
 EndPage
@@ -263,8 +270,17 @@ EndDoc
 AbortDoc
 StretchDIBits
 GetDeviceCaps
-PrintDlgW
 GetOpenFileNameW
 IWICMetadataQueryReader
 FindWindowExW
 SetErrorMode
+CreateDCW
+SetWindowsHookExW
+UnhookWindowsHookEx
+CallNextHookEx
+KBDLLHOOKSTRUCT
+SetWindowDisplayAffinity
+OpenProcess
+QueryFullProcessImageNameW
+ChooseFontW
+EnumChildWindows

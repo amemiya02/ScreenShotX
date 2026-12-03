@@ -93,6 +93,15 @@ public sealed class Settings
     public Dictionary<string, string> HotCorners { get; set; } = new(StringComparer.Ordinal);
     public bool HotCornersEnabled { get; set; } = true;
     public bool CheckForUpdates { get; set; } = true;
+    /// <summary>Windows: a press of the Windows key on its own does nothing while a capture is open.</summary>
+    public bool BlockWinKey { get; set; }
+    /// <summary>Windows: programs (file names such as "app.exe") whose windows are not offered as a region.</summary>
+    public List<string> DetectExcludeProcesses { get; set; } = [];
+    /// <summary>Windows: programs whose interface elements are found without asking the program itself.</summary>
+    public List<string> DetectConservativeProcesses { get; set; } = [];
+
+    /// <summary>The keys that hold a list of texts; the preferences window shows each as one line.</summary>
+    private static readonly string[] TextLists = ["colorFormats", "detectExcludeProcesses", "detectConservativeProcesses"];
 
     private static readonly JsonDocumentOptions ReadOptions = new()
     {
@@ -176,6 +185,9 @@ public sealed class Settings
         s.HotCorners = Texts(file, "hotCorners");
         s.HotCornersEnabled = Bool(file, "hotCornersEnabled", s.HotCornersEnabled);
         s.CheckForUpdates = Bool(file, "checkForUpdates", s.CheckForUpdates);
+        s.BlockWinKey = Bool(file, "blockWinKey", s.BlockWinKey);
+        s.DetectExcludeProcesses = Strings(file, "detectExcludeProcesses", s.DetectExcludeProcesses);
+        s.DetectConservativeProcesses = Strings(file, "detectConservativeProcesses", s.DetectConservativeProcesses);
 
         if (file["hotkeys"] is JsonObject hotkeys)
         {
@@ -283,6 +295,9 @@ public sealed class Settings
         ["hotCorners"] = new JsonObject(HotCorners.Select(c => KeyValuePair.Create(c.Key, (JsonNode?)c.Value))),
         ["hotCornersEnabled"] = HotCornersEnabled,
         ["checkForUpdates"] = CheckForUpdates,
+        ["blockWinKey"] = BlockWinKey,
+        ["detectExcludeProcesses"] = new JsonArray([.. DetectExcludeProcesses.Select(f => (JsonNode?)f)]),
+        ["detectConservativeProcesses"] = new JsonArray([.. DetectConservativeProcesses.Select(f => (JsonNode?)f)]),
     };
 
     // ---- Access by key, for the preferences window ----
@@ -299,6 +314,9 @@ public sealed class Settings
             return HotkeySettings.Actions.Contains(key[HotkeyPrefix.Length..]) ? Hotkeys[key[HotkeyPrefix.Length..]] : null;
         if (key.StartsWith(CornerPrefix, StringComparison.Ordinal))
             return HotCorners.GetValueOrDefault(key[CornerPrefix.Length..], "");
+        // A list of texts is shown, and typed, as one line with commas (see With).
+        if (TextLists.Contains(key) && Values()[key] is JsonArray list)
+            return string.Join(", ", list.Select(item => item!.GetValue<string>()));
         return Values()[key]?.DeepClone();
     }
 
@@ -326,6 +344,9 @@ public sealed class Settings
                 else
                     Child("hotCorners").Remove(key[CornerPrefix.Length..]);
             }
+            // A list of texts typed as one line (see Value) goes back into the file as a list.
+            else if (TextLists.Contains(key) && value is JsonValue line && line.GetValueKind() == JsonValueKind.String)
+                file[key] = new JsonArray([.. line.GetValue<string>().Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(t => (JsonNode?)t)]);
             else file[key] = value?.DeepClone();
         }
         return FromJson(file.ToJsonString());

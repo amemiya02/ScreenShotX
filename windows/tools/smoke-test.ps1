@@ -95,7 +95,7 @@ $editorSource = Join-Path $PSScriptRoot '..\src\ScreenShotX.App\Capture\Annotati
 $script:ToolbarButtons = if ((Test-Path $editorSource) -and ((Get-Content $editorSource -Raw) -match '(?s)enum ToolbarButton\s*\{(.*?)\}')) {
     @($Matches[1] -split ',' | ForEach-Object { ($_ -replace '//.*', '').Trim() } | Where-Object { $_ })
 } else {
-    @('Rectangle', 'Ellipse', 'Line', 'Arrow', 'Pen', 'Marker', 'Mosaic', 'Blur', 'Text', 'Number', 'Eraser', 'Undo', 'Redo', 'Cancel', 'Pin', 'Save', 'Copy')
+    @('Rectangle', 'Ellipse', 'Line', 'Arrow', 'Pen', 'Marker', 'Mosaic', 'Blur', 'Text', 'Number', 'Eraser', 'Undo', 'Redo', 'Cancel', 'Ocr', 'Pin', 'Save', 'Copy')
 }
 # Centre of a toolbar button for a selection whose bottom-right corner (exclusive) is at x, y, at
 # 100 % scale. As in ToolbarLayout.Compute: one row right-aligned under the selection, buttons of
@@ -110,7 +110,7 @@ function Drag([int]$x0, [int]$y0, [int]$x1, [int]$y1) { [In]::Move($x0, $y0); St
 
 Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $Dir | Out-Null
 $global:ObsDir = $Dir
-'{ "version": 1, "hotkeys": { "capture": "Mod+Alt+Shift+F9", "pin": "Mod+Alt+Shift+F10", "togglePins": "Mod+Alt+Shift+F11", "captureAndCopy": "", "customCapture": "", "switchGroup": "" }, "checkForUpdates": false }' | Set-Content "$Dir\settings.json"
+'{ "version": 1, "hotkeys": { "capture": "Mod+Alt+Shift+F9", "pin": "Mod+Alt+Shift+F10", "togglePins": "Mod+Alt+Shift+F11", "captureAndCopy": "", "customCapture": "", "switchGroup": "" }, "checkForUpdates": false, "blockWinKey": true, "quickSaveFolder": "QUICK", "quickSaveNotification": false }'.Replace('QUICK', "$Dir\quick".Replace('\', '\\')) | Set-Content "$Dir\settings.json"
 $log = "$env:APPDATA\ScreenShotX\logs\screenshotx.log"
 $logStart = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
 function NewLog { Get-Content $log | Select-Object -Skip $logStart }
@@ -186,10 +186,11 @@ try {
         Start-Sleep -Milliseconds 150
         if (OursInFront) { [In]::Key(0x74) }
         Check 'F5 refreshes and the capture UI is back in front' (Wait { (OverlayUp) -and (OursInFront) -and [bool](NewLog | Select-String 'Capture refreshed') })
-        # P opens the region presets; the last item saves the current size under a name typed in a box.
+        # P opens the region presets; the third item from the bottom (above typing a size and the
+        # proportions) saves the current size under a name typed in a box.
         if (OursInFront) { [In]::KeyNoScan(0x50) }
         Check 'P opens the region preset menu' (Wait { [W]::VisibleCount('#32768') -gt 0 })
-        [In]::Key(0x26); Start-Sleep -Milliseconds 80; [In]::Key(0x0D)
+        1..3 | ForEach-Object { [In]::Key(0x26); Start-Sleep -Milliseconds 80 }; [In]::Key(0x0D)
         Check 'saving a preset asks for its name' (Wait { [W]::HasChild('ScreenShotX.Overlay', 'Edit') })
         [In]::Key(0x0D)
         Check 'Enter saves it to the settings' (Wait { (Get-Content "$Dir\settings.json" -Raw) -match '"name":\s*"401 × 301"' })
@@ -211,6 +212,61 @@ try {
         if (OursInFront) { [In]::Key(0x1B) }
         Check 'a second Esc right after does' (Wait { -not (OverlayUp) })
     } else { Check 'the whiteboard command opens the whiteboard' $false ([W]::ForegroundClass()) }
+
+    # 4c. The whiteboard in another colour, on the pointer's screen only.
+    [In]::Move(600, 300)
+    Start-Process $Exe -ArgumentList 'whiteboard', '--color', '203040', '--screen' -Wait
+    if (Wait { (OverlayUp) -and (OursInFront) }) {
+        Start-Sleep -Milliseconds 150
+        Shot 'e2e-whiteboard-colour'
+        $paper = Px 'e2e-whiteboard-colour' 900 300 1
+        Check 'the whiteboard takes a fill colour' ($paper -eq '203040') $paper
+        if (OursInFront) { [In]::Key(0x1B) }; Start-Sleep -Milliseconds 100; if (OursInFront) { [In]::Key(0x1B) }
+        Check 'and is left with Esc twice' (Wait { -not (OverlayUp) })
+    } else { Check 'the whiteboard command takes a colour and a screen' $false ([W]::ForegroundClass()) }
+
+    # 4d. Toolbar labels, the Windows key, a pen stroke picked up with Ctrl, Shift+click on save.
+    if (StartCapture) {
+        Drag 700 400 1100 700
+        $s = ToolbarButtonCentre 'Save' 1101 701
+        # The label appears under the toolbar, whose bottom edge is 8 + 38 px below the selection.
+        [In]::Move(900, 550); Start-Sleep -Milliseconds 150
+        Shot 'e2e-no-tooltip'; $bare = Px 'e2e-no-tooltip' ($s[0] - 40) 765 80
+        [In]::Move($s[0], $s[1]); Start-Sleep -Milliseconds 900
+        Shot 'e2e-tooltip'; $labelled = Px 'e2e-tooltip' ($s[0] - 40) 765 80
+        Check 'resting on a toolbar button shows its label under the toolbar' ((OverlayUp) -and ($labelled -ne $bare))
+
+        # A press of the Windows key on its own must not open the Start menu and take the capture away.
+        if (OursInFront) { [In]::Key(0x5B) }
+        Start-Sleep -Milliseconds 500
+        $kept = (OverlayUp) -and (OursInFront)
+        Check 'the Windows key on its own does nothing during a capture' $kept ([W]::ForegroundClass())
+        if (-not $kept) { [In]::Key(0x1B) }
+    }
+    if (OverlayUp) {
+        $p = ToolbarButtonCentre 'Pen' 1101 701
+        [In]::Move($p[0], $p[1]); Start-Sleep -Milliseconds 80; [In]::LDown(); Start-Sleep -Milliseconds 50; [In]::LUp(); Start-Sleep -Milliseconds 120
+        Drag 760 460 900 460
+        # With Ctrl held the stroke is taken hold of and moved 60 px down; without Ctrl the pen would draw a second one.
+        [In]::Down(0x11); Start-Sleep -Milliseconds 60
+        Drag 800 460 800 520
+        [In]::Up(0x11); Start-Sleep -Milliseconds 120
+        Shot 'e2e-stroke-moved'
+        $was = Px 'e2e-stroke-moved' 850 460 1; $now = Px 'e2e-stroke-moved' 850 520 1
+        Check 'Ctrl picks a pen stroke up and the drag moves it' (($now -eq 'E53935') -and ($was -ne 'E53935')) "$was -> $now"
+
+        # Shift + click on the save button: straight into the quick-save folder, no dialog.
+        [In]::Down(0x10); Start-Sleep -Milliseconds 60
+        [In]::Move($s[0], $s[1]); Start-Sleep -Milliseconds 80; [In]::LDown(); Start-Sleep -Milliseconds 50; [In]::LUp(); Start-Sleep -Milliseconds 80
+        [In]::Up(0x10)
+        Check 'Shift+click on save ends the capture without a dialog' (Wait { -not (OverlayUp) })
+        Check 'and the picture is in the quick-save folder' (Wait { @(Get-ChildItem "$Dir\quick" -File -ErrorAction SilentlyContinue).Count -eq 1 } 3000)
+    }
+
+    # 4e. Text recognition from the command line: runs in the background and reports in the log.
+    Start-Process $Exe -ArgumentList 'capture', '--full', '-o', 'ocr' -Wait
+    Check 'the ocr output target recognizes the captured picture' (Wait { [bool](NewLog | Select-String 'Text recognition: (\d+ characters|no text found)') } 20000)
+    Start-Sleep -Milliseconds 300
 
     # 5. Draw with the rectangle tool by clicking its toolbar button, undo with Ctrl+Z, pin with Ctrl+T.
     if (StartCapture) {

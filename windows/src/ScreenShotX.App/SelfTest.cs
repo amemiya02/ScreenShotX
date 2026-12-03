@@ -231,8 +231,9 @@ internal static unsafe partial class SelfTest
             editor.Deselect();
             Check("six shapes and one text were added", editor.Document.Items.Count == 7, $"{editor.Document.Items.Count}");
 
+            // The mosaic tool is selected: its size is the strength (spec 02 §2.7).
             session.OnWheel(2);
-            Check("wheel changes the stroke width while a tool is selected", editor.StrokeDip == 5f, $"{editor.StrokeDip}");
+            Check("wheel changes the stroke width while a tool is selected", editor.StrokeDip == ToolStyle.DefaultStrength + 2, $"{editor.StrokeDip}");
 
             session.Press(ToolbarButton.Undo);
             Check("undo removes the last annotation", editor.Document.Items.Count == 6);
@@ -578,6 +579,7 @@ internal static unsafe partial class SelfTest
             RunAppSections(directory, Check, report);
             AppSettings.Replace(settingsBeforeAppSections);
             RunCaptureExtras(directory, bounds, selection, report, (name, ok, detail) => Check(name, ok, detail));
+            RunCaptureTools(directory, bounds, selection, testClipboard, report, (name, ok, detail) => Check(name, ok, detail));
         }
         catch (Exception ex)
         {

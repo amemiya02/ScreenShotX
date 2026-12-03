@@ -287,8 +287,8 @@ internal sealed unsafe class AppHost : Win32Window
                 _session.Start(trigger, capture);
                 break;
 
-            case WhiteboardCommand:
-                _session.StartWhiteboard();
+            case WhiteboardCommand whiteboard:
+                _session.StartWhiteboard(whiteboard);
                 break;
 
             case PinCommand { Text: { } text } pin:

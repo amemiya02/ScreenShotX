@@ -141,12 +141,21 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
                     return default;
                 }
                 // Another key while Alt is down: Alt was not pressed on its own.
-                if (msg == PInvoke.WM_SYSKEYDOWN) _session.OnAltCombination();
+                // Alt+C is used; answering it keeps the system from beeping at an unknown menu key.
+                if (msg == PInvoke.WM_SYSKEYDOWN && _session.OnAltCombination(ScanCode(wParam, lParam))) return default;
                 if (msg == PInvoke.WM_KEYUP) _session.OnKeyUp((VIRTUAL_KEY)(ushort)wParam.Value);
                 break;
 
             case PInvoke.WM_TIMER:
                 _session.OnTimer(this, wParam.Value);
+                return default;
+
+            case PInvoke.WM_SYSCHAR:
+                // The character that follows a key used with Alt; nothing here has a menu.
+                return default;
+
+            case CaptureSession.OcrResultMessage:
+                _session.OnOcrResult();
                 return default;
 
             case CaptureSession.ElementResultMessage:
@@ -225,14 +234,15 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
             if (!_session.IsWhiteboard)
             {
                 float scale = Monitor.Scale;
-                float border = OverlayStyle.Px(OverlayStyle.BorderDip, scale);
+                // The width is a setting (spec 05 §5.1), in logical units.
+                float border = OverlayStyle.Px(AppSettings.Current.SelectionBorderWidth, scale);
 
                 // The border sits outside the selection so it never hides selected pixels.
                 _brush->SetColor(Graphics.Color(OverlayStyle.AccentRgb));
                 rt->DrawRectangle(Graphics.Rect(l - border / 2, t - border / 2, r + border / 2, b + border / 2), brush, border, null);
 
                 float threshold = OverlayStyle.HandleHideThresholdDip * scale;
-                if (sel.Width >= threshold && sel.Height >= threshold)
+                if (AppSettings.Current.ShowAnchors && sel.Width >= threshold && sel.Height >= threshold)
                     DrawHandles(l, t, r, b, border, scale);
 
                 DrawSizeLabel(sel);
@@ -244,6 +254,7 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
         DrawKeyTips();
         if (_session.MagnifierVisible) DrawMagnifier(frame);
         DrawMessage();
+        DrawTooltip();
 
         var hr = rt->EndDraw();
         if (hr == HRESULT.D2DERR_RECREATE_TARGET)

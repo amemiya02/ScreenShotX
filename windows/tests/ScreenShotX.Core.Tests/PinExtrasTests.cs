@@ -199,16 +199,16 @@ public class PrintLayoutTests
     public void APictureKeepsItsSizeOnPaper()
     {
         // 192 pixels at 96 to the inch are two inches: 1200 dots on a 600 dpi printer.
-        Assert.Equal(new RectI(1800, 0, 1200, 600), PrintLayout.Fit(192, 96, 96, 4800, 6800, 600, 600));
+        Assert.Equal(new RectI(1800, 3100, 1200, 600), PrintLayout.Fit(192, 96, 96, 4800, 6800, 600, 600));
         // The same picture from a screen at 200 % is one inch wide.
-        Assert.Equal(new RectI(2100, 0, 600, 300), PrintLayout.Fit(192, 96, 192, 4800, 6800, 600, 600));
+        Assert.Equal(new RectI(2100, 3250, 600, 300), PrintLayout.Fit(192, 96, 192, 4800, 6800, 600, 600));
     }
 
     [Fact]
     public void APictureTooLargeForThePageIsMadeSmallerInProportion()
     {
         var wide = PrintLayout.Fit(1920, 1080, 96, 4800, 6800, 600, 600);
-        Assert.Equal(new RectI(0, 0, 4800, 2700), wide);
+        Assert.Equal(new RectI(0, 2050, 4800, 2700), wide);
         var tall = PrintLayout.Fit(500, 4000, 96, 4800, 6800, 600, 600);
         Assert.Equal(6800, tall.Height);
         Assert.Equal(850, tall.Width);
@@ -218,7 +218,7 @@ public class PrintLayoutTests
     [Fact]
     public void APrinterWithDifferentResolutionsAcrossAndDownKeepsTheShape()
     {
-        Assert.Equal(new RectI(900, 0, 600, 300), PrintLayout.Fit(96, 96, 96, 2400, 3000, 600, 300));
+        Assert.Equal(new RectI(900, 1350, 600, 300), PrintLayout.Fit(96, 96, 96, 2400, 3000, 600, 300));
     }
 
     [Fact]
@@ -226,7 +226,7 @@ public class PrintLayoutTests
     {
         Assert.True(PrintLayout.Fit(0, 10, 96, 100, 100, 300, 300).IsEmpty);
         Assert.True(PrintLayout.Fit(10, 10, 96, 0, 100, 300, 300).IsEmpty);
-        Assert.True(PrintLayout.Fit(10, 10, 0, 100, 100, 300, 300).IsEmpty);
+        // Without a known resolution the picture counts as 96 pixels to the inch.
     }
 }
 

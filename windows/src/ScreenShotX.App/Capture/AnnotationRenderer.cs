@@ -18,11 +18,11 @@ internal sealed unsafe class AnnotationRenderer : IDisposable
     public const string TextFont = "Microsoft YaHei UI";
 
     private readonly ID2D1RenderTarget* _target;
-    private readonly Dictionary<(float Size, bool Bold), nint> _formats = new();
-    // The reworked copies of the picture that mosaic, blur and the eraser show: bitmap and the area it covers.
-    private readonly Dictionary<AnnotationKind, (nint Bitmap, RectI Area)> _sources = new();
+    private readonly Dictionary<(string Font, float Size, bool Bold, bool Italic), nint> _formats = new();
+    // The reworked copies of the picture that mosaic, blur and the eraser show: bitmap, the area
+    // it covers, and a brush that paints it in place (made when first needed).
+    private readonly Dictionary<SourceKey, (nint Bitmap, RectI Area, nint Brush)> _sources = new();
     private ID2D1SolidColorBrush* _brush;
-    private ID2D1BitmapBrush* _original;
     private ID2D1StrokeStyle* _round, _dashed, _dotted;
 
     public AnnotationRenderer(ID2D1RenderTarget* target)
@@ -62,7 +62,7 @@ internal sealed unsafe class AnnotationRenderer : IDisposable
     /// blurred for blur, untouched for the eraser.
     /// pixels is a top-down BGRA buffer covering source; only the part inside area is uploaded.
     /// </summary>
-    public void SetSource(AnnotationKind kind, byte[] pixels, RectI source, RectI area)
+    public void SetSource(SourceKey kind, byte[] pixels, RectI source, RectI area)
     {
         ReleaseSource(kind);
         area = area.Intersect(source);
@@ -80,20 +80,27 @@ internal sealed unsafe class AnnotationRenderer : IDisposable
             ID2D1Bitmap* bitmap;
             _target->CreateBitmap(new D2D_SIZE_U { width = (uint)area.Width, height = (uint)area.Height },
                 start, (uint)(source.Width * 4), &props, &bitmap);
-            if (bitmap is not null) _sources[kind] = ((nint)bitmap, area);
+            if (bitmap is not null) _sources[kind] = ((nint)bitmap, area, 0);
         }
     }
 
-    public bool HasSource(AnnotationKind kind) => _sources.ContainsKey(kind);
+    public bool HasSource(SourceKey kind) => _sources.ContainsKey(kind);
+
+    /// <summary>Lets go of the copies that no annotation shows any more.</summary>
+    public void KeepSources(IReadOnlyCollection<SourceKey> needed)
+    {
+        foreach (var key in _sources.Keys.ToArray())
+            if (!needed.Contains(key)) ReleaseSource(key);
+    }
 
     /// <summary>Size of a text annotation as it is drawn, for picking it up again.</summary>
-    public static (float Width, float Height) MeasureText(string? text, float fontSize)
+    public static (float Width, float Height) MeasureText(Annotation a)
     {
-        if (string.IsNullOrEmpty(text)) return default;
-        var format = CreateFormat(fontSize, bold: false);
+        if (string.IsNullOrEmpty(a.Text)) return default;
+        var format = CreateFormat(a.FontName, a.FontSize, a.Bold, a.Italic);
         IDWriteTextLayout* layout;
-        fixed (char* t = text)
-            Graphics.DWrite->CreateTextLayout(t, (uint)text.Length, format, 8192, 8192, &layout);
+        fixed (char* t = a.Text)
+            Graphics.DWrite->CreateTextLayout(t, (uint)a.Text.Length, format, 8192, 8192, &layout);
         format->Release();
         if (layout is null) return default;
         layout->GetMetrics(out var metrics);
@@ -182,35 +189,65 @@ internal sealed unsafe class AnnotationRenderer : IDisposable
                 DrawArrow(a, width);
                 break;
 
-            case AnnotationKind.Pen or AnnotationKind.Marker:
-                DrawStroke(a.Points, brush, width, StyleOf(a));
+            case AnnotationKind.Pen:
+                DrawStroke(a.Points, brush, width, StyleOf(a), smooth: true);
                 break;
 
-            case AnnotationKind.Eraser:
-                if (OriginalBrush() is var original && original is not null)
-                    DrawStroke(a.Points, (ID2D1Brush*)original, width, _round);
+            case AnnotationKind.Marker when AnnotationGeometry.IsStroke(a):
+                // A marker kept straight with Shift has two points and stays straight.
+                DrawStroke(a.Points, brush, width, _round, smooth: true);
                 break;
 
-            case AnnotationKind.Mosaic or AnnotationKind.Blur:
+            case AnnotationKind.Marker:
             {
-                if (!_sources.TryGetValue(a.Kind, out var source)) break;
+                var (l, t, r, b) = a.Box();
+                rt->FillRectangle(Graphics.Rect(l, t, r, b), brush);
+                break;
+            }
+            case AnnotationKind.Eraser or AnnotationKind.Mosaic or AnnotationKind.Blur:
+            {
+                if (SourceKey.Of(a) is not { } key || !_sources.TryGetValue(key, out var source)) break;
+                if (AnnotationGeometry.IsStroke(a))
+                {
+                    if (SourceBrush(key) is var paint && paint is not null) DrawStroke(a.Points, (ID2D1Brush*)paint, width, _round, smooth: true);
+                    break;
+                }
                 var (l, t, r, b) = a.Box();
                 // Whole pixels only, and only where the reworked copy exists.
                 var area = RectI.FromEdges((int)MathF.Round(l), (int)MathF.Round(t), (int)MathF.Round(r), (int)MathF.Round(b)).Intersect(source.Area);
                 if (area.IsEmpty) break;
                 var dest = Graphics.Rect(area.Left, area.Top, area.Right, area.Bottom);
                 var src = Graphics.Rect(area.Left - source.Area.Left, area.Top - source.Area.Top, area.Right - source.Area.Left, area.Bottom - source.Area.Top);
+                rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_ALIASED);
                 rt->DrawBitmap((ID2D1Bitmap*)source.Bitmap, &dest, 1f, D2D1_BITMAP_INTERPOLATION_MODE.D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &src);
+                rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                 break;
             }
             case AnnotationKind.Text when !string.IsNullOrEmpty(a.Text):
             {
-                var format = Format(a.FontSize, bold: false);
+                var format = Format(a.FontName, a.FontSize, a.Bold, a.Italic);
                 var origin = a.Points[0];
-                var layoutRect = Graphics.Rect(origin.X, origin.Y, origin.X + 8192, origin.Y + 8192);
                 fixed (char* text = a.Text)
+                {
+                    if (a.Outline)
+                    {
+                        // The letters once more all around, in the colour that stands out against them.
+                        double luminance = 0.299 * ((a.Color >> 16) & 0xFF) + 0.587 * ((a.Color >> 8) & 0xFF) + 0.114 * (a.Color & 0xFF);
+                        _brush->SetColor(Graphics.Color(luminance > 140 ? 0x000000u : 0xFFFFFFu, a.Opacity));
+                        float d = MathF.Max(1f, MathF.Round(a.FontSize / 14f));
+                        for (int i = 0; i < 8; i++)
+                        {
+                            float ox = origin.X + OutlineX[i] * d, oy = origin.Y + OutlineY[i] * d;
+                            var around = Graphics.Rect(ox, oy, ox + 8192, oy + 8192);
+                            rt->DrawText(text, (uint)a.Text.Length, format, &around, brush,
+                                D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE.DWRITE_MEASURING_MODE_NATURAL);
+                        }
+                        _brush->SetColor(Graphics.Color(a.Color, a.Opacity));
+                    }
+                    var layoutRect = Graphics.Rect(origin.X, origin.Y, origin.X + 8192, origin.Y + 8192);
                     rt->DrawText(text, (uint)a.Text.Length, format, &layoutRect, brush,
                         D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE.DWRITE_MEASURING_MODE_NATURAL);
+                }
                 break;
             }
             case AnnotationKind.Number when !string.IsNullOrEmpty(a.Text):
@@ -218,6 +255,8 @@ internal sealed unsafe class AnnotationRenderer : IDisposable
                 break;
         }
     }
+
+    private static readonly float[] OutlineX = [-1, 0, 1, -1, 1, -1, 0, 1], OutlineY = [-1, -1, -1, 0, 0, 1, 1, 1];
 
     /// <summary>A step number: a filled circle with the number in it, white or, on a light circle, black.</summary>
     private void DrawNumber(Annotation a)
@@ -229,7 +268,7 @@ internal sealed unsafe class AnnotationRenderer : IDisposable
         _target->FillEllipse(&circle, brush);
 
         string text = a.Text!;
-        var format = Format(MathF.Round(radius * (text.Length > 2 ? 0.85f : 1.15f)), bold: true);
+        var format = Format(null, MathF.Round(radius * (text.Length > 2 ? 0.85f : 1.15f)), bold: true, italic: false);
         IDWriteTextLayout* layout;
         fixed (char* t = text)
             Graphics.DWrite->CreateTextLayout(t, (uint)text.Length, format, 4096, 4096, &layout);
@@ -281,7 +320,8 @@ internal sealed unsafe class AnnotationRenderer : IDisposable
         path->Release();
     }
 
-    private void DrawStroke(IReadOnlyList<PointF2> points, ID2D1Brush* brush, float width, ID2D1StrokeStyle* style)
+    /// <param name="smooth">Draw a curve through the points instead of straight pieces (spec 02 §2.2).</param>
+    private void DrawStroke(IReadOnlyList<PointF2> points, ID2D1Brush* brush, float width, ID2D1StrokeStyle* style, bool smooth = false)
     {
         if (points.Count == 1)
         {
@@ -290,7 +330,28 @@ internal sealed unsafe class AnnotationRenderer : IDisposable
             _target->FillEllipse(&dot, brush);
             return;
         }
-        DrawPath(points, points.Count, null, brush, width, style);
+        if (!smooth || points.Count < 3)
+        {
+            DrawPath(points, points.Count, null, brush, width, style);
+            return;
+        }
+        // The data keeps every point; only the drawing leaves out the jitter of a slow hand.
+        var thinned = StrokeSmoothing.Thin(points, 2f);
+        ID2D1PathGeometry* path;
+        Graphics.D2D->CreatePathGeometry(&path);
+        ID2D1GeometrySink* sink;
+        path->Open(&sink);
+        sink->BeginFigure(P(thinned[0]), D2D1_FIGURE_BEGIN.D2D1_FIGURE_BEGIN_HOLLOW);
+        foreach (var (control, end) in StrokeSmoothing.Curve(thinned))
+        {
+            var piece = new D2D1_QUADRATIC_BEZIER_SEGMENT { point1 = P(control), point2 = P(end) };
+            sink->AddQuadraticBezier(&piece);
+        }
+        sink->EndFigure(D2D1_FIGURE_END.D2D1_FIGURE_END_OPEN);
+        sink->Close();
+        sink->Release();
+        _target->DrawGeometry((ID2D1Geometry*)path, brush, width, style);
+        path->Release();
     }
 
     /// <summary>An open path through the first count points, then on to last if one is given.</summary>
@@ -311,11 +372,11 @@ internal sealed unsafe class AnnotationRenderer : IDisposable
         path->Release();
     }
 
-    /// <summary>A brush that paints the unannotated picture, in place; null while the picture has not been supplied.</summary>
-    private ID2D1BitmapBrush* OriginalBrush()
+    /// <summary>A brush that paints a reworked copy of the picture, in place; null while that copy has not been supplied.</summary>
+    private ID2D1BitmapBrush* SourceBrush(SourceKey key)
     {
-        if (_original is not null) return _original;
-        if (!_sources.TryGetValue(AnnotationKind.Eraser, out var source)) return null;
+        if (!_sources.TryGetValue(key, out var source)) return null;
+        if (source.Brush != 0) return (ID2D1BitmapBrush*)source.Brush;
         var bitmapProps = new D2D1_BITMAP_BRUSH_PROPERTIES
         {
             extendModeX = D2D1_EXTEND_MODE.D2D1_EXTEND_MODE_CLAMP,
@@ -326,26 +387,29 @@ internal sealed unsafe class AnnotationRenderer : IDisposable
         var brushProps = new D2D1_BRUSH_PROPERTIES { opacity = 1f, transform = Translation(source.Area.Left, source.Area.Top) };
         ID2D1BitmapBrush* created;
         _target->CreateBitmapBrush((ID2D1Bitmap*)source.Bitmap, &bitmapProps, &brushProps, &created);
-        _original = created;
-        return _original;
+        _sources[key] = (source.Bitmap, source.Area, (nint)created);
+        return created;
     }
 
-    private IDWriteTextFormat* Format(float size, bool bold)
+    private IDWriteTextFormat* Format(string? font, float size, bool bold, bool italic)
     {
         size = MathF.Max(1f, size);
-        if (!_formats.TryGetValue((size, bold), out nint format))
+        var key = (font ?? "", size, bold, italic);
+        if (!_formats.TryGetValue(key, out nint format))
         {
-            format = (nint)CreateFormat(size, bold);
-            _formats[(size, bold)] = format;
+            format = (nint)CreateFormat(font, size, bold, italic);
+            _formats[key] = format;
         }
         return (IDWriteTextFormat*)format;
     }
 
-    private static IDWriteTextFormat* CreateFormat(float size, bool bold)
+    private static IDWriteTextFormat* CreateFormat(string? font, float size, bool bold, bool italic)
     {
-        IDWriteTextFormat* created;
-        Graphics.DWrite->CreateTextFormat(TextFont, null,
-            bold ? DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE.DWRITE_FONT_STYLE_NORMAL,
+        IDWriteTextFormat* created = null;
+        var weight = bold ? DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_NORMAL;
+        var style = italic ? DWRITE_FONT_STYLE.DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE.DWRITE_FONT_STYLE_NORMAL;
+        // A font that is not installed is replaced by the system, not refused.
+        Graphics.DWrite->CreateTextFormat(string.IsNullOrWhiteSpace(font) ? TextFont : font, null, weight, style,
             DWRITE_FONT_STRETCH.DWRITE_FONT_STRETCH_NORMAL, MathF.Max(1f, size), "", &created);
         created->SetWordWrapping(DWRITE_WORD_WRAPPING.DWRITE_WORD_WRAPPING_NO_WRAP);
         return created;
@@ -353,14 +417,11 @@ internal sealed unsafe class AnnotationRenderer : IDisposable
 
     private static D2D_POINT_2F P(PointF2 p) => new() { x = p.X, y = p.Y };
 
-    private void ReleaseSource(AnnotationKind kind)
+    private void ReleaseSource(SourceKey kind)
     {
-        if (kind == AnnotationKind.Eraser && _original is not null)
-        {
-            _original->Release();
-            _original = null;
-        }
-        if (_sources.Remove(kind, out var source)) ((ID2D1Bitmap*)source.Bitmap)->Release();
+        if (!_sources.Remove(kind, out var source)) return;
+        if (source.Brush != 0) ((ID2D1BitmapBrush*)source.Brush)->Release();
+        ((ID2D1Bitmap*)source.Bitmap)->Release();
     }
 
     public void Dispose()

@@ -112,23 +112,3 @@ public static class Animation
         return frames;
     }
 }
-
-/// <summary>Where a pin's picture goes on a printed page (spec 03 §3.9).</summary>
-public static class PrintLayout
-{
-    /// <summary>
-    /// The picture's place on the page, in the printer's dots, from the top-left corner of the
-    /// printable area: as large as it is on a screen at 100 % (96 pixels to the inch times the
-    /// pin's scale factor), made smaller when it would not fit, never larger; centred between
-    /// left and right, at the top.
-    /// </summary>
-    /// <param name="pixelsPerInch">How many of the picture's pixels make an inch on the screen it was pinned on.</param>
-    public static RectI Fit(int imageWidth, int imageHeight, double pixelsPerInch, int pageWidth, int pageHeight, int dotsPerInchX, int dotsPerInchY)
-    {
-        if (imageWidth < 1 || imageHeight < 1 || pageWidth < 1 || pageHeight < 1 || pixelsPerInch <= 0) return default;
-        double width = imageWidth / pixelsPerInch * dotsPerInchX, height = imageHeight / pixelsPerInch * dotsPerInchY;
-        double shrink = Math.Min(1, Math.Min(pageWidth / width, pageHeight / height));
-        int w = Math.Clamp((int)Math.Round(width * shrink), 1, pageWidth), h = Math.Clamp((int)Math.Round(height * shrink), 1, pageHeight);
-        return new RectI((pageWidth - w) / 2, 0, w, h);
-    }
-}

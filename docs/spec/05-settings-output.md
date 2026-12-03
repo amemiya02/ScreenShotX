@@ -154,6 +154,8 @@ On macOS the Control page has three sub-pages: Global Hotkeys (defaults in 04, 4
 
 [decision] Windows: the sound for `playSoundOnCopy` and `playSoundOnQuickSave` is the system's default sound, as the user has set it up in the system's sound settings (no sound when that is "none"). No sound file is shipped. The key `soundFile` (default `""`) can name a `.wav` file to play instead; `~/` is the user's home folder. A file that is missing, is not a `.wav` file or is not on this computer (a network path) is ignored and the system's sound is played. The other platform ignores the key and keeps it when it rewrites the file. `playSoundOnCopy` covers a capture copied to the clipboard, not an image copied from a pin. After a quick save (from a capture or a pin) the notification shows the saved path, and clicking it shows the file in its folder; a quick save that fails is always reported, whatever `quickSaveNotification` says.
 
+[decision] Windows: setting keys added for the capture screen, with their defaults: `blockWinKey` `false` (a press of the Windows key on its own does nothing while a capture is open), `detectExcludeProcesses` `[]` and `detectConservativeProcesses` `[]` (lists of program file names such as `"app.exe"`; 01 section 1.13). `confirmOnEscape`, `showAnchors`, `selectionBorderWidth` and `colorFormats` are honored as 01 section 1.13 describes. In the preferences window a list of texts is one line, its entries separated by commas.
+
 [decision] ScreenShotX uses a versioned JSON config file with the same schema on both platforms. On macOS it lives in `~/Library/Application Support/ScreenShotX/`, on Windows in `%APPDATA%\ScreenShotX\`; a portable mode (config in the program folder) is an option on Windows.
 
 ## 5.3 File output

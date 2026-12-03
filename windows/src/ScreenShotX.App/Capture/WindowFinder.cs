@@ -47,6 +47,28 @@ internal sealed unsafe class WindowFinder
     }
 
     /// <summary>
+    /// Takes the windows of the listed programs out (setting <c>detectExcludeProcesses</c>): they
+    /// are not offered as a region, and what is behind them is. Returns how many were removed.
+    /// </summary>
+    public int Exclude(IReadOnlyCollection<string> programs)
+    {
+        if (programs.Count == 0) return 0;
+        int removed = 0;
+        // The same program usually owns several windows; ask once for each process.
+        var known = new Dictionary<HWND, bool>();
+        for (int i = _windows.Count - 1; i >= 0; i--)
+        {
+            if (!known.TryGetValue(_handles[i], out bool excluded))
+                known[_handles[i]] = excluded = ProcessList.Contains(programs, ElementFinder.ProcessName(_handles[i]));
+            if (!excluded) continue;
+            _windows.RemoveAt(i);
+            _handles.RemoveAt(i);
+            removed++;
+        }
+        return removed;
+    }
+
+    /// <summary>
     /// The visible bounds of the frontmost window containing the point, limited to the monitor
     /// the point is on: a window spanning several screens is offered one screen at a time.
     /// </summary>

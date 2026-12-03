@@ -648,11 +648,11 @@ internal static unsafe partial class SelfTest
                 PInvoke.GdiFlush();
                 byte* p = page.Pixels;
                 static int In(int x, int y) => (y * 800 + x) * 4;
-                Check("a printed pin keeps its size on paper and sits at the top, in the middle", area == new RectI(300, 0, 200, 100)
-                    && p[In(400, 50)] == 0xF9 && p[In(400, 50) + 1] == 0x7F && p[In(400, 50) + 2] == 0x2D && p[In(290, 50)] == 255 && p[In(400, 110) + 1] == 255,
-                    $"{area}, {p[In(400, 50) + 2]:X2}{p[In(400, 50) + 1]:X2}{p[In(400, 50)]:X2}");
+                Check("a printed pin keeps its size on paper and sits in the middle of the page", area == new RectI(300, 250, 200, 100)
+                    && p[In(400, 300)] == 0xF9 && p[In(400, 300) + 1] == 0x7F && p[In(400, 300) + 2] == 0x2D && p[In(290, 300)] == 255 && p[In(400, 360) + 1] == 255,
+                    $"{area}, {p[In(400, 300) + 2]:X2}{p[In(400, 300) + 1]:X2}{p[In(400, 300)]:X2}");
                 var small = PinPrinter.Draw(page.DC, 150, 600, 192, 192, Solid(100, 50, 0x2D7FF9), 100, 50, 1f);
-                Check("and is made smaller, in proportion, for a page it does not fit", small == new RectI(0, 0, 150, 75), $"{small}");
+                Check("and is made smaller, in proportion, for a page it does not fit", small == new RectI(0, 262, 150, 75), $"{small}");
             }
 
             // ---- One virtual desktop ----

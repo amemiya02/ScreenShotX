@@ -45,7 +45,12 @@ public static class AnnotationJson
             {
                 ["id"] = a.Uuid,
                 ["tool"] = ToolName(a.Kind),
-                ["style"] = WriteStyle(a.Color, a.Opacity, a.StrokeWidth, a.FontSize, a.Strength, a.Line, a.Filled, a.CornerRadius),
+                ["style"] = WriteStyle(new ToolStyle
+                {
+                    Color = a.Color, Opacity = a.Opacity, LineWidth = a.StrokeWidth, FontSize = a.FontSize, Strength = a.Strength,
+                    Line = a.Line, Filled = a.Filled, CornerRadius = a.CornerRadius, Form = AnnotationGeometry.Normalize(a.Kind, a.Form),
+                    Bold = a.Bold, Italic = a.Italic, Outline = a.Outline, FontName = a.FontName,
+                }),
                 ["points"] = points,
             };
             if (a.Text is not null) item["text"] = a.Text;
@@ -77,9 +82,11 @@ public static class AnnotationJson
             foreach (var point in pointList)
                 if (point is JsonArray { Count: >= 2 } pair && Float(pair[0]) is { } x && Float(pair[1]) is { } y)
                     points.Add(new PointF2(x + origin.X, y + origin.Y));
-            if (points.Count == 0 || (AnnotationGeometry.IsBox(kind) || kind is AnnotationKind.Line or AnnotationKind.Arrow) && points.Count < 2) continue;
-
             var style = ReadStyle(item["style"] as JsonObject, ToolStyle.Default(kind));
+            var form = AnnotationGeometry.Normalize(kind, style.Form);
+            bool twoCorners = AnnotationGeometry.HasForms(kind) ? !AnnotationGeometry.IsStroke(kind, form) : AnnotationGeometry.IsBox(kind);
+            if (points.Count == 0 || (twoCorners || kind is AnnotationKind.Line or AnnotationKind.Arrow) && points.Count < 2) continue;
+
             var annotation = new Annotation
             {
                 Id = 0,
@@ -93,6 +100,11 @@ public static class AnnotationJson
                 Line = style.Line,
                 Filled = style.Filled,
                 CornerRadius = style.CornerRadius,
+                Form = form,
+                Bold = style.Bold,
+                Italic = style.Italic,
+                Outline = style.Outline,
+                FontName = style.FontName,
                 Text = Text(item["text"]),
             };
             if (Text(item["id"]) is { Length: > 0 } id) annotation = annotation with { Uuid = id };
@@ -101,21 +113,26 @@ public static class AnnotationJson
         return result;
     }
 
-    internal static JsonObject WriteStyle(uint color, float opacity, float lineWidth, float fontSize, float strength,
-        LineStyle line, bool filled, float cornerRadius)
+    internal static JsonObject WriteStyle(ToolStyle s)
     {
         var style = new JsonObject
         {
-            ["color"] = new JsonObject { ["red"] = (int)((color >> 16) & 0xFF), ["green"] = (int)((color >> 8) & 0xFF), ["blue"] = (int)(color & 0xFF) },
-            ["opacity"] = Number(opacity),
-            ["lineWidth"] = Number(lineWidth),
+            ["color"] = new JsonObject { ["red"] = (int)((s.Color >> 16) & 0xFF), ["green"] = (int)((s.Color >> 8) & 0xFF), ["blue"] = (int)(s.Color & 0xFF) },
+            ["opacity"] = Number(s.Opacity),
+            ["lineWidth"] = Number(s.LineWidth),
             // The first five keys are always there: a reader may insist on them.
-            ["fontSize"] = Number(fontSize > 0 ? fontSize : ToolStyle.DefaultFontSize),
-            ["strength"] = Number(strength > 0 ? strength : ToolStyle.DefaultStrength),
+            ["fontSize"] = Number(s.FontSize > 0 ? s.FontSize : ToolStyle.DefaultFontSize),
+            ["strength"] = Number(s.Strength > 0 ? s.Strength : ToolStyle.DefaultStrength),
         };
-        if (line != LineStyle.Solid) style["lineStyle"] = line == LineStyle.Dashed ? "dashed" : "dotted";
-        if (filled) style["filled"] = true;
-        if (cornerRadius > 0) style["cornerRadius"] = Number(cornerRadius);
+        // The additions of spec 02 §2.8, each left out at its default.
+        if (s.Line != LineStyle.Solid) style["lineStyle"] = s.Line == LineStyle.Dashed ? "dashed" : "dotted";
+        if (s.Filled) style["filled"] = true;
+        if (s.CornerRadius > 0) style["cornerRadius"] = Number(s.CornerRadius);
+        if (s.Form != AnnotationForm.Auto) style["mode"] = s.Form == AnnotationForm.Stroke ? "brush" : "rectangle";
+        if (s.Bold) style["bold"] = true;
+        if (s.Italic) style["italic"] = true;
+        if (s.Outline) style["outline"] = true;
+        if (!string.IsNullOrWhiteSpace(s.FontName)) style["fontName"] = s.FontName;
         return style;
     }
 
@@ -133,10 +150,17 @@ public static class AnnotationJson
             FontSize = MathF.Max(1f, Float(style["fontSize"]) ?? standard.FontSize),
             Strength = MathF.Max(1f, Float(style["strength"]) ?? standard.Strength),
             Line = Text(style["lineStyle"]) switch { "dashed" => LineStyle.Dashed, "dotted" => LineStyle.Dotted, _ => LineStyle.Solid },
-            Filled = style["filled"] is JsonValue f && f.GetValueKind() == JsonValueKind.True,
+            Filled = True(style["filled"]),
             CornerRadius = MathF.Max(0f, Float(style["cornerRadius"]) ?? 0f),
+            Form = Text(style["mode"]) switch { "brush" => AnnotationForm.Stroke, "rectangle" => AnnotationForm.Box, _ => AnnotationForm.Auto },
+            Bold = True(style["bold"]),
+            Italic = True(style["italic"]),
+            Outline = True(style["outline"]),
+            FontName = Text(style["fontName"]) is { } font && font.Trim().Length > 0 ? font.Trim() : null,
         };
     }
+
+    private static bool True(JsonNode? node) => node is JsonValue v && v.GetValueKind() == JsonValueKind.True;
 
     // Two decimals are plenty for a pixel position and keep the text short.
     private static JsonNode Number(float value) => JsonValue.Create(Math.Round((double)value, 2));
@@ -154,6 +178,7 @@ public sealed record ToolStyle
     public const uint DefaultColor = 0xE53935;
     public const float DefaultFontSize = 18f, DefaultStrength = 12f;
     public const float MinLineWidth = 1f, MaxLineWidth = 40f, MinFontSize = 8f, MaxFontSize = 96f;
+    public const float MinStrength = 2f, MaxStrength = 60f, MinOpacity = 0.05f;
 
     public uint Color { get; init; } = DefaultColor;
     public float Opacity { get; init; } = 1f;
@@ -163,19 +188,60 @@ public sealed record ToolStyle
     public LineStyle Line { get; init; }
     public bool Filled { get; init; }
     public float CornerRadius { get; init; }
+    /// <summary>Marker, eraser, mosaic, blur: brush or rectangle, when it is not the tool's usual one.</summary>
+    public AnnotationForm Form { get; init; }
+    public bool Bold { get; init; }
+    public bool Italic { get; init; }
+    public bool Outline { get; init; }
+    /// <summary>Text: the font family; null for the standard one.</summary>
+    public string? FontName { get; init; }
 
     /// <summary>What a tool starts with before the user changes anything (spec 02 §2.7).</summary>
     public static ToolStyle Default(AnnotationKind kind) => kind switch
     {
         AnnotationKind.Marker => new ToolStyle { Color = 0xFDD835, Opacity = 0.4f, LineWidth = 16f },
-        AnnotationKind.Eraser => new ToolStyle { LineWidth = 16f },
+        // The width counts in brush mode only.
+        AnnotationKind.Eraser or AnnotationKind.Mosaic or AnnotationKind.Blur => new ToolStyle { LineWidth = 16f },
         _ => new ToolStyle(),
     };
 
-    /// <summary>The size the wheel and the size keys change: the font size for text, else the stroke width.</summary>
-    public ToolStyle WithSizeStep(AnnotationKind kind, int steps) => kind == AnnotationKind.Text
-        ? this with { FontSize = Math.Clamp(FontSize + steps, MinFontSize, MaxFontSize) }
-        : this with { LineWidth = Math.Clamp(LineWidth + steps, MinLineWidth, MaxLineWidth) };
+    /// <summary>What the size on the toolbar means for a tool in this style (spec 02 §2.7).</summary>
+    public static SizeKind SizeOf(AnnotationKind kind, AnnotationForm form) => kind switch
+    {
+        AnnotationKind.Text => SizeKind.FontSize,
+        // A rectangle of mosaic or blur has no line: its size is the strength.
+        AnnotationKind.Mosaic or AnnotationKind.Blur when !AnnotationGeometry.IsStroke(kind, form) => SizeKind.Strength,
+        _ => SizeKind.LineWidth,
+    };
+
+    /// <summary>The value of the size the wheel and the size keys change.</summary>
+    public float Size(AnnotationKind kind) => SizeOf(kind, Form) switch
+    {
+        SizeKind.FontSize => FontSize,
+        SizeKind.Strength => Strength,
+        _ => LineWidth,
+    };
+
+    /// <summary>The size the wheel and the size keys change: the font size for text, the strength for a rectangle of mosaic or blur, else the stroke width.</summary>
+    public ToolStyle WithSizeStep(AnnotationKind kind, int steps) => SizeOf(kind, Form) switch
+    {
+        SizeKind.FontSize => this with { FontSize = Math.Clamp(FontSize + steps, MinFontSize, MaxFontSize) },
+        SizeKind.Strength => WithStrengthStep(steps),
+        _ => this with { LineWidth = Math.Clamp(LineWidth + steps, MinLineWidth, MaxLineWidth) },
+    };
+
+    public ToolStyle WithStrengthStep(int steps) => this with { Strength = Math.Clamp(Strength + steps, MinStrength, MaxStrength) };
+
+    /// <summary>Opacity moves in steps of 5 % and never reaches nothing at all.</summary>
+    public ToolStyle WithOpacity(float opacity) => this with { Opacity = Math.Clamp(MathF.Round(opacity * 20f) / 20f, MinOpacity, 1f) };
+}
+
+/// <summary>Which number the size control of the toolbar stands for.</summary>
+public enum SizeKind
+{
+    LineWidth,
+    FontSize,
+    Strength,
 }
 
 /// <summary>
@@ -198,7 +264,7 @@ public sealed class ToolStyles
         foreach (var kind in Enum.GetValues<AnnotationKind>())
         {
             if (!_styles.TryGetValue(kind, out var s) || s == ToolStyle.Default(kind)) continue;
-            styles[AnnotationJson.ToolName(kind)] = AnnotationJson.WriteStyle(s.Color, s.Opacity, s.LineWidth, s.FontSize, s.Strength, s.Line, s.Filled, s.CornerRadius);
+            styles[AnnotationJson.ToolName(kind)] = AnnotationJson.WriteStyle(s);
         }
         return new JsonObject { ["version"] = 1, ["styles"] = styles }.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
     }
