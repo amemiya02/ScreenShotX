@@ -2,34 +2,40 @@ namespace ScreenShotX.Core;
 
 /// <summary>
 /// Where the annotation toolbar and its buttons go (spec 02 §2.6): one row of buttons, and a
-/// second row of colour swatches while a tool is selected. Pure geometry; drawing is elsewhere.
+/// second row with colour swatches and the tool's options while a tool is selected. Pure
+/// geometry; drawing is elsewhere.
 /// </summary>
 public sealed class ToolbarLayout
 {
-    private ToolbarLayout(RectI bar, RectI[] buttons, RectI[] swatches)
+    private ToolbarLayout(RectI bar, RectI[] buttons, RectI[] swatches, RectI[] options)
     {
         Bar = bar;
         Buttons = buttons;
         Swatches = swatches;
+        Options = options;
     }
 
-    /// <summary>The whole toolbar including padding and, if present, the swatch row.</summary>
+    /// <summary>The whole toolbar including padding and, if present, the second row.</summary>
     public RectI Bar { get; }
     public RectI[] Buttons { get; }
     public RectI[] Swatches { get; }
+    /// <summary>The cells after the swatches in the second row.</summary>
+    public RectI[] Options { get; }
 
     /// <param name="selection">The selection the toolbar belongs to.</param>
     /// <param name="screen">The monitor the toolbar must stay inside.</param>
     /// <param name="buttonCount">Number of buttons in the first row.</param>
-    /// <param name="swatchCount">Number of colour swatches in the second row; 0 for no second row.</param>
+    /// <param name="swatchCount">Number of colour swatches in the second row.</param>
     /// <param name="button">Side of a button in pixels.</param>
     /// <param name="padding">Space around and between rows in pixels.</param>
     /// <param name="gap">Distance between the selection and the toolbar in pixels.</param>
+    /// <param name="optionCount">Number of option cells after the swatches. No swatches and no options: no second row.</param>
     public static ToolbarLayout Compute(RectI selection, RectI screen, int buttonCount, int swatchCount,
-        int button, int padding, int gap)
+        int button, int padding, int gap, int optionCount = 0)
     {
-        int width = buttonCount * button + padding * 2;
-        int height = button + padding * 2 + (swatchCount > 0 ? button + padding : 0);
+        int second = swatchCount + optionCount;
+        int width = Math.Max(buttonCount, second) * button + padding * 2;
+        int height = button + padding * 2 + (second > 0 ? button + padding : 0);
 
         // Right-aligned under the selection; above it when there is no room below; inside the
         // selection's bottom-right corner when there is no room above either.
@@ -51,10 +57,39 @@ public sealed class ToolbarLayout
         for (int i = 0; i < swatchCount; i++)
             swatches[i] = new RectI(x + padding + i * button, y + padding * 2 + button, button, button);
 
-        return new ToolbarLayout(new RectI(x, y, width, height), buttons, swatches);
+        var options = new RectI[optionCount];
+        for (int i = 0; i < optionCount; i++)
+            options[i] = new RectI(x + padding + (swatchCount + i) * button, y + padding * 2 + button, button, button);
+
+        return new ToolbarLayout(new RectI(x, y, width, height), buttons, swatches, options);
     }
 
     public int ButtonAt(PointI p) => Array.FindIndex(Buttons, r => r.Contains(p));
 
     public int SwatchAt(PointI p) => Array.FindIndex(Swatches, r => r.Contains(p));
+
+    public int OptionAt(PointI p) => Array.FindIndex(Options, r => r.Contains(p));
+}
+
+/// <summary>Where a panel that must keep out of the way goes: the key hints of spec 01 §1.4.</summary>
+public static class PanelPlacement
+{
+    /// <summary>
+    /// The first corner of the screen, starting bottom-left and going round anticlockwise, where a
+    /// panel of this size touches none of the rectangles to avoid; bottom-left when every corner
+    /// is taken.
+    /// </summary>
+    public static RectI Place(RectI screen, int width, int height, int margin, IReadOnlyList<RectI> avoid)
+    {
+        int left = screen.Left + margin, right = screen.Right - margin - width;
+        int top = screen.Top + margin, bottom = screen.Bottom - margin - height;
+        RectI[] corners =
+        [
+            new(left, bottom, width, height), new(right, bottom, width, height),
+            new(right, top, width, height), new(left, top, width, height),
+        ];
+        foreach (var corner in corners)
+            if (avoid.All(r => r.Intersect(corner).IsEmpty)) return corner;
+        return corners[0];
+    }
 }

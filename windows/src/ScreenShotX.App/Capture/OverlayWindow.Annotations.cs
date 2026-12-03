@@ -10,12 +10,14 @@ namespace ScreenShotX.App.Capture;
 internal sealed unsafe partial class OverlayWindow
 {
     private const string IconFont = "Segoe MDL2 Assets";
-    private const int EditInsetX = 4, EditInsetY = 1;
+    internal const int EditInsetX = 4, EditInsetY = 1;
     /// <summary>Sent by the edit box to its capture window when Esc is pressed in it.</summary>
     private const uint EndTextInputMessage = PInvoke.WM_APP + 20;
 
     // The edit control's own window procedure, which ours wraps. The same for every edit box.
     private static nint _editProc;
+    // The edit box that asks for a preset's name, if one is open: there Enter confirms.
+    private static HWND _nameEdit;
 
     private AnnotationRenderer? _annotations;
     private HWND _edit;
@@ -37,6 +39,7 @@ internal sealed unsafe partial class OverlayWindow
             if (editor.Needs(kind) && !_annotations.HasSource(kind))
                 _annotations.SetSource(kind, editor.Source(kind, frame, _session.PrimaryScale), frame.Bounds, Bounds);
         _annotations.Draw(editor.Visible, selection);
+        if (editor.Selected is { } picked) DrawPickedUp(picked);
     }
 
     private void DrawToolbar(RectI selection)
@@ -86,14 +89,8 @@ internal sealed unsafe partial class OverlayWindow
             _brush->SetColor(Graphics.Color(AnnotationEditor.Palette[i]));
             rt->FillRectangle(Graphics.Rect(box.left + inset, box.top + inset, box.right - inset, box.bottom - inset), brush);
         }
-        if (layout.Swatches.Length > 0)
-        {
-            var last = Local(layout.Swatches[^1]);
-            var text = Layout($"{editor.StrokeDip:0} px", OverlayStyle.UiFont, OverlayStyle.LabelFontDip * scale, out _, out float th);
-            _brush->SetColor(Graphics.Color(0xFFFFFF));
-            rt->DrawTextLayout(new D2D_POINT_2F { x = last.right + OverlayStyle.Px(8, scale), y = last.top + (last.bottom - last.top - th) / 2 }, text, brush, D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_NONE);
-            text->Release();
-        }
+        for (int i = 0; i < layout.Options.Length; i++)
+            DrawOption(editor, editor.Options[i], Local(layout.Options[i]), line, scale);
     }
 
     /// <summary>Tool icons are drawn from simple shapes; action icons come from the system icon font.</summary>
@@ -113,6 +110,7 @@ internal sealed unsafe partial class OverlayWindow
             ToolbarButton.Pin => "",
             ToolbarButton.Save => "",
             ToolbarButton.Copy => "",
+            ToolbarButton.Eraser => "\uE75C",
             _ => null,
         };
         if (glyph is not null)
@@ -155,6 +153,16 @@ internal sealed unsafe partial class OverlayWindow
                 rt->FillEllipse(new D2D1_ELLIPSE { point = new D2D_POINT_2F { x = cx, y = cy }, radiusX = (r - l) * 0.22f, radiusY = (r - l) * 0.22f }, brush);
                 rt->DrawEllipse(new D2D1_ELLIPSE { point = new D2D_POINT_2F { x = cx, y = cy }, radiusX = (r - l) * 0.48f, radiusY = (r - l) * 0.48f }, brush, line * 0.6f, null);
                 break;
+            case ToolbarButton.Number:
+            {
+                // A circle with a 1 in it.
+                float radius = (r - l) * 0.56f;
+                rt->DrawEllipse(new D2D1_ELLIPSE { point = new D2D_POINT_2F { x = cx, y = cy }, radiusX = radius, radiusY = radius }, brush, line, null);
+                var one = Layout("1", OverlayStyle.UiFont, MathF.Round(radius * 1.3f), out float ow, out float oh);
+                rt->DrawTextLayout(new D2D_POINT_2F { x = cx - ow / 2, y = cy - oh / 2 }, one, brush, D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_NONE);
+                one->Release();
+                break;
+            }
             case ToolbarButton.Mosaic:
                 rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_ALIASED);
                 float half = MathF.Round((r - l) / 2);
@@ -183,7 +191,8 @@ internal sealed unsafe partial class OverlayWindow
     /// so that input methods (Chinese, Japanese, Korean...) work, with the candidate window in
     /// the right place (spec 02 §2.4).
     /// </summary>
-    public void StartTextInput(PointI p, int fontPx, uint rgb, RectI limit)
+    /// <param name="initial">Text to start with: an existing annotation being typed again.</param>
+    public void StartTextInput(PointI p, int fontPx, uint rgb, RectI limit, string? initial = null)
     {
         EndTextInput();
         _editFontPx = fontPx;
@@ -194,7 +203,7 @@ internal sealed unsafe partial class OverlayWindow
         int height = Math.Max(fontPx * 2, Math.Min(fontPx * 5, limit.Bottom - p.Y));
 
         const uint esMultiline = 0x0004, esAutoVScroll = 0x0040, esAutoHScroll = 0x0080, esWantReturn = 0x1000;
-        _edit = PInvoke.CreateWindowEx(0, "EDIT", "",
+        _edit = PInvoke.CreateWindowEx(0, "EDIT", (initial ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n"),
             WINDOW_STYLE.WS_CHILD | WINDOW_STYLE.WS_VISIBLE | WINDOW_STYLE.WS_BORDER |
             (WINDOW_STYLE)(esMultiline | esAutoVScroll | esAutoHScroll | esWantReturn),
             x, y, width, height, Handle, default, Instance, null);
@@ -207,6 +216,54 @@ internal sealed unsafe partial class OverlayWindow
         delegate* unmanaged[Stdcall]<HWND, uint, WPARAM, LPARAM, LRESULT> hook = &EditHook;
         _editProc = PInvoke.SetWindowLongPtr(_edit, WINDOW_LONG_PTR_INDEX.GWLP_WNDPROC, (nint)hook);
         PInvoke.SendMessage(_edit, PInvoke.WM_SETFONT, (WPARAM)(nuint)_editFont.Value, (LPARAM)1);
+        // The caret goes after what is there already.
+        const uint emSetSel = 0x00B1;
+        if (!string.IsNullOrEmpty(initial)) PInvoke.SendMessage(_edit, emSetSel, (WPARAM)(nuint)(initial.Length * 2), (LPARAM)(initial.Length * 2));
+        PInvoke.SetFocus(_edit);
+    }
+
+    /// <summary>What is in the edit box right now; null while there is none.</summary>
+    public string? TypedText
+    {
+        get
+        {
+            if (_edit.IsNull) return null;
+            int length = PInvoke.GetWindowTextLength(_edit);
+            var buffer = new char[length + 1];
+            fixed (char* p = buffer) return new string(p, 0, PInvoke.GetWindowText(_edit, p, length + 1));
+        }
+    }
+
+    /// <summary>True while the edit box asks for the name of a region preset instead of an annotation's text.</summary>
+    public bool IsNameInput { get; private set; }
+
+    /// <summary>Opens a one-line box at p for naming a region preset. Enter confirms, Esc gives up.</summary>
+    public void StartNameInput(PointI p, string initial)
+    {
+        EndTextInput();
+        float scale = Monitor.Scale;
+        _editFontPx = OverlayStyle.Px(13f, scale);
+        _editColor = 0x000000;
+        int width = OverlayStyle.Px(220f, scale), height = _editFontPx + OverlayStyle.Px(10f, scale);
+        int x = Math.Clamp(p.X - Bounds.Left, 0, Math.Max(0, Bounds.Width - width)), y = Math.Clamp(p.Y - Bounds.Top, 0, Math.Max(0, Bounds.Height - height));
+
+        const uint esAutoHScroll = 0x0080;
+        _edit = PInvoke.CreateWindowEx(0, "EDIT", initial,
+            WINDOW_STYLE.WS_CHILD | WINDOW_STYLE.WS_VISIBLE | WINDOW_STYLE.WS_BORDER | (WINDOW_STYLE)esAutoHScroll,
+            x, y, width, height, Handle, default, Instance, null);
+        if (_edit.IsNull) return;
+        IsNameInput = true;
+        _nameEdit = _edit;
+
+        _editFont = PInvoke.CreateFont(-_editFontPx, 0, 0, 0, 400, 0, 0, 0,
+            FONT_CHARSET.DEFAULT_CHARSET, FONT_OUTPUT_PRECISION.OUT_DEFAULT_PRECIS, FONT_CLIP_PRECISION.CLIP_DEFAULT_PRECIS,
+            FONT_QUALITY.CLEARTYPE_QUALITY, 0, AnnotationRenderer.TextFont);
+        delegate* unmanaged[Stdcall]<HWND, uint, WPARAM, LPARAM, LRESULT> hook = &EditHook;
+        _editProc = PInvoke.SetWindowLongPtr(_edit, WINDOW_LONG_PTR_INDEX.GWLP_WNDPROC, (nint)hook);
+        PInvoke.SendMessage(_edit, PInvoke.WM_SETFONT, (WPARAM)(nuint)_editFont.Value, (LPARAM)1);
+        // Everything selected, so typing replaces the suggestion.
+        const uint emSetSel = 0x00B1;
+        PInvoke.SendMessage(_edit, emSetSel, 0, (LPARAM)(-1));
         PInvoke.SetFocus(_edit);
     }
 
@@ -214,8 +271,14 @@ internal sealed unsafe partial class OverlayWindow
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static LRESULT EditHook(HWND hwnd, uint msg, WPARAM wParam, LPARAM lParam)
     {
-        const nuint escape = 0x1B;
+        const nuint escape = 0x1B, enter = 0x0D;
         if (msg is PInvoke.WM_KEYDOWN or PInvoke.WM_CHAR && wParam.Value == escape)
+        {
+            if (msg == PInvoke.WM_KEYDOWN) PInvoke.PostMessage(PInvoke.GetParent(hwnd), EndTextInputMessage, 1, default);
+            return default;
+        }
+        // In the one-line box for a preset's name, Enter confirms.
+        if (hwnd == _nameEdit && msg is PInvoke.WM_KEYDOWN or PInvoke.WM_CHAR && wParam.Value == enter)
         {
             if (msg == PInvoke.WM_KEYDOWN) PInvoke.PostMessage(PInvoke.GetParent(hwnd), EndTextInputMessage, default, default);
             return default;
@@ -229,6 +292,8 @@ internal sealed unsafe partial class OverlayWindow
         if (_edit.IsNull) return null;
         var edit = _edit;
         _edit = default;
+        IsNameInput = false;
+        _nameEdit = default;
 
         int length = PInvoke.GetWindowTextLength(edit);
         string text = "";

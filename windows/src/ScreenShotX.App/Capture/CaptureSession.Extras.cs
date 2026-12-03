@@ -83,7 +83,7 @@ internal sealed partial class CaptureSession
     /// <summary>R / Shift+R: the region of an earlier successful capture (spec 01 §1.4).</summary>
     private void ReuseRegion(bool backward)
     {
-        if (Model is not { } model || _editingPin is not null) return;
+        if (Model is not { } model || FixedRegion) return;
         if (Regions.Step(backward, model.Bounds) is not { } region) return;
         model.Select(region);
         InvalidateAll();
@@ -100,8 +100,18 @@ internal sealed partial class CaptureSession
     /// <summary>Alt held down shows the magnifier whatever the state (spec 01 §1.6).</summary>
     public void OnAltKey(bool down)
     {
-        if (!IsActive || _altDown == down) return;
+        if (!IsActive || _altDown == down || _whiteboard) return;
         _altDown = down;
+        if (down)
+        {
+            _altDownAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            _altTap = true;
+        }
+        else if (_altTap && System.Diagnostics.Stopwatch.GetElapsedTime(_altDownAt).TotalMilliseconds < AltTapMilliseconds)
+        {
+            // Pressed and let go on its own: the cross lines (spec 01 §1.6). Held, it is the magnifier.
+            ToggleCrossLines();
+        }
         InvalidateAll();
     }
 
@@ -114,8 +124,9 @@ internal sealed partial class CaptureSession
     /// </summary>
     private void StepHistory(bool older)
     {
-        if (Frame is null || Model is not { } model || _editingPin is not null) return;
+        if (Frame is null || Model is not { } model || FixedRegion) return;
         CommitText();
+        Editor?.FinishPending();
         if (PointerShown) TogglePointer();
 
         int index = _historyIndex;
@@ -134,6 +145,11 @@ internal sealed partial class CaptureSession
             var frame = Capture.Frame.Create(entry.Bounds);
             frame.Draw(pixels, entry.Bounds);
             ShowFrame(frame, entry.Selection, index);
+            // The annotations the capture was made with come back too and can be changed (spec 01 §1.13).
+            if (SnipHistory.LoadAnnotations(entry) is { } stored &&
+                AnnotationJson.Read(stored, new PointF2(entry.Selection.Left, entry.Selection.Top)) is { } annotations)
+                Editor!.Document.Load(annotations);
+            InvalidateAll();
             return;
         }
     }
@@ -146,7 +162,10 @@ internal sealed partial class CaptureSession
         if (index == -1) _liveFrame = null;
         _historyIndex = index;
 
-        Editor = new AnnotationEditor();
+        Editor = NewEditor();
+        _toolbarHidden = false;
+        _elementRect = null;
+        _elementAsked = null;
         if (selection is { } s)
         {
             Model!.Select(s);
@@ -211,7 +230,7 @@ internal sealed partial class CaptureSession
     /// </summary>
     public void TogglePointer()
     {
-        if (Frame is not { } frame || _pointer.IsNull || _editingPin is not null || _historyIndex != -1) return;
+        if (Frame is not { } frame || _pointer.IsNull || FixedRegion || _historyIndex != -1) return;
         if (!SwapPointer(frame)) return;
         Editor?.ForgetSources();
         foreach (var w in _windows) w.Refresh(frame);

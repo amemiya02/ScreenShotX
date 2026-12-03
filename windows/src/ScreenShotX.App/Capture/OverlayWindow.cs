@@ -43,6 +43,8 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
     /// <summary>Uploads this monitor's part of the frozen frame, shows the window and draws the first frame at once.</summary>
     public void Show(Frame frame)
     {
+        // Whatever was made from an earlier frame (F5 shows a new one in place) is out of date.
+        ReleaseAnnotationResources();
         UploadBitmap(frame);
         PInvoke.SetWindowPos(Handle, HWND.HWND_TOPMOST, Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height,
             SET_WINDOW_POS_FLAGS.SWP_SHOWWINDOW | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE);
@@ -138,7 +140,18 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
                     _session.OnAltKey(msg == PInvoke.WM_SYSKEYDOWN);
                     return default;
                 }
+                // Another key while Alt is down: Alt was not pressed on its own.
+                if (msg == PInvoke.WM_SYSKEYDOWN) _session.OnAltCombination();
+                if (msg == PInvoke.WM_KEYUP) _session.OnKeyUp((VIRTUAL_KEY)(ushort)wParam.Value);
                 break;
+
+            case PInvoke.WM_TIMER:
+                _session.OnTimer(this, wParam.Value);
+                return default;
+
+            case CaptureSession.ElementResultMessage:
+                _session.OnElementResult((int)wParam.Value);
+                return default;
 
             case PInvoke.WM_ACTIVATEAPP:
                 if (wParam.Value == 0) _session.OnAppDeactivated();
@@ -152,7 +165,9 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
                 return OnEditColor(wParam);
 
             case EndTextInputMessage:
-                _session.CommitText();
+                // wParam 1 is Esc, which gives up the name of a preset but keeps a text annotation.
+                if (wParam.Value == 1) _session.CancelTextInput();
+                else _session.CommitText();
                 return default;
 
             case PInvoke.WM_CLOSE:
@@ -188,6 +203,7 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
         if (model.Shown is not { } sel)
         {
             rt->FillRectangle(Graphics.Rect(0, 0, w, h), brush);
+            _session.SizeLabel = null;
         }
         else
         {
@@ -205,22 +221,29 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
 
             if (model.Selection is not null) DrawAnnotations(frame, sel);
 
-            float scale = Monitor.Scale;
-            float border = OverlayStyle.Px(OverlayStyle.BorderDip, scale);
+            // The whiteboard is all drawing surface: no frame around it and no size (spec 01 §1.9).
+            if (!_session.IsWhiteboard)
+            {
+                float scale = Monitor.Scale;
+                float border = OverlayStyle.Px(OverlayStyle.BorderDip, scale);
 
-            // The border sits outside the selection so it never hides selected pixels.
-            _brush->SetColor(Graphics.Color(OverlayStyle.AccentRgb));
-            rt->DrawRectangle(Graphics.Rect(l - border / 2, t - border / 2, r + border / 2, b + border / 2), brush, border, null);
+                // The border sits outside the selection so it never hides selected pixels.
+                _brush->SetColor(Graphics.Color(OverlayStyle.AccentRgb));
+                rt->DrawRectangle(Graphics.Rect(l - border / 2, t - border / 2, r + border / 2, b + border / 2), brush, border, null);
 
-            float threshold = OverlayStyle.HandleHideThresholdDip * scale;
-            if (sel.Width >= threshold && sel.Height >= threshold)
-                DrawHandles(l, t, r, b, border, scale);
+                float threshold = OverlayStyle.HandleHideThresholdDip * scale;
+                if (sel.Width >= threshold && sel.Height >= threshold)
+                    DrawHandles(l, t, r, b, border, scale);
 
-            DrawSizeLabel(sel);
+                DrawSizeLabel(sel);
+            }
             DrawToolbar(sel);
         }
 
+        DrawCrossLines();
+        DrawKeyTips();
         if (_session.MagnifierVisible) DrawMagnifier(frame);
+        DrawMessage();
 
         var hr = rt->EndDraw();
         if (hr == HRESULT.D2DERR_RECREATE_TARGET)
@@ -281,6 +304,8 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
         if (y < home.Bounds.Top) y = sel.Bottom + gap;
         if (y + boxH > home.Bounds.Bottom) y = sel.Top + gap;
         x = Math.Clamp(x, home.Bounds.Left, Math.Max(home.Bounds.Left, home.Bounds.Right - boxW));
+        // Every window works out the same place; the key hints keep clear of it and a click on it opens the presets.
+        _session.SizeLabel = new RectI((int)x, (int)y, (int)boxW, (int)boxH);
 
         x -= Bounds.Left;
         y -= Bounds.Top;

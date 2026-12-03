@@ -28,6 +28,12 @@ public sealed class Settings
     public int SelectionBorderWidth { get; set; } = 2;
     public bool ShowAnchors { get; set; } = true;
     public bool ShowKeyTips { get; set; } = true;
+    /// <summary>The full-screen cross lines through the pointer are on when a capture starts.</summary>
+    public bool CrossLinesOnStart { get; set; }
+    /// <summary>The cross lines are never shown, whatever Alt does.</summary>
+    public bool CrossLinesDisabled { get; set; }
+    /// <summary>Named sizes for the selection (spec 01 §1.4).</summary>
+    public List<RegionPreset> RegionPresets { get; set; } = [];
     public int MaxHistoryRecords { get; set; } = 20;
     public int MaxHistoryAreas { get; set; } = 8;
     public bool PlaySoundOnCopy { get; set; }
@@ -98,6 +104,9 @@ public sealed class Settings
         s.SelectionBorderWidth = Int(file, "selectionBorderWidth", s.SelectionBorderWidth, 1, 10);
         s.ShowAnchors = Bool(file, "showAnchors", s.ShowAnchors);
         s.ShowKeyTips = Bool(file, "showKeyTips", s.ShowKeyTips);
+        s.CrossLinesOnStart = Bool(file, "crossLinesOnStart", s.CrossLinesOnStart);
+        s.CrossLinesDisabled = Bool(file, "crossLinesDisabled", s.CrossLinesDisabled);
+        s.RegionPresets = Presets(file, "regionPresets");
         s.MaxHistoryRecords = Int(file, "maxHistoryRecords", s.MaxHistoryRecords, 0, 1000);
         s.MaxHistoryAreas = Int(file, "maxHistoryAreas", s.MaxHistoryAreas, 1, 100);
         s.PlaySoundOnCopy = Bool(file, "playSoundOnCopy", s.PlaySoundOnCopy);
@@ -183,6 +192,9 @@ public sealed class Settings
         ["selectionBorderWidth"] = SelectionBorderWidth,
         ["showAnchors"] = ShowAnchors,
         ["showKeyTips"] = ShowKeyTips,
+        ["crossLinesOnStart"] = CrossLinesOnStart,
+        ["crossLinesDisabled"] = CrossLinesDisabled,
+        ["regionPresets"] = new JsonArray([.. RegionPresets.Select(p => (JsonNode?)new JsonObject { ["name"] = p.Name, ["width"] = p.Width, ["height"] = p.Height })]),
         ["maxHistoryRecords"] = MaxHistoryRecords,
         ["maxHistoryAreas"] = MaxHistoryAreas,
         ["playSoundOnCopy"] = PlaySoundOnCopy,
@@ -241,6 +253,21 @@ public sealed class Settings
         o[key] is JsonArray a
             ? [.. a.OfType<JsonValue>().Where(v => v.GetValueKind() == JsonValueKind.String).Select(v => v.GetValue<string>())]
             : standard;
+
+    /// <summary>Entries without a name or with a size that is not a positive whole number are dropped.</summary>
+    private static List<RegionPreset> Presets(JsonObject o, string key)
+    {
+        var result = new List<RegionPreset>();
+        if (o[key] is not JsonArray list) return result;
+        foreach (var node in list)
+        {
+            if (node is not JsonObject item) continue;
+            string name = String(item, "name", "").Trim();
+            int width = Int(item, "width", 0, 0, RegionPreset.MaxSide), height = Int(item, "height", 0, 0, RegionPreset.MaxSide);
+            if (name.Length > 0 && width > 0 && height > 0) result.Add(new RegionPreset(name, width, height));
+        }
+        return result;
+    }
 
     private static CaptureAction Action(JsonObject o, string key, CaptureAction standard) =>
         String(o, key, "") switch
@@ -311,6 +338,12 @@ public sealed class HotkeySettings
             }
         }
     }
+}
+
+/// <summary>A named size for the selection (spec 01 §1.4, 05 §5.5), in the units the command line uses.</summary>
+public sealed record RegionPreset(string Name, int Width, int Height)
+{
+    public const int MaxSide = 100000;
 }
 
 /// <summary>What Enter, a double click or a middle click does with the selection (spec 05 §5.5).</summary>

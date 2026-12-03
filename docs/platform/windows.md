@@ -20,7 +20,7 @@ What is in use, and why. Where the plan made before there was a Windows machine 
 | Drawing | Direct2D and DirectWrite, called directly | The same renderer draws annotations on screen and into the output image |
 | Image files | WIC for reading and for JPEG / BMP, our own writer for PNG | No dependency beyond the system |
 | Screen capture | GDI `BitBlt` into a DIB, about 13 ms per megapixel | Simple and fast enough: the overlay is ready in about 35 ms (median) on the test machine. Windows.Graphics.Capture or DXGI duplication is the next step when HDR or speed asks for it |
-| Window detection | Win32 enumeration with DWM extended frame bounds | Matches spec 01, section 1.5. UI element detection (UI Automation) is not done |
+| Window detection | Win32 enumeration with DWM extended frame bounds | Matches spec 01, section 1.5. UI elements come from UI Automation, asked on a worker thread |
 | Global hotkeys | `RegisterHotKey` | The standard way |
 | Settings and manifests | System.Text.Json with source generation | Reflection-free, as NativeAOT needs |
 | Distribution | Unpackaged, one exe | `--config PATH` gives a portable setup: all data lives next to that file |
@@ -34,6 +34,11 @@ Things that turned out to matter:
 - The capture and pin windows turn the input method off for themselves, otherwise a Chinese input method swallows the letter shortcuts. The text annotation's edit box keeps it.
 - A multi-line edit control does nothing with Esc; the text box is subclassed so Esc ends typing only.
 - Hiding the capture windows raises a deactivation notice, so the capture state is cleared before the windows are hidden.
+- UI element detection cannot ask the system what is at a point, because the capture windows cover the screen and would be the answer. The window list taken when the screen is frozen keeps the window handles; a worker thread (multithreaded apartment) asks UI Automation for that window's element and walks the control view down to the smallest child containing the point. Calls have a 400 ms time limit (`IUIAutomation2`), a query a budget of 500 ms, only the newest question is answered, the answer comes back as a posted message, and a worker that does not come back within 2 s is abandoned and replaced. The calls go through the interfaces' method tables, because the generated wrappers throw on every failure and failures are ordinary here.
+- F5 hides the capture windows, waits for two compositor passes (`DwmFlush`) and grabs again; deactivation is ignored meanwhile.
+- The eraser is drawn with a bitmap brush of the unannotated frame, so it is the same code on screen and in the output. Mosaic, blur and eraser each get their copy of the frame the first time they are needed.
+- Annotations travel as the JSON of spec 02 section 2.8 (`AnnotationJson` in Core). A capture record is `snips/NNNNNN.png`, `NNNNNN.json` (only when annotated) and `NNNNNN.txt`, written in that order; the text file completes the record. Each tool's style is kept in `toolstyles.json` beside the settings file, as style objects of the same shape with sizes in logical units; that file is private to Windows.
+- The whiteboard is an ordinary capture session over a white frame with a fixed, full selection.
 ## Folder layout
 
 ```
@@ -90,8 +95,8 @@ This milestone deliberately includes the two things most likely to go wrong: mul
 
 ## Not done yet
 
-- Capture: UI element detection (Tab), key hints panel, guide lines, named region presets, moving the selection with Space while dragging, F5 refresh, whiteboard.
-- Annotation: polyline, eraser, sequence numbers, line styles, filled shapes, moving or editing an annotation after it is drawn, the color dialog, the annotation data schema (so annotations are not stored with history or pins).
+- Capture: stepping between parent and child elements with the wheel, quick annotation of an element by right click, the exclusion list and the conservative method for element detection; holding F5 for a continuous refresh; whiteboard fill color, single screen and transparent whiteboard; aspect-ratio and size entry for the selection.
+- Annotation: opacity (the system color dialog has none), strength of mosaic and blur, brush and fill modes for marker / mosaic / blur / eraser, picking up freehand strokes and polylines, resizing with `Shift` + wheel, `Alt+C` color pick, pencil smoothing, text styling, button tooltips. Annotations are stored with capture history but not with pins: what is drawn on a pin becomes part of its image.
 - Pins: groups, HTML rendering, transparency (background mode), drag and drop, multi-select.
 - Other: update check, sounds, hot corners, starting as administrator.
 - Verification on mixed scale factors and with a full-screen foreground program.

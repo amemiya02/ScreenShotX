@@ -104,6 +104,7 @@ The same key means different things in different states. Implement it as a layer
 - Tab: before the selection is set, toggles window / element detection; while annotating, toggles the shape.
 - Space: confirms the area while auto-highlighting; moves the selection while dragging it; otherwise shows / hides the toolbar.
 - Alt: a single press toggles auxiliary lines, and it is also the key that shows the magnifier. How the two coexist [to verify].
+- [decision] Windows: Alt held shows the magnifier; Alt pressed and released on its own within 0.4 s toggles the auxiliary lines (01 section 1.13). `P` opens the region presets, `E` selects the eraser, F5 refreshes, Delete removes the annotation picked up, and the arrow keys move it instead of the selection.
 
 ## 4.4 Command-line interface
 
@@ -237,7 +238,7 @@ Rules:
 - [decision] Only a preset region: the capture screen opens with that region selected. Only output targets: the capture screen opens and the output runs as soon as a selection is confirmed.
 - [decision] Windows: exit code 1 when an instance is running but the command could not be handed to it. `--config` given while an instance is already running is ignored, with a note on the console.
 - [decision] Relative paths in `file:PATH` and `--file` are taken from the caller's working directory, not the running app's.
-- Implemented on macOS only so far: `custom-capture`, `whiteboard`, `restore-pins`, the `group` commands, `check-updates`, and the output targets `ocr` and `print`.
+- `whiteboard` is implemented on both platforms. Implemented on macOS only so far: `custom-capture`, `restore-pins`, the `group` commands, `check-updates`, and the output targets `ocr` and `print`.
 - Not implemented yet on either platform: run an external command, wait for annotation, "only mark as successful", color picking as a command, barcodes from an image file, a blocking option, popping up the tray menu.
 
 Hotkey actions and their setting keys: `capture` (F1), `captureAndCopy` (`Mod+F1`), `customCapture` (Shift+F1), `pin` (F3), `togglePins` (Shift+F3), `switchGroup` (`Mod+F3`), `toggleClickThrough` (unset). [decision]

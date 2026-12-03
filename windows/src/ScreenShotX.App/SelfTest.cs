@@ -14,7 +14,7 @@ namespace ScreenShotX.App;
 ///
 /// It briefly covers the screen, and with <c>--clipboard</c> it overwrites the clipboard.
 /// </summary>
-internal static unsafe class SelfTest
+internal static unsafe partial class SelfTest
 {
     private const int TimingRuns = 20;
 
@@ -227,6 +227,8 @@ internal static unsafe class SelfTest
             Drag(ToolbarButton.Pen, At(460, 60), At(560, 180));
             Drag(ToolbarButton.Mosaic, At(300, 250), At(560, 370));
             editor.AddText("ScreenShotX 标注", At(60, 180), 20);
+            // A new text stays picked up, and the wheel would then resize it instead.
+            editor.Deselect();
             Check("six shapes and one text were added", editor.Document.Items.Count == 7, $"{editor.Document.Items.Count}");
 
             session.OnWheel(2);
@@ -249,7 +251,7 @@ internal static unsafe class SelfTest
                 $"{annotated[edge + 2]},{annotated[edge + 1]},{annotated[edge]}");
             Check("the mosaic area differs from the original picture",
                 !RegionEquals(annotated, clean, bounds, new RectI(selection.X + 310, selection.Y + 260, 240, 100))
-                || MeanLuma(clean, bounds, new RectI(selection.X + 310, selection.Y + 260, 240, 100)) is 0 or 255,
+                || IsFlat(clean, bounds, new RectI(selection.X + 310, selection.Y + 260, 240, 100)),
                 "identical only if the area is one flat colour");
 
             // The pinned image must carry the annotations exactly as they were shown.
@@ -505,7 +507,7 @@ internal static unsafe class SelfTest
             Pump(50);
             PinWindow.DestroyAll();
             PinStore.Flush();
-            Check("a replayed capture can be used again and is not recorded twice", !regionSession.IsActive && Directory.GetFiles(snips, "*.png").Length == 2);
+            Check("a replayed capture that is used again leaves a record of its own", !regionSession.IsActive && Directory.GetFiles(snips, "*.png").Length == 3);
             SnipHistory.Directory = null;
             Check("capture starts", regionSession.Start(Stopwatch.GetTimestamp()));
             regionSession.Model!.Select(selection);
@@ -540,7 +542,7 @@ internal static unsafe class SelfTest
                 int Offset(int x, int y) => (y * selection.Width + x) * 4;
                 // Under the marker each channel sits between the picture and the marker colour.
                 int m = Offset(130, 40);
-                uint colour = AnnotationEditor.Palette[0];
+                uint colour = AnnotationEditor.Styles[AnnotationKind.Marker].Color;
                 bool between = true, changed = false;
                 for (int c = 0; c < 3; c++)
                 {
@@ -568,6 +570,8 @@ internal static unsafe class SelfTest
             else Check("pinning the annotated selection", false);
             PinWindow.DestroyAll();
             Pump(50);
+
+            RunCaptureExtras(directory, bounds, selection, report, (name, ok, detail) => Check(name, ok, detail));
         }
         catch (Exception ex)
         {

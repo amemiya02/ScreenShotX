@@ -196,6 +196,9 @@ Keys and defaults:
 | `showKeyTips` | `true` | The key hints on the capture screen |
 | `maxHistoryRecords` | `20` | 0–1000, capture history |
 | `maxHistoryAreas` | `8` | 1–100, regions remembered for `R` |
+| `crossLinesOnStart` | `false` | Show the auxiliary cross lines when a capture starts (01 section 1.13). [decision] Used on Windows only so far |
+| `crossLinesDisabled` | `false` | Tapping Alt does not toggle the cross lines. [decision] Used on Windows only so far |
+| `regionPresets` | `[]` | Named region sizes: a list of `{ "name": "…", "width": W, "height": H }`. Managed from the capture screen (01 section 1.13). [decision] Used on Windows only so far, where the sizes are physical pixels |
 | `playSoundOnCopy` | `false` | |
 | `enterAction` | `"copy"` | What Enter does in capture: `copy`, `pin`, `save`, `quickSave`, `none` |
 | `doubleClickAction` | `"copy"` | Left double-click inside the selection, same values |

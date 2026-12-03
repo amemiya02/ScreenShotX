@@ -57,6 +57,9 @@ internal sealed unsafe class AppHost : Win32Window
 
         SnipHistory.Directory = Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "snips");
         _session.RegionsFile = Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "regions.txt");
+        // Each tool's colour and size, kept between runs (spec 02 §2.3); region presets are settings.
+        AnnotationEditor.StylesFile = Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "toolstyles.json");
+        _session.SettingsChanged = SaveSettings;
         _session.Prepare();
         // Pins from the last run come back before anything else can add new ones (spec 06 §6.6).
         // Beside the settings file, so a different settings file brings its own set of pins.
@@ -209,6 +212,10 @@ internal sealed unsafe class AppHost : Win32Window
         {
             case CaptureCommand capture:
                 _session.Start(trigger, capture);
+                break;
+
+            case WhiteboardCommand:
+                _session.StartWhiteboard();
                 break;
 
             case PinCommand { Text: { } text } pin:
