@@ -240,6 +240,7 @@ Keys and defaults:
 | `hotCorners` | `{}` | Corner name (`topLeft`, `topRight`, `bottomLeft`, `bottomRight`) to a command line, see 04, 4.7 |
 | `hotCornersEnabled` | `true` | |
 | `checkForUpdates` | `true` | The daily update check, see 06, 6.7 |
+| `language` | `"system"` | Interface language: `system`, `en` or `zh-Hans`. See 5.7. [decision] |
 
 Hotkeys:
 
@@ -287,3 +288,14 @@ File name template:
   - Turning "as administrator" on or off needs administrator rights itself, so the system asks for confirmation at that moment, and only then. If the user declines, nothing changes and a message says so. An account that is not an administrator cannot use the option and is told so.
   - Removing the task (unticking either box while "as administrator" is on) asks for confirmation as well.
   - The task starts the copy of the program that was running when the box was ticked. A copy that is moved afterwards shows the option as off again. A program that starts with administrator rights should sit in a folder that only administrators can write to; the app does not check this.
+
+## 5.7 Interface language
+
+[decision] Both platforms.
+
+- The interface is available in English and Simplified Chinese. English is the source language; a text that has no translation is shown in English.
+- The `language` setting chooses it. `system` (the default) follows the operating system: the first preferred language of the user that ScreenShotX has is used, and English when none is. Simplified Chinese is `zh-Hans`, and also `zh-CN`, `zh-SG` and a bare `zh`; Traditional Chinese (`zh-Hant`, `zh-TW`, `zh-HK`, `zh-MO`) is not Simplified Chinese and falls through to the next preferred language.
+- A value the platform does not know (a language added by a newer version, for example) behaves as `system` and is kept in the file as it is.
+- The setting is in the General page of the settings window, as a list: "System" (which names the language it resolves to), "English", "简体中文". Each language is named in its own language.
+- A change takes effect without a restart, as soon as the setting is applied (on macOS at once, on Windows when the preferences window is confirmed, or when the file is edited while the app runs). Windows that are open, the tray or menu bar menu, toolbars, tooltips, hints and messages all show the new language from then on.
+- Not translated: the command line (its help and its messages), the log, the keys and values of the config file, file name templates, and the names of keys (`Esc`, `Tab`, `Space` stay as they are). Dialogs that the operating system provides (file panels, the print panel, permission prompts) follow the operating system's language, not this setting.
