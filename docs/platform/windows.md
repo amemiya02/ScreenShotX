@@ -5,7 +5,7 @@ This document describes how the Windows app is built and what state it is in. Ho
 ## Current state
 
 - The app is in `windows/`. It covers all six milestones below; the parts of the spec that are still missing are listed under "Not done yet".
-- Three layers of tests: 379 unit tests for the pure logic, a self-test of 230 checks that runs the real app in-process (`ScreenShotX.exe --selftest <folder>`), and a real-input smoke test of 39 checks that drives a published build with injected mouse and keyboard input (`windows/tools/smoke-test.ps1`). All of them pass on the test machine.
+- Three layers of tests: 605 unit tests for the pure logic, a self-test of 354 checks that runs the real app in-process (`ScreenShotX.exe --selftest <folder>`), and a real-input smoke test of 47 checks that drives a published build with injected mouse and keyboard input (`windows/tools/smoke-test.ps1`). All of them pass on the test machine.
 - Verified on one machine only: Windows 11, one 1920 × 1080 screen at 100 %. Screens with mixed scale factors and a full-screen foreground program have not been tried.
 - Observation of the reference product on Windows covers only the capture screen right after the trigger. The reference product runs elevated on the development machine, so injected input cannot drive it; anything further needs a person at the keyboard.
 
@@ -24,7 +24,7 @@ What is in use, and why. Where the plan made before there was a Windows machine 
 | Window detection | Win32 enumeration with DWM extended frame bounds | Matches spec 01, section 1.5. UI elements come from UI Automation, asked on a worker thread |
 | Global hotkeys | `RegisterHotKey` | The standard way |
 | Settings and manifests | System.Text.Json with source generation | Reflection-free, as NativeAOT needs |
-| Distribution | Unpackaged, one exe, released as `ScreenShotX-<version>-windows-x64.zip`; no installer | `--config PATH` gives a portable setup: all data except the log lives next to that file |
+| Distribution | Unpackaged, one exe, released as `ScreenShotX-<version>-windows-x64.zip` (made by `windows/tools/package.ps1`); no installer, a running copy replaces itself with a newer release | `--config PATH` gives a portable setup: all data except the log lives next to that file |
 
 WinUI 3 and Win2D were planned but not used: everything they were meant for is covered by Win32 and Direct2D, and they would have needed their own NativeAOT verification.
 
@@ -36,7 +36,7 @@ Things that turned out to matter:
 - A multi-line edit control does nothing with Esc; the text box is subclassed so Esc ends typing only.
 - Hiding the capture windows raises a deactivation notice, so the capture state is cleared before the windows are hidden.
 - The update check goes through WinHTTP (part of Windows) on a worker thread and posts its result to the host window. `HttpClient` was not used: it would have added far more to the exe than the whole feature.
-- Installing an update (spec 06 §6.7) uses only what Windows has: WinHTTP with redirects, cookies and authentication switched off (each redirect is judged by the app), BCrypt for SHA-256, and the version functions for the program's version resource. The zip reader, inflate and CRC-32 are the app's own (`UpdatePackage.cs` in Core, with unit tests that damage every byte of an archive), so `System.IO.Compression` is not linked in. The rules live in Core (`UpdatePackage`), the steps that touch the system in `UpdateInstaller.cs`: `Prepare` (download, check, write the new file beside the exe as `ScreenShotX.exe.update-<pid>.tmp` and hold it open), `Commit` (rename the running exe to `ScreenShotX.old.exe`, move the new one in, start it with `--after-update <pid>` and wait for the named event `Local\ScreenShotX.Update.<pid>` that it sets first thing), and the roll-back. The restarted instance waits for the single-instance mutex, then deletes the old file. `UpdateFlow` is the user's side: the task dialog, the progress window, the messages.
+- Installing an update (spec 06 §6.7) uses only what Windows has: WinHTTP with redirects, cookies and authentication switched off (each redirect is judged by the app), BCrypt for SHA-256, and the version functions for the program's version resource. The zip reader, inflate and CRC-32 are the app's own (`UpdatePackage.cs` in Core, with unit tests that damage every byte of an archive), so `System.IO.Compression` is not linked in. The rules live in Core (`UpdatePackage`), the steps that touch the system in `UpdateInstaller.cs`: `Prepare` (download, check, write the new file beside the exe as `ScreenShotX.exe.update-<pid>.tmp` and hold it open), `Commit` (rename the running exe to `ScreenShotX.old.exe`, move the new one in, start it with `--after-update <pid> <secret>` and wait for the named event `Local\ScreenShotX.Update.<pid>.<secret>` that it sets once it has accepted its arguments; the secret is a new GUID per attempt, so only the two processes know the name), and the roll-back. The restarted instance waits for the single-instance mutex, then deletes the old file. `UpdateFlow` is the user's side: the task dialog, the progress window, the messages.
 - The self-test never asks the network for a release. `Updater.Open`, the function that sends one HTTPS request, can be replaced by code only (nothing in the settings or on the command line reaches it); the self-test copies the published exe into a folder per case and starts the copy with `--selftest <out> --update-fixture <dir>`, which answers every request from files and then runs the app's own path from the check to the restart. That mode does nothing unless the file `ScreenShotX.selftest-copy` lies beside the exe, which the self-test writes into the copies it makes: an installed copy cannot be talked into it by a shortcut.
 - `windows/tools/package.ps1 -Out <directory outside the repo>` publishes the app, puts `ScreenShotX.exe` and `LICENSE` into `ScreenShotX-<version>-windows-x64.zip` and prints its SHA-256, the value GitHub lists as the asset's digest after upload. There is no CI step; a release is made by hand.
 - JPEG quality is set through the WIC encoder's `ImageQuality` option. A chosen sound file is played with `PlaySound` (winmm).
@@ -48,11 +48,15 @@ Things that turned out to matter:
 - F5 hides the capture windows, waits for two compositor passes (`DwmFlush`) and grabs again; deactivation is ignored meanwhile.
 - The eraser is drawn with a bitmap brush of the unannotated frame, so it is the same code on screen and in the output. Mosaic, blur and eraser each get their copy of the frame the first time they are needed.
 - Annotations travel as the JSON of spec 02 section 2.8 (`AnnotationJson` in Core). A capture record is `snips/NNNNNN.png`, `NNNNNN.json` (only when annotated) and `NNNNNN.txt`, written in that order; the text file completes the record. Each tool's style is kept in `toolstyles.json` beside the settings file, as style objects of the same shape with sizes in logical units; that file is private to Windows.
-- The whiteboard is an ordinary capture session over a white frame with a fixed, full selection.
+- The whiteboard is an ordinary capture session over a white frame (or the `--color` fill) with a fixed, full selection.
+- Text recognition (`TextRecognizer.cs`) uses `Windows.Media.Ocr` through its activation factory and plain method-table calls (no projection library), on a worker thread; it needs a recognition language installed in Windows and says so when there is none. How the recognized lines become text is `OcrText` in Core.
+- Printing a capture (`Printing.cs`) goes through `PrintDlgW` and GDI (`StretchDIBits` onto one page); where the picture goes is `PrintLayout.Fit` in Core, the same for captures and pins. The tests draw onto a memory device context and never reach a printer.
+- The Windows key guard (`blockWinKey`) is a low-level keyboard hook that exists only while a capture is open. The key that keeps the Start menu shut is sent a moment later from another thread: sent from inside the hook call it does not work on Windows 11.
+- The smaller rules of the capture screen added in the second round (color formats, typing a size, stepping between an element and its parents, stroke smoothing, where a toolbar button's label goes, when the Windows key guard acts, the lists of excluded and conservatively detected programs) are in `CaptureExtras.cs` in Core, with unit tests.
 
 The same for pins:
 
-- Every group's pins exist as windows; only the current group's are shown. `PinWindow` is split into parts: the window itself, `Drawing`, `Groups` (groups, selection, commands on several pins) and `Menu`. The pin entries of the tray menu are in `PinTrayMenu`.
+- Every group's pins exist as windows; only the current group's are shown. `PinWindow` is split into parts: the window itself, `Drawing`, `Groups` (groups, selection, commands on several pins), `Menu` and `Extras` (shadow, animation, Solo, virtual desktop, printing, replacing by file). The pin entries of the tray menu are in `PinTrayMenu`. The rules that need no window (which clipboard format is pinned, orientation, composing animation frames) are `PinExtras.cs` in Core.
 - An opaque pin is painted with GDI in `WM_PAINT` and its opacity is `SetLayeredWindowAttributes`. A pin with transparency hands a premultiplied bitmap to `UpdateLayeredWindow`; alpha 0 lets the mouse through ("transparent"), alpha 1 does not ("pseudo-transparent"). Changing between the two ways needs `WS_EX_LAYERED` cleared and set again.
 - Drag and drop: `IDropTarget` is a hand-built COM object (a block of native memory with a function table of `UnmanagedCallersOnly` methods), since NativeAOT here has no COM marshalling. It needs `OleInitialize` on the UI thread.
 - HTML: the "HTML Format" clipboard data is cut to its fragment and parsed by `HtmlSubset` in Core into text plus style runs; `HtmlImage` lays them out in one DirectWrite text layout (ranges for weight, style, size, family; brushes as drawing effects for colors; `HitTestTextRange` for backgrounds) and draws it with Direct2D into a bitmap.
@@ -75,15 +79,19 @@ windows/
     ScreenShotX.Core/       pure logic without Win32: geometry, selection, annotations and their JSON
                             (AnnotationJson), toolbar layout, image operations, hotkeys, settings,
                             command line, pin manifest and groups (PinLogic), HTML subset (HtmlText),
-                            hot corners, custom capture, update check, the autostart task definition
+                            hot corners, custom capture, update check, the autostart task definition,
+                            the smaller capture rules (CaptureExtras), pin clipboard rules and
+                            animation frames (PinExtras), update package checks with the zip reader,
+                            inflate and CRC-32 (UpdatePackage)
     ScreenShotX.App/        the app: entry point, tray, single instance, command dispatch (AppHost),
                             preferences window (SettingsWindow on FormWindow), custom capture dialog,
-                            Updater, Autostart, HotCornerWatcher, Feedback (sounds, notifications),
-                            image reading and writing, the self-test (SelfTest*.cs)
+                            Updater, UpdateInstaller, Autostart, HotCornerWatcher, Feedback (sounds,
+                            notifications), image reading and writing, the self-test (SelfTest*.cs)
       Capture/              screen grab, overlay windows, capture session, annotation editor and
-                            renderer, WindowFinder, ElementFinder, SnipHistory
+                            renderer, WindowFinder, ElementFinder, SnipHistory, TextRecognizer, Printing
       Pin/                  pin windows, clipboard content, drop target, HTML and text rendering,
-                            tray menu entries, pin store
+                            tray menu entries, pin store, PinAnimation, PinPrinter, VirtualDesktops,
+                            GroupManagerWindow, PasteConverted
   tests/
     ScreenShotX.Core.Tests/ unit tests for Core
   tools/
@@ -114,7 +122,7 @@ Done criteria:
 
 - On a dual-display setup with one screen at 100% and one at 150% or 200%, the selection, size label and output image pixels are all correct, and the selection can span screens.
 - Overlay ready time median no more than 80 ms, 90th percentile no more than 150 ms (spec 06 section 6.1).
-- Pin windows do not appear in the Alt-Tab list.
+- Pin windows do not appear in the Alt-Tab list. (Later exception: a pin fixed to one virtual desktop does appear there and in the taskbar, because the system keeps no window on a single desktop that it does not list; spec 03 section 3.9.)
 - It can still be triggered and displays correctly when the foreground is a full-screen program.
 
 This milestone deliberately includes the two things most likely to go wrong: multiple displays with mixed scale factors, and how fast the overlay appears. If they do not pass, every later feature is built on a wrong foundation.
@@ -124,14 +132,14 @@ This milestone deliberately includes the two things most likely to go wrong: mul
 | Milestone | Content | Spec | Status |
 |---|---|---|---|
 | 2 | Window detection and highlight, magnifier and color picking, pixel-level keyboard control, save to file and quick save | 01, 05 | Done |
-| 3 | Annotation: rectangle, ellipse, line and arrow, pencil, mosaic, text, undo and redo | 02 | Done, plus marker, blur, step numbers, eraser, polylines, line styles, filled and rounded shapes, and picking a shape up again |
-| 4 | Full pin features: all kinds of clipboard content, opacity, rotate and flip, close and restore, groups, restore after restart | 03 | Done, except animated images; also HTML as styled text, transparency, drop, multi-select |
+| 3 | Annotation: rectangle, ellipse, line and arrow, pencil, mosaic, text, undo and redo | 02 | Done, plus marker, blur, step numbers, eraser, polylines, line styles, filled and rounded shapes, picking any annotation up again, opacity, mosaic and blur strength, brush and rectangle modes, text styles |
+| 4 | Full pin features: all kinds of clipboard content, opacity, rotate and flip, close and restore, groups, restore after restart | 03 | Done; animated GIFs play (APNG and animated WebP show their first frame); also HTML as styled text, transparency, drop, multi-select, shadow, Solo, printing, the group manager, one virtual desktop |
 | 5 | Settings UI, all global hotkeys, command-line interface | 04, 05 | Done |
-| 6 | UI element detection, capture history replay, whiteboard, remaining P1 | 01 | Done: element detection, history replay, earlier regions, pointer layer, key hints, cross lines, region presets, F5, whiteboard. What is left of each is under "Not done yet" |
+| 6 | UI element detection, capture history replay, whiteboard, remaining P1 | 01 | Done: element detection with stepping to parents by wheel, history replay, earlier regions, pointer layer, key hints, cross lines, region presets, typing a size and fixed proportions, F5, whiteboard, text recognition, printing, the Windows key guard. What is left of each is under "Not done yet" |
 
 ## Not done yet
 
-- Capture: quick annotation of an element by right click; a continuous F5 refresh without the capture windows flickering (holding F5 repeats the plain refresh); a transparent whiteboard over the live screen; reading QR codes and barcodes. Text recognition uses `Windows.Media.Ocr` through its activation factory and plain method-table calls (no projection library), on a worker thread; it needs a recognition language installed in Windows and says so when there is none. Printing goes through `PrintDlgW` and GDI (`StretchDIBits` onto one page); the tests draw onto a memory device context and never reach a printer. The Windows key guard is a low-level keyboard hook that exists only while a capture is open.
+- Capture: quick annotation of an element by right click; a continuous F5 refresh without the capture windows flickering (holding F5 repeats the plain refresh); a transparent whiteboard over the live screen; reading QR codes and barcodes (text recognition reads text only).
 - Annotation: text has no background or shadow. Annotations are stored with capture history but not with pins: what is drawn on a pin becomes part of its image. Each strength of mosaic or blur in use needs a reworked copy of the whole frozen frame; the four used last are kept.
 - Pins: APNG and animated WebP (only their first frame is shown; GIF plays), pausing an animation, a pin fixed to one virtual desktop has not been tried with more than one desktop (the test machine has one) and is listed in the taskbar and by Alt+Tab while it is fixed, pasting as an image or as plain text has been tried only into a window of the test's own and only when that window could take the keyboard, right click on a group's name in the tray menu (each group has a submenu instead), bulk save of selected pins, always-on-top switch per pin, dragging a pin out as a file (not in the spec).
 - Other: a same-signer check for updates (a signed copy does not install in place; the build is unsigned today), installing in place for a copy that runs as administrator, hot corners and tray clicks that can be customized further, tray icon styles, proxy settings of its own (the update check uses the system's), the legacy-bitmap clipboard option (the clipboard already gets a plain `CF_DIB` without alpha, which is the form that option is about). The user-visible text is Chinese only, the tray icon is drawn in code, and the exe is not signed.
@@ -147,8 +155,8 @@ These behaviors are in the spec but hold only on Windows, or have special cases 
 - Windows can be excluded from detection by process name; programs that element detection would bring down get the conservative method (01 section 1.5).
 - Window detection bounds must fit the visible edges: the window rectangle the system returns often includes invisible borders, so correct it with DWM's extended frame bounds (01 section 1.5).
 - The clipboard can optionally be written in the legacy bitmap format for compatibility with a few programs; the DPI must then be written correctly (05 section 5.4).
-- Pins fixed to a given virtual desktop or to all of them (03 section 3.8).
-- Turn clipboard text into an image and paste it straight into the current program; turn HTML into plain text and paste it (03 section 3.8).
+- Pins fixed to a given virtual desktop or to all of them (03 sections 3.8 and 3.9). A pin fixed to one desktop has to be a window the shell lists, so it shows in the taskbar and in Alt+Tab while it is fixed; the desktop is kept in the manifest's `desktop` key, which means something only on the machine that wrote it.
+- Turn clipboard text into an image and paste it straight into the current program; turn HTML into plain text and paste it (03 sections 3.8 and 3.9). The keys are sent to whatever window has the keyboard, so the hotkeys `pasteAsImage` and `pasteAsText` are not set by default.
 - When the config is placed in a folder that needs administrator rights it cannot be written; show a message instead of losing it silently; portable mode (05 section 5.2, 06 section 6.4).
 - Run on startup, optionally as administrator (05, general settings).
 - How pin dragging behaves when "show window contents while dragging" is off (06 section 6.4).
@@ -174,7 +182,8 @@ settings.json     settings
 toolstyles.json   the style last used with each annotation tool
 regions.txt       regions of earlier captures, newest first, one "x,y,width,height" per line
 update-check.txt  the time of the last update check that got an answer, in seconds since 1970 UTC
-pins/             manifest.json and one PNG per pin
+pins/             manifest.json and one PNG per pin (<id>.png); an animated pin also keeps its GIF
+                  beside it (<id>.gif, named in the manifest's animationFile)
 snips/            capture history: NNNNNN.png (the whole frozen screen), NNNNNN.json (the annotations,
                   only when there are any) and NNNNNN.txt (the screen's area and the selection)
 ```

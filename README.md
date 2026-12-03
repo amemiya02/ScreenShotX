@@ -56,8 +56,11 @@ Press a hotkey and the screen freezes. Drag out a region, or click the window un
 
 - Lives in the menu bar (macOS) or the tray (Windows). No main window, no dock icon.
 - Configurable global hotkeys, a command line for scripting, and a JSON settings file that can be edited by hand.
-- A whiteboard to draw on, and hot corners that run a command. On macOS: text recognition and QR codes in a region.
-- Nothing leaves the machine. The only network requests are the optional update check and, on macOS when you choose to install it, the download of the new version.
+- A whiteboard to draw on, and hot corners that run a command.
+- Text recognition in a region, done on the device; on macOS also QR codes and barcodes.
+- Printing of a capture or a pin.
+- Updates are checked for and, when you choose, installed in place: the new version is downloaded, checked and started.
+- Nothing leaves the machine. The only network requests are the optional update check and, when you choose to install it, the download of the new version.
 
 ## Screenshots
 
@@ -83,7 +86,8 @@ Each platform has its own native implementation; the two share a behavior spec a
 | Pin groups, annotating a pin | ✅ | ✅ |
 | Capture history | ✅ | ✅ |
 | Whiteboard, hot corners, update check | ✅ | ✅ |
-| Text recognition, installing updates in place | ✅ | — |
+| Text recognition, printing, installing updates in place | ✅ | ✅ |
+| QR codes and barcodes | ✅ | — |
 | Command line, hotkeys, settings window | ✅ | ✅ |
 
 The full lists, including what is not done, are in [docs/platform/macos.md](docs/platform/macos.md) and [docs/platform/windows.md](docs/platform/windows.md).
@@ -104,7 +108,7 @@ Later versions install themselves: the menu's **Check for Updates…** offers "I
 2. Run `ScreenShotX.exe`; an icon appears in the tray. The file is not signed, so Windows SmartScreen may warn on the first start: choose **More info**, then **Run anyway**.
 3. Press `F1` to capture. If another program already holds `F1` or `F3`, the app says so; pick other keys under Preferences → Hotkeys.
 
-The tray menu's update check tells you when a newer release exists and opens its page; on Windows a new version is installed by replacing the file.
+Later versions install themselves: when the update check finds a newer release, the app offers to install it and restart. It downloads the new version, checks its SHA-256 digest against the one the release lists and its version number, puts it in place of `ScreenShotX.exe` and starts it; if anything fails, the running version stays as it was. A copy that cannot replace itself, for example one that runs as administrator, opens the download page instead. Version 0.1.0 came before this, so a copy of 0.1.0 is updated by replacing the file by hand.
 
 ### Build on macOS
 
