@@ -151,7 +151,7 @@ internal static partial class Strings
     public const string SettingsCheckNow = "立即检查更新";
     // {0} version
     public const string SettingsVersion = "当前版本：{0}";
-    public const string SettingsUpdatePrivacy = "检查更新只向项目的 GitHub 发布页发送一次请求，不包含任何个人信息。";
+    public const string SettingsUpdatePrivacy = "检查更新只向项目的 GitHub 发布页发送一次请求，不包含任何个人信息；只有在你选择安装时才会从那里下载新版本。";
 
     // Preferences: messages
     public const string SettingsNotWritableDetail = "配置文件不可写，本次修改只在本次运行中有效，不会被保存。\n\n{0}";

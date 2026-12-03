@@ -71,10 +71,11 @@ internal static partial class Strings
     };
 
     // Rows of the preferences window, Capture page.
-    public const string SettingsColorFormats = "颜色格式（rgb, hex, hsv, hsl, hsi）";
+    public const string SettingsColorFormats = "颜色格式";
     public const string SettingsBlockWinKey = "截屏时屏蔽单独按下的 Win 键";
-    public const string SettingsExcludeProcesses = "不检测这些程序的窗口（如 app.exe，逗号分隔）";
-    public const string SettingsConservativeProcesses = "对这些程序只检测子窗口（逗号分隔）";
+    public const string SettingsExcludeProcesses = "不检测窗口的程序";
+    public const string SettingsConservativeProcesses = "只检测子窗口的程序";
+    public const string SettingsCaptureListsHint = "颜色格式可填 rgb、hex、hsv、hsl、hsi；程序填文件名，如 app.exe。多项用逗号分隔。";
 
     // The key hints (spec 01 §1.4): keys on the left, what they do on the right.
     public static readonly (string Keys, string Text)[] TipsNoRegion =
