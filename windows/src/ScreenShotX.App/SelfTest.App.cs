@@ -69,7 +69,13 @@ internal static unsafe partial class SelfTest
         if (PInvoke.DwmGetWindowAttribute(window, global::Windows.Win32.Graphics.Dwm.DWMWINDOWATTRIBUTE.DWMWA_EXTENDED_FRAME_BOUNDS, &r, (uint)sizeof(RECT)).Failed
             && !PInvoke.GetWindowRect(window, out r)) return;
         var area = RectI.FromEdges(r.left, r.top, r.right, r.bottom).Intersect(Monitors.VirtualBounds(Monitors.Enumerate()));
-        if (!area.IsEmpty) SaveScreen(path, area, out _);
+        if (area.IsEmpty) return;
+        // The picture is taken from the screen: for that moment nothing else may cover the window.
+        const SET_WINDOW_POS_FLAGS keep = SET_WINDOW_POS_FLAGS.SWP_NOMOVE | SET_WINDOW_POS_FLAGS.SWP_NOSIZE | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE;
+        PInvoke.SetWindowPos(window, HWND.HWND_TOPMOST, 0, 0, 0, 0, keep);
+        Pump(120);
+        SaveScreen(path, area, out _);
+        PInvoke.SetWindowPos(window, new HWND(-2), 0, 0, 0, 0, keep);
     }
 
     private static void Preferences(string home, string settingsFile, string directory, Action<string, bool, string> check)
