@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>ScreenShotX</string>
+    <key>CFBundleDisplayName</key>
+    <string>ScreenShotX</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.amemiya02.ScreenShotX</string>
+    <key>CFBundleExecutable</key>
+    <string>ScreenShotX</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <!-- Menu-bar application: no Dock icon. -->
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>ScreenShotX saves images to the Desktop folder when you choose it.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>ScreenShotX saves images to the Documents folder when you choose it.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>ScreenShotX saves images to the Downloads folder when you choose it.</string>
+</dict>
+</plist>

@@ -1,0 +1,37 @@
+#!/bin/bash
+# Builds ScreenShotX.app from the SwiftPM products and signs it.
+#
+# Usage: Scripts/bundle.sh [debug|release]
+#
+# Signing: uses the identity named in SCREENSHOTX_SIGN_IDENTITY, otherwise the
+# first "Apple Development" identity in the keychain, otherwise ad-hoc. A stable
+# identity matters: macOS ties the screen-recording grant to the signature, and
+# an ad-hoc signature changes on every build, which silently drops the grant.
+set -euo pipefail
+
+CONFIG="${1:-debug}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+swift build -c "$CONFIG"
+BIN="$(swift build -c "$CONFIG" --show-bin-path)"
+
+APP="$ROOT/build/ScreenShotX.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN/ScreenShotX" "$APP/Contents/MacOS/ScreenShotX"
+cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
+
+IDENTITY="${SCREENSHOTX_SIGN_IDENTITY:-}"
+if [ -z "$IDENTITY" ]; then
+    IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
+        | awk -F'"' '/Apple Development/ {print $2; exit}')"
+fi
+if [ -n "$IDENTITY" ]; then
+    codesign --force --options runtime --sign "$IDENTITY" "$APP"
+    echo "Signed with: ${IDENTITY%% (*}"
+else
+    codesign --force --sign - "$APP"
+    echo "Signed ad-hoc (no development identity found); permission grants will not survive rebuilds."
+fi
+echo "Built $APP"
