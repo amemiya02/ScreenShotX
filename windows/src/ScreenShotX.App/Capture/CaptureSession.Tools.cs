@@ -372,6 +372,7 @@ internal static unsafe class WinKeyHook
 
     /// <summary>How many times the mask key was sent, for the self-test.</summary>
     public static int Masked { get; private set; }
+    private static int _reported;
 
     public static void Install()
     {
@@ -385,6 +386,8 @@ internal static unsafe class WinKeyHook
         if (!Installed) return;
         PInvoke.UnhookWindowsHookEx(_hook);
         _hook = default;
+        if (Masked > _reported) Log.Info($"Windows key held back {Masked - _reported} times");
+        _reported = Masked;
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
@@ -396,7 +399,14 @@ internal static unsafe class WinKeyHook
             bool windowsKey = key->vkCode is (uint)VIRTUAL_KEY.VK_LWIN or (uint)VIRTUAL_KEY.VK_RWIN;
             bool down = wParam.Value is PInvoke.WM_KEYDOWN or PInvoke.WM_SYSKEYDOWN;
             // The mask key itself comes through here too; it is not a Windows key, so nothing loops.
-            if (Guard.OnKey(windowsKey, down)) SendMask();
+            // It must arrive after the Windows key has gone down for the system: sent from inside
+            // this call it does not keep the Start menu shut (tried on Windows 11), so it is sent
+            // a moment later from another thread, long before a finger can leave the key.
+            if (Guard.OnKey(windowsKey, down))
+            {
+                Masked++;
+                ThreadPool.UnsafeQueueUserWorkItem(static _ => SendMask(), null);
+            }
         }
         return PInvoke.CallNextHookEx(default, code, wParam, lParam);
     }
@@ -409,6 +419,5 @@ internal static unsafe class WinKeyHook
         inputs[1] = inputs[0];
         inputs[1].Anonymous.ki.dwFlags = KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP;
         PInvoke.SendInput(2, inputs, sizeof(INPUT));
-        Masked++;
     }
 }

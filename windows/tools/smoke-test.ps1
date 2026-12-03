@@ -186,10 +186,11 @@ try {
         Start-Sleep -Milliseconds 150
         if (OursInFront) { [In]::Key(0x74) }
         Check 'F5 refreshes and the capture UI is back in front' (Wait { (OverlayUp) -and (OursInFront) -and [bool](NewLog | Select-String 'Capture refreshed') })
-        # P opens the region presets; the last item saves the current size under a name typed in a box.
+        # P opens the region presets; the third item from the bottom (above typing a size and the
+        # proportions) saves the current size under a name typed in a box.
         if (OursInFront) { [In]::KeyNoScan(0x50) }
         Check 'P opens the region preset menu' (Wait { [W]::VisibleCount('#32768') -gt 0 })
-        [In]::Key(0x26); Start-Sleep -Milliseconds 80; [In]::Key(0x0D)
+        1..3 | ForEach-Object { [In]::Key(0x26); Start-Sleep -Milliseconds 80 }; [In]::Key(0x0D)
         Check 'saving a preset asks for its name' (Wait { [W]::HasChild('ScreenShotX.Overlay', 'Edit') })
         [In]::Key(0x0D)
         Check 'Enter saves it to the settings' (Wait { (Get-Content "$Dir\settings.json" -Raw) -match '"name":\s*"401 × 301"' })
