@@ -1,0 +1,36 @@
+# 系统
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 编辑器与助手的本地状态
+.vscode/
+.idea/
+*.swp
+.claude/settings.local.json
+.omc/
+
+# macOS / Xcode / SwiftPM
+macos/**/build/
+macos/**/DerivedData/
+macos/**/.build/
+macos/**/.swiftpm/
+xcuserdata/
+*.xcuserstate
+
+# Windows / .NET / Visual Studio
+windows/**/bin/
+windows/**/obj/
+windows/**/.vs/
+windows/**/AppPackages/
+*.user
+*.suo
+
+# 签名与密钥
+*.p12
+*.pfx
+*.cer
+*.mobileprovision
+*.snk
+.env
+.env.*
