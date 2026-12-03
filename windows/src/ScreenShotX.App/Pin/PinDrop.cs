@@ -6,7 +6,7 @@ using Windows.Win32.System.Ole;
 namespace ScreenShotX.App.Pin;
 
 /// <summary>
-/// Lets pictures be dropped onto a pin (spec 03 §3.3). Windows asks for a COM object that
+/// Lets pictures and text be dropped onto a pin (spec 03 §3.3). Windows asks for a COM object that
 /// implements IDropTarget; under NativeAOT without COM marshalling that object is built by
 /// hand: a block of native memory that starts with a pointer to a table of seven functions.
 /// </summary>
@@ -156,7 +156,7 @@ internal static unsafe class PinDrop
         {
             if (data is not null && GCHandle.FromIntPtr(self->Pin).Target is PinWindow pin && !pin.Handle.IsNull)
             {
-                var images = PinClipboard.Images(data);
+                var images = PinClipboard.Contents(data, pin.Scale);
                 if (images.Count > 0)
                 {
                     // Shift reverses the setting for this one drop (spec 03 §3.3).

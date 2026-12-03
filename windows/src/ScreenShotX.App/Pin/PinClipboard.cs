@@ -159,9 +159,69 @@ internal static unsafe class PinClipboard
 
     // ---- Dragged data ----
 
-    /// <summary>True if the dragged data holds something a pin can show: files, a PNG or a bitmap.</summary>
+    /// <summary>
+    /// True if the dragged data holds something a pin can show: files, a PNG or a bitmap, and,
+    /// while text is turned into pictures, text with or without formatting.
+    /// </summary>
     public static bool HasImage(IDataObject* data) =>
-        Offers(data, (uint)CLIPBOARD_FORMAT.CF_HDROP) || Offers(data, PngFormat) || Offers(data, (uint)CLIPBOARD_FORMAT.CF_DIB);
+        Offers(data, (uint)CLIPBOARD_FORMAT.CF_HDROP) || Offers(data, PngFormat) || Offers(data, (uint)CLIPBOARD_FORMAT.CF_DIB)
+        || (AppSettings.Current.TextToImage && (Offers(data, (uint)CLIPBOARD_FORMAT.CF_UNICODETEXT) || Offers(data, HtmlFormat)));
+
+    /// <summary>
+    /// What dragged data becomes on a pin (spec 03 §3.3): its pictures; without any, its text,
+    /// treated as copied text is (spec 03 §3.2) and only while text is turned into pictures.
+    /// </summary>
+    public static List<PinContent> Contents(IDataObject* data, float scale)
+    {
+        var result = Images(data);
+        if (result.Count > 0 || !AppSettings.Current.TextToImage) return result;
+
+        string? text = null, html = null;
+        if (Get(data, (uint)CLIPBOARD_FORMAT.CF_UNICODETEXT, out var plain))
+        {
+            try
+            {
+                if (Copy(plain.u.hGlobal) is { } bytes)
+                {
+                    text = System.Text.Encoding.Unicode.GetString(bytes, 0, bytes.Length & ~1);
+                    int end = text.IndexOf((char)0);
+                    if (end >= 0) text = text[..end];
+                    if (text.Length == 0) text = null;
+                }
+            }
+            finally
+            {
+                PInvoke.ReleaseStgMedium(&plain);
+            }
+        }
+        if (Get(data, HtmlFormat, out var rich))
+        {
+            try
+            {
+                if (Copy(rich.u.hGlobal) is { } bytes) html = CfHtml.Fragment(bytes);
+            }
+            finally
+            {
+                PInvoke.ReleaseStgMedium(&rich);
+            }
+        }
+
+        var order = ClipboardRules.Order(false, text is not null && ColorText.TryParse(text, out _), html is not null, text is not null, false, AppSettings.Current);
+        foreach (var pick in order)
+        {
+            var content = pick switch
+            {
+                ClipboardPick.Color => PinContent.FromText(text!, scale),
+                ClipboardPick.Html => PinContent.FromHtml(html!, text, scale),
+                ClipboardPick.Text => PinContent.FromText(text!, scale, detectColor: false),
+                _ => null,
+            };
+            if (content is null) continue;
+            result.Add(content);
+            break;
+        }
+        return result;
+    }
 
     /// <summary>
     /// The pictures in dragged data: the image files among dropped files, otherwise the picture
@@ -174,9 +234,9 @@ internal static unsafe class PinClipboard
         {
             try
             {
+                // A dropped animated image plays, as a pasted one does. Files that are not images are left out.
                 foreach (string path in FileNames((HDROP)(nint)files.u.hGlobal.Value))
-                    if (ImageCodec.Load(path, out int w, out int h, keepAlpha: true) is { } pixels)
-                        result.Add(new PinContent(pixels, w, h, null));
+                    if (PinContent.FromFile(path, 1f, pathAsText: false) is { } content) result.Add(content);
             }
             finally
             {

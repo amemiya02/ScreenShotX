@@ -45,6 +45,8 @@ internal sealed unsafe class AppHost : Win32Window
         (5, Strings.CommandClickThrough, h => h.ToggleClickThrough, new ClickThroughCommand()),
         (6, Strings.MenuCustomCapture, h => h.CustomCapture, new CustomCaptureCommand()),
         (7, Strings.CommandSwitchGroup, h => h.SwitchGroup, new GroupCommand(GroupAction.Next)),
+        (8, Strings.CommandPasteAsImage, h => h.PasteAsImage, new PasteConvertedCommand(AsImage: true)),
+        (9, Strings.CommandPasteAsText, h => h.PasteAsText, new PasteConvertedCommand(AsImage: false)),
     ];
 
     private readonly CaptureSession _session = new();
@@ -298,6 +300,10 @@ internal sealed unsafe class AppHost : Win32Window
 
             case RestorePinsCommand:
                 PinTrayMenu.RestoreOffScreen();
+                break;
+
+            case PasteConvertedCommand paste:
+                PasteConverted.Run(paste.AsImage, Handle);
                 break;
 
             case ClearHistoryCommand:

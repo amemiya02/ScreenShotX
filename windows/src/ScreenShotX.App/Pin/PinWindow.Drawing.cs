@@ -2,15 +2,19 @@ using ScreenShotX.App.Capture;
 
 namespace ScreenShotX.App.Pin;
 
-// How a pin gets onto the screen. An opaque picture is painted with GDI and the window's
-// opacity is one value for the whole window. A picture with transparency is handed to the
-// system as a premultiplied bitmap (UpdateLayeredWindow), so what is behind shows through
-// and, in "transparent" mode, the mouse goes through the empty parts (spec 03 §3.3).
+// How a pin gets onto the screen. An opaque picture with the thin frame is painted with GDI
+// and the window's opacity is one value for the whole window. A picture with transparency, and
+// any pin with a shadow, is handed to the system as a premultiplied bitmap
+// (UpdateLayeredWindow), so what is behind shows through the shadow and the empty parts and,
+// in "transparent" mode, the mouse goes through the empty parts (spec 03 §3.3).
 internal sealed unsafe partial class PinWindow
 {
     private const float CheckerDip = 8f;
     private const double FlashOpacity = 0.35;
     private const byte AcSrcOver = 0, AcSrcAlpha = 1;
+    // The shadow's strength next to the picture, of 255: dark around a pin at rest, and in the
+    // frame's colour, stronger, around the active pin and the selected ones.
+    private const int ShadowAlpha = 96, GlowAlpha = 220;
 
     private bool _alpha;
     // Which of the two ways the window is using now. A layered window cannot change from one
@@ -53,12 +57,12 @@ internal sealed unsafe partial class PinWindow
     private void Refresh(bool content = true)
     {
         if (Handle.IsNull) return;
-        if (_alpha != _perPixel)
+        if ((_alpha || _shadow) != _perPixel)
         {
             var style = PInvoke.GetWindowLong(Handle, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE);
             PInvoke.SetWindowLong(Handle, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE, style & ~(int)WINDOW_EX_STYLE.WS_EX_LAYERED);
             PInvoke.SetWindowLong(Handle, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE, style | (int)WINDOW_EX_STYLE.WS_EX_LAYERED);
-            _perPixel = _alpha;
+            _perPixel = _alpha || _shadow;
             content = true;
         }
 
@@ -87,7 +91,7 @@ internal sealed unsafe partial class PinWindow
             Math.Clamp((int)Math.Round(viewHeight / _zoom), 1, _height - sy));
     }
 
-    // ---- A picture with transparency ----
+    // ---- A picture with transparency, or with a shadow ----
 
     private void Present(bool redraw)
     {
@@ -104,7 +108,8 @@ internal sealed unsafe partial class PinWindow
         if (redraw)
         {
             var from = (_pixels, SourceArea(w, h), w, h, _smoothScaling, _background);
-            if (_rendered is null || !ReferenceEquals(from._pixels, _renderedFrom.Pixels) || from != _renderedFrom)
+            if (!_alpha) _rendered = null;
+            else if (_rendered is null || !ReferenceEquals(from._pixels, _renderedFrom.Pixels) || from != _renderedFrom)
             {
                 _rendered = AlphaImage.Render(_pixels, _width, _height, from.Item2, w, h, _smoothScaling, _background,
                     Math.Max(2, (int)MathF.Round(CheckerDip * _scale)));
@@ -122,11 +127,30 @@ internal sealed unsafe partial class PinWindow
 
             uint* target = (uint*)_surface.Pixels;
             int stride = bounds.Width;
-            new Span<uint>(target, bounds.Width * bounds.Height).Fill(frame);
-            fixed (byte* source = _rendered)
+            if (_shadow) DrawShadow(target, bounds.Width, bounds.Height, f, showFrame, _active || IsSelected, rgb);
+            else new Span<uint>(target, bounds.Width * bounds.Height).Fill(frame);
+            if (_rendered is not null)
             {
+                fixed (byte* source = _rendered)
+                {
+                    for (int y = 0; y < h; y++)
+                        Buffer.MemoryCopy(source + (long)y * w * 4, target + (long)(y + f) * stride + f, w * 4L, w * 4L);
+                }
+            }
+            else
+            {
+                // An opaque picture is scaled by GDI, exactly as it is without a shadow; GDI
+                // leaves the alpha bytes undefined, so they are set afterwards.
+                var area = from.Item2;
+                PInvoke.SetStretchBltMode(_surface.DC, _smoothScaling ? STRETCH_BLT_MODE.HALFTONE : STRETCH_BLT_MODE.COLORONCOLOR);
+                PInvoke.SetBrushOrgEx(_surface.DC, 0, 0, null);
+                PInvoke.StretchBlt(_surface.DC, f, f, w, h, _image.DC, area.X, area.Y, area.Width, area.Height, ROP_CODE.SRCCOPY);
+                PInvoke.GdiFlush();
                 for (int y = 0; y < h; y++)
-                    Buffer.MemoryCopy(source + (long)y * w * 4, target + (long)(y + f) * stride + f, w * 4L, w * 4L);
+                {
+                    uint* row = target + (long)(y + f) * stride + f;
+                    for (int x = 0; x < w; x++) row[x] |= 0xFF000000;
+                }
             }
         }
 
@@ -135,6 +159,41 @@ internal sealed unsafe partial class PinWindow
         var origin = new System.Drawing.Point(0, 0);
         if (!PInvoke.UpdateLayeredWindow(Handle, default, null, &size, _surface.DC, &origin, default, &blend, UPDATE_LAYERED_WINDOW_FLAGS.ULW_ALPHA))
             Log.Warn($"A pin with transparency could not be drawn, error {System.Runtime.InteropServices.Marshal.GetLastPInvokeError()}");
+    }
+
+    // The shadow: strongest at the picture's edge and gone at the window's, round at the corners.
+    // Nothing is drawn around a cut-out picture at rest, as with the frame.
+    private static void DrawShadow(uint* target, int width, int height, int margin, bool show, bool glow, uint rgb)
+    {
+        new Span<uint>(target, width * height).Clear();
+        if (!show) return;
+        // One value per squared distance from the picture, premultiplied.
+        var ramp = new uint[margin * margin + 1];
+        int strength = glow ? GlowAlpha : ShadowAlpha;
+        uint r = glow ? (rgb >> 16) & 0xFF : 0, g = glow ? (rgb >> 8) & 0xFF : 0, b = glow ? rgb & 0xFF : 0;
+        for (int i = 1; i < ramp.Length; i++)
+        {
+            double t = 1 - (Math.Sqrt(i) - 1) / margin;
+            uint a = (uint)Math.Round(strength * t * t);
+            ramp[i] = (a << 24) | ((r * a / 255) << 16) | ((g * a / 255) << 8) | (b * a / 255);
+        }
+        for (int y = 0; y < height; y++)
+        {
+            int dy = y < margin ? margin - y : y >= height - margin ? y - (height - margin) + 1 : 0;
+            uint* row = target + (long)y * width;
+            for (int x = 0; x < width; x++)
+            {
+                int dx = x < margin ? margin - x : x >= width - margin ? x - (width - margin) + 1 : 0;
+                if (dx == 0 && dy == 0)
+                {
+                    // The picture's own rows: only the two side strips are shadow.
+                    x = width - margin - 1;
+                    continue;
+                }
+                int d = dx * dx + dy * dy;
+                if (d < ramp.Length) row[x] = ramp[d];
+            }
+        }
     }
 
     // ---- An opaque picture ----

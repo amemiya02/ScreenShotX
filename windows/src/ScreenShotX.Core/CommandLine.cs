@@ -85,10 +85,20 @@ public enum GroupAction
     Next,
     Close,
     Rename,
+    /// <summary>Back to the group that was current before the last switch.</summary>
+    Previous,
+    /// <summary>Open the group manager window.</summary>
+    Manager,
 }
 
 /// <summary>A pin group command (spec 04 §4.7). Name is the group; NewName only for a rename.</summary>
 public sealed record GroupCommand(GroupAction Action, string Name = "", string NewName = "") : Command;
+
+/// <summary>
+/// Convert what is on the clipboard and paste it into the program in front (spec 03 §3.8): text
+/// as a picture of it, or formatted text as plain text.
+/// </summary>
+public sealed record PasteConvertedCommand(bool AsImage) : Command;
 
 /// <summary>Delete the capture record and the remembered regions.</summary>
 public sealed record ClearHistoryCommand : Command;
@@ -146,9 +156,12 @@ public static class CommandLine
           show-pins | hide-pins | toggle-pins
           restore-pins                    Move pins that are off every display back into view
           group new NAME                  Create a pin group and switch to it
-          group switch NAME | group next
+          group switch NAME | group next | group previous
           group close NAME                Close a group and destroy its pins
           group rename OLD NEW
+          group manager                   Open the window that renames, closes and reorders groups
+          paste-as-image                  Paste the clipboard's text into the program in front, as a picture
+          paste-as-text                   Paste the clipboard's formatted text there as plain text
           clear-group                     Destroy every pin in the current group
           clear-history                   Delete the capture history
           enable-hotkeys | disable-hotkeys | toggle-hotkeys
@@ -194,6 +207,8 @@ public static class CommandLine
             "restore-pins" => rest.End(new RestorePinsCommand()),
             "group" => ParseGroup(rest),
             "clear-group" => rest.End(new ClearGroupCommand()),
+            "paste-as-image" => rest.End(new PasteConvertedCommand(AsImage: true)),
+            "paste-as-text" => rest.End(new PasteConvertedCommand(AsImage: false)),
             "clear-history" => rest.End(new ClearHistoryCommand()),
             "enable-hotkeys" => rest.End(new HotkeysCommand(Toggle.On)),
             "disable-hotkeys" => rest.End(new HotkeysCommand(Toggle.Off)),
@@ -317,10 +332,12 @@ public static class CommandLine
             "next" => (GroupAction.Next, 0),
             "close" => (GroupAction.Close, 1),
             "rename" => (GroupAction.Rename, 2),
+            "previous" => (GroupAction.Previous, 0),
+            "manager" => (GroupAction.Manager, 0),
             _ => null,
         };
         if (form is not { } f)
-            return r.Fail(verb is null ? "group needs new, switch, next, close or rename" : $"unknown group command '{verb}'");
+            return r.Fail(verb is null ? "group needs new, switch, next, previous, close, rename or manager" : $"unknown group command '{verb}'");
 
         var names = new string[2] { "", "" };
         for (int i = 0; i < f.Names; i++)

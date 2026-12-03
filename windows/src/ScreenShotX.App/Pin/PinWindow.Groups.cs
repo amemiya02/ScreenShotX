@@ -13,6 +13,8 @@ internal sealed unsafe partial class PinWindow
     // The clipboard as it was right after a pin copied its own picture.
     private static uint _ownCopySequence;
     private static bool _arranging;
+    // The group that was current before the last switch; in memory only.
+    private static string? _previousGroup;
 
     /// <summary>Asks before several pins are closed or destroyed at once. The self-test answers for the user.</summary>
     public static Func<string, bool>? Confirm { get; set; }
@@ -34,6 +36,8 @@ internal sealed unsafe partial class PinWindow
         GroupAction.Next => SwitchToNextGroup(),
         GroupAction.Close => CloseGroup(command.Name),
         GroupAction.Rename => RenameGroup(command.Name, command.NewName),
+        GroupAction.Previous => SwitchToPreviousGroup(),
+        GroupAction.Manager => GroupManagerWindow.Open() is not null,
         _ => false,
     };
 
@@ -61,9 +65,11 @@ internal sealed unsafe partial class PinWindow
             return false;
         }
         ClearSelection();
+        if (name != CurrentGroup) _previousGroup = CurrentGroup;
         PinStore.State.CurrentGroup = name;
-        // Switching is a request to see that group.
+        // Switching is a request to see that group, all of it.
         _allHidden = false;
+        _solo = null;
         ApplyVisibility();
         if (flash && AppSettings.Current.PinFlashOnGroupSwitch)
             foreach (var pin in All) pin.Flash();
@@ -85,6 +91,30 @@ internal sealed unsafe partial class PinWindow
         return true;
     }
 
+    /// <summary>The group that was current before the last switch, if it still exists.</summary>
+    public static string? PreviousGroup => _previousGroup is { } name && name != CurrentGroup && GroupNames.Contains(name) ? name : null;
+
+    /// <summary>Back to the group that was current before the last switch (spec 03 §3.5), with a line saying which it is.</summary>
+    public static bool SwitchToPreviousGroup()
+    {
+        if (PreviousGroup is not { } previous)
+        {
+            PinHint.Show(Strings.HintNoPreviousGroup);
+            return false;
+        }
+        SwitchGroup(previous);
+        PinHint.Show(string.Format(Strings.HintGroup, CurrentGroup, CountInGroup(CurrentGroup)));
+        return true;
+    }
+
+    /// <summary>Puts a group at another place in the list of groups (spec 03 §3.5).</summary>
+    public static bool MoveGroup(string name, int index)
+    {
+        if (PinStore.State.MoveGroup(name, index) != GroupError.None) return false;
+        PinStore.SaveManifest();
+        return true;
+    }
+
     /// <summary>Closes a group and destroys its pins, closed ones included. The last group stays.</summary>
     public static bool CloseGroup(string name)
     {
@@ -95,6 +125,8 @@ internal sealed unsafe partial class PinWindow
             return false;
         }
         foreach (var pin in Open.Concat(Closed).Where(p => p.Group == name).ToArray()) pin.Discard();
+        // Closing the current group moved on to another one.
+        if (_previousGroup == name || _previousGroup == CurrentGroup) _previousGroup = null;
         ApplyVisibility();
         PinStore.SaveManifest();
         Log.Info("Pin group closed");
@@ -110,6 +142,7 @@ internal sealed unsafe partial class PinWindow
             return false;
         }
         renamed = PinManifest.NormalizeGroupName(renamed);
+        if (_previousGroup == old) _previousGroup = renamed;
         foreach (var pin in Open.Concat(Closed))
             if (pin.Group == old) pin.Group = renamed;
         PinStore.SaveManifest();
@@ -121,6 +154,8 @@ internal sealed unsafe partial class PinWindow
     {
         if (!GroupNames.Contains(name) || Group == name || !Open.Remove(this)) return;
         Selection.Remove(this);
+        _solo?.Remove(this);
+        if (_solo is { Count: 0 }) _solo = null;
         Group = name;
         Open.Add(this);
         ApplyVisibility();
@@ -304,8 +339,8 @@ internal sealed unsafe partial class PinWindow
                 continue;
             }
             int offset = (keepOriginal ? i + 1 : i) * step;
-            Create(c.Pixels, c.Width, c.Height, new PointI(corner.X + offset, corner.Y + offset), _scale, c.SourceText, c.Kind);
+            Create(c.Pixels, c.Width, c.Height, new PointI(corner.X + offset, corner.Y + offset), _scale, c.SourceText, c.Kind, c.Animation);
         }
-        Log.Info($"{contents.Count} images dropped on a pin ({(keepOriginal ? "original kept" : "replaced")})");
+        Log.Info($"{contents.Count} items dropped on a pin ({(keepOriginal ? "original kept" : "replaced")})");
     }
 }

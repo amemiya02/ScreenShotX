@@ -149,6 +149,8 @@ On macOS the Control page has three sub-pages: Global Hotkeys (defaults in 04, 4
 [decision] Setting keys added for the features above, with their defaults: `detectElements` false, `maxHistoryRecords` 20 (0 turns history off), `playSoundOnCopy` false, `playSoundOnQuickSave` false, `quickSaveNotification` true, `thumbnailSize` 50, `pinSnapDistance` 20, `pinFlashOnGroupSwitch` true, `pinKeepOriginalOnDrop` false, `hotCorners` {}, `hotCornersEnabled` true, `checkForUpdates` true. Start at login is kept by the operating system, not in the file.
 
 [decision] Windows: setting keys added for pins, with their defaults: `pinBackgroundMode` `"pseudoTransparent"` (`transparent`, `pseudoTransparent`, `darkCheckerboard`, `lightCheckerboard`; for new pins with transparency), `pinIgnoreHtml` false, `pinEdgeResize` true, `pinDuplicateCheck` true, `pinMultiSelectIncludesActive` false, `pinConfirmCloseMultiple` true, `pinConfirmDestroyMultiple` true. Windows also reads `pinSnapDistance` (0–200, in logical units; 0 turns snapping off), `pinFlashOnGroupSwitch` and `pinKeepOriginalOnDrop` with the meaning and defaults above. The other platform ignores keys it does not know and keeps them when it rewrites the file.
+
+[decision] Windows: `pinShadow`, `pinUseCapturePosition`, `textToImage` and `neverPinFilePaths` act as described in 03, 3.9, and have rows on the Pins page of the preferences window. `pinOnAllSpaces` is read on Windows too: on (the default), pins show on every virtual desktop; off, each new pin is fixed to the desktop it is made on (03, 3.9). Two hotkeys are added under `hotkeys`, both `""` by default: `pasteAsImage` and `pasteAsText` (04, 4.7).
 [decision] Windows: the sound for `playSoundOnCopy` and `playSoundOnQuickSave` is the system's default sound, as the user has set it up in the system's sound settings (no sound when that is "none"). No sound file is shipped and none can be chosen. `playSoundOnCopy` covers a capture copied to the clipboard, not an image copied from a pin. After a quick save (from a capture or a pin) the notification shows the saved path, and clicking it shows the file in its folder; a quick save that fails is always reported, whatever `quickSaveNotification` says.
 
 [decision] ScreenShotX uses a versioned JSON config file with the same schema on both platforms. On macOS it lives in `~/Library/Application Support/ScreenShotX/`, on Windows in `%APPDATA%\ScreenShotX\`; a portable mode (config in the program folder) is an option on Windows.
@@ -216,7 +218,7 @@ Keys and defaults:
 | `pinUseCapturePosition` | `true` | |
 | `pinZoomAtPointer` | `true` | |
 | `pinSmoothScaling` | `true` | |
-| `pinOnAllSpaces` | `true` | macOS only |
+| `pinOnAllSpaces` | `true` | On Windows: off fixes new pins to one virtual desktop |
 | `pinActivateOnCreate` | `true` | |
 | `maxRecoverableClosedPins` | `1` | 0–100 |
 | `thumbnailSize` | `50` | 1–500, in logical units |

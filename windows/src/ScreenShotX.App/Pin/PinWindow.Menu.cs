@@ -29,6 +29,13 @@ internal sealed unsafe partial class PinWindow
         SmoothScaling,
         SelectAll,
         NewGroup,
+        Shadow,
+        Solo,
+        EndSolo,
+        OneDesktop,
+        Print,
+        ReplaceByFile,
+        ViewInFolder,
         // Ranges: one entry per background mode, one per group.
         BackgroundFirst = 100,
         GroupFirst = 1000,
@@ -65,8 +72,11 @@ internal sealed unsafe partial class PinWindow
         Add(menu, MenuItem.Copy, Strings.PinCopy + "\tCtrl+C");
         if (SourceText is not null) Add(menu, MenuItem.CopyText, Strings.PinCopyText + "\tCtrl+Shift+C");
         Add(menu, MenuItem.Replace, Strings.PinReplace + "\tCtrl+V");
+        Add(menu, MenuItem.ReplaceByFile, Strings.PinReplaceByFile);
         Add(menu, MenuItem.Save, Strings.PinSave + "\tCtrl+S");
         Add(menu, MenuItem.QuickSave, Strings.PinQuickSave + "\tCtrl+Shift+S");
+        Add(menu, MenuItem.Print, Strings.PinPrint + "\tCtrl+P");
+        if (PinStore.Directory is not null) Add(menu, MenuItem.ViewInFolder, Strings.PinViewInFolder);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_POPUP, (nuint)zoom.Value, $"{Strings.PinZoom} ({_zoom * 100:0.#}%)");
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_POPUP, (nuint)image.Value, Strings.PinImage);
@@ -83,7 +93,13 @@ internal sealed unsafe partial class PinWindow
         Add(menu, MenuItem.Annotate, Strings.PinAnnotate + "\tSpace");
         Add(menu, MenuItem.Thumbnail, Strings.PinThumbnail, check: _thumbnail);
         Add(menu, MenuItem.ClickThrough, Strings.PinClickThrough, check: _clickThrough);
+        Add(menu, MenuItem.Shadow, Strings.PinShadow, check: _shadow);
+        Add(menu, MenuItem.OneDesktop, Strings.PinOneDesktop, check: _oneDesktop);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
+        // Showing only some pins: this one or the selected ones; while that lasts, the way back.
+        if (SoloActive) Add(menu, MenuItem.EndSolo, Strings.PinEndSolo);
+        else if (All.Count > targets.Count)
+            Add(menu, MenuItem.Solo, targets.Count > 1 ? string.Format(Strings.PinSoloSelected, targets.Count) : Strings.PinSolo);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_POPUP, (nuint)groups.Value, Strings.PinMoveToGroup);
         Add(menu, MenuItem.SelectAll, Strings.PinSelectAll + "\tCtrl+A");
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
@@ -150,6 +166,19 @@ internal sealed unsafe partial class PinWindow
                 bool through = !_clickThrough;
                 foreach (var pin in Targets()) pin.SetClickThrough(through);
                 break;
+            case MenuItem.Shadow:
+                bool shadow = !_shadow;
+                foreach (var pin in Targets()) pin.SetShadow(shadow);
+                break;
+            case MenuItem.OneDesktop:
+                bool one = !_oneDesktop;
+                foreach (var pin in Targets()) pin.SetOneDesktop(one);
+                break;
+            case MenuItem.Solo: Solo(Targets()); break;
+            case MenuItem.EndSolo: EndSolo(); break;
+            case MenuItem.Print: Print(); break;
+            case MenuItem.ReplaceByFile: ReplaceByFile(); break;
+            case MenuItem.ViewInFolder: ViewInFolder(); break;
             case MenuItem.SelectAll: SelectAll(); break;
             case MenuItem.NewGroup:
                 // A new group for these pins: it is created without switching to it.

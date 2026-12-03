@@ -201,6 +201,21 @@ public sealed class PinManifest
         return GroupError.None;
     }
 
+    /// <summary>
+    /// Puts a group at another place in the list (spec 03 §3.5: reordering). The index is
+    /// brought into range. The order of the list is the order of <c>groups</c> in the file.
+    /// </summary>
+    public GroupError MoveGroup(string name, int index)
+    {
+        int from = Groups.IndexOf(name);
+        if (from < 0) return GroupError.Unknown;
+        index = Math.Clamp(index, 0, Groups.Count - 1);
+        if (index == from) return GroupError.None;
+        Groups.RemoveAt(from);
+        Groups.Insert(index, name);
+        return GroupError.None;
+    }
+
     /// <summary>After reading: every pin's group and the current group are in the list.</summary>
     public void RepairGroups()
     {
@@ -325,6 +340,18 @@ public sealed class PinRecord
     public string? SourceText { get; set; }
     public string Group { get; set; } = PinManifest.DefaultGroup;
 
+    /// <summary>
+    /// File name, inside the pins folder, of the animated image the pin plays; the image file
+    /// is then its first frame. Null for a still pin.
+    /// </summary>
+    public string? AnimationFile { get; set; }
+
+    /// <summary>
+    /// The virtual desktop the pin is fixed to, as the system names it; all zeros when the pin
+    /// is fixed but the desktop is not known. Null for a pin that shows on every desktop.
+    /// </summary>
+    public Guid? Desktop { get; set; }
+
     /// <summary>True if the image file has to be turned or mirrored before it is shown.</summary>
     public bool IsOriented => QuarterTurns != 0 || FlippedHorizontally || FlippedVertically;
 
@@ -371,6 +398,10 @@ public sealed class PinRecord
             Background = PinBackgrounds.Parse(Json.String(o["backgroundMode"])),
             SourceText = Json.String(o["sourceText"]),
             Group = Json.String(o["group"]) is { Length: > 0 } group ? group : PinManifest.DefaultGroup,
+            // The same rule as for the image: a file name, never a path.
+            AnimationFile = Json.String(o["animationFile"]) is { Length: > 0 } animation && animation.IndexOfAny(['/', '\\', ':']) < 0
+                && animation is not ("." or "..") ? animation : null,
+            Desktop = Guid.TryParse(Json.String(o["desktop"]), out var desktop) ? desktop : null,
         };
     }
 
@@ -398,6 +429,8 @@ public sealed class PinRecord
         // Only for pins made from text (spec 03 §3.10).
         if (SourceText is not null) o["sourceText"] = SourceText;
         o["group"] = Group;
+        if (AnimationFile is not null) o["animationFile"] = AnimationFile;
+        if (Desktop is { } desktop) o["desktop"] = desktop.ToString("D").ToUpperInvariant();
         return o;
     }
 }

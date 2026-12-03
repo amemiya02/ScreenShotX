@@ -235,3 +235,16 @@ IsHungAppWindow
 DwmFlush
 ChooseColorW
 ID2D1BitmapBrush
+// Pins: shadow, animated images, printing, pasting converted content, the group manager
+SendInput
+INPUT
+StartDocW
+StartPage
+EndPage
+EndDoc
+AbortDoc
+StretchDIBits
+GetDeviceCaps
+PrintDlgW
+GetOpenFileNameW
+IWICMetadataQueryReader

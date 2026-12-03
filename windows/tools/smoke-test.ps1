@@ -244,11 +244,11 @@ try {
     $pin = [W]::FirstVisible('ScreenShotX.Pin')
     if ($pin -ne [IntPtr]::Zero) {
         $r0 = [W]::Rect($pin)
-        Check 'pin sits where the selection was' ($r0 -eq '405x305@698,398') $r0
+        Check 'pin sits where the selection was' ($r0 -eq '417x317@692,392') $r0
         [In]::Move(900, 550); Start-Sleep -Milliseconds 100; [In]::Wheel(2); Start-Sleep -Milliseconds 200
-        $r1 = [W]::Rect($pin); Check 'wheel zooms the pin around the pointer' ($r1 -eq '485x365@658,368') $r1
+        $r1 = [W]::Rect($pin); Check 'wheel zooms the pin around the pointer' ($r1 -eq '497x377@652,362') $r1
         Drag 900 550 600 350
-        $r2 = [W]::Rect($pin); Check 'dragging moves the pin' ($r2 -eq '485x365@358,168') $r2
+        $r2 = [W]::Rect($pin); Check 'dragging moves the pin' ($r2 -eq '497x377@352,162') $r2
         if ([W]::ForegroundClass() -eq 'ScreenShotX.Pin') { [In]::Key(0x1B) }
         Check 'Esc closes the pin' (Wait { [W]::VisibleCount('ScreenShotX.Pin') -eq 0 })
         Hotkey 0x79

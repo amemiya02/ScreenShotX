@@ -214,9 +214,12 @@ restore-pins                    Move pins that are off every display back into v
 click-through                   Toggle click-through on the pin under the pointer,
                                 or turn it off on all pins when there is none
 group new NAME                  Create a group and switch to it
-group switch NAME | group next
+group switch NAME | group next | group previous
 group close NAME                Close a group and destroy its pins
 group rename OLD NEW
+group manager                   Open the window that renames, closes and reorders groups (Windows)
+paste-as-image                  Paste the clipboard's text into the program in front, as a picture (Windows)
+paste-as-text                   Paste the clipboard's formatted text there as plain text (Windows)
 clear-group                     Destroy every pin in the current group
 clear-history                   Delete the capture history
 enable-hotkeys | disable-hotkeys | toggle-hotkeys
@@ -242,12 +245,13 @@ Rules:
 - [decision] Relative paths in `file:PATH` and `--file` are taken from the caller's working directory, not the running app's.
 - [decision] `restore-pins` and the `group` commands work on both platforms. `group new` with a name that is empty or taken, and `group switch`, `close` or `rename` with a name that does not exist (or `close` of the last group), change nothing; Windows writes the reason to the log and the exit code stays 0, since the command was delivered. `group close` from the command line does not ask. `clear-group` destroys the pins of the current group only, closed ones included.
 - [decision] Windows: the `switchGroup` hotkey (`Mod+F3`) does what `group next` does; with a single group it only shows a hint.
+- [decision] Windows: `group previous` switches to the group that was current before the last switch, and `group manager` opens the group manager window; both take no further words (03, 3.9). `paste-as-image` and `paste-as-text` convert the clipboard and send Ctrl+V to the window that has the keyboard (03, 3.9); run from a command line they paste into whatever window is in front at that moment, so they are meant for the hotkeys `pasteAsImage` and `pasteAsText`, which are not set by default. Not implemented on macOS.
 - [decision] Windows: an instance that runs as administrator takes commands only from callers that are elevated too; from an ordinary process the invocation exits with code 1 and a message. Otherwise any program could have an administrator's process write files where it may not itself.
 - [decision] `custom-capture` opens a small dialog (one at most; asking again brings it to the front) and, when it is confirmed, runs a `capture` with what was entered: the kind of region (position and size, a size at the pointer, the display under the pointer, all displays, the active window, or "choose on screen"; Windows also offers the region of the last capture), the numbers that kind needs, a delay in seconds, and "copy at once", which adds the clipboard as output target so that no capture screen is shown. Position and size start with the region of the last successful capture. The dialog steps aside before the screen is frozen and gives the focus back to the window that had it, so "the active window" is the one the user was working in. A value that cannot be used is pointed out and the dialog stays open. Windows: the numbers are whole physical pixels, as on the command line; the delay accepts `.` or `,` as decimal mark.
 - Every command in the list is implemented on both platforms. Implemented on macOS only so far: the output targets `ocr` and `print`.
 - Not implemented yet on either platform: run an external command, wait for annotation, "only mark as successful", color picking as a command, barcodes from an image file, a blocking option, popping up the tray menu.
 
-Hotkey actions and their setting keys: `capture` (F1), `captureAndCopy` (`Mod+F1`), `customCapture` (Shift+F1), `pin` (F3), `togglePins` (Shift+F3), `switchGroup` (`Mod+F3`), `toggleClickThrough` (unset). [decision] Both platforms register all of them.
+Hotkey actions and their setting keys: `capture` (F1), `captureAndCopy` (`Mod+F1`), `customCapture` (Shift+F1), `pin` (F3), `togglePins` (Shift+F3), `switchGroup` (`Mod+F3`), `toggleClickThrough` (unset). [decision] Both platforms register all of them. [decision] Windows also has `pasteAsImage` and `pasteAsText` (both unset).
 
 Hot corners: the setting `hotCorners` maps `topLeft`, `topRight`, `bottomLeft` and `bottomRight` to a command line as written above without the program name, for example `"topLeft": "toggle-pins"`. The command runs when the pointer has rested in the corner for about half a second with no mouse button down, once per visit. `hotCornersEnabled` turns all of them off. [decision] Implemented on both platforms. Windows: corners do not fire while a capture is open, and the visit that opened a capture is used up, so the command does not run again when the capture ends with the pointer still in the corner. [decision]
 

@@ -29,8 +29,8 @@ internal static class PinStore
     {
         if (Directory is not { } directory) return;
         string path = Path.Combine(directory, pin.ImageFile);
-        byte[] pixels = pin.RawPixels;
-        var (width, height) = pin.ImagePixels;
+        // For an animated pin: its first frame, as the animation's file has it.
+        var (pixels, width, height) = pin.StoredImage;
         // The alpha channel is only written for a picture that uses it (spec 03 §3.10).
         bool alpha = pin.HasAlpha;
         Enqueue(() =>
@@ -38,6 +38,20 @@ internal static class PinStore
             System.IO.Directory.CreateDirectory(directory);
             string temporary = path + ".tmp";
             PngWriter.Write(temporary, pixels, width, height, alpha);
+            File.Move(temporary, path, overwrite: true);
+        });
+    }
+
+    /// <summary>Writes another file of a pin into the pins folder: the animated image it plays (spec 03 §3.10).</summary>
+    public static void SaveFile(string name, byte[] content)
+    {
+        if (Directory is not { } directory) return;
+        string path = Path.Combine(directory, name);
+        Enqueue(() =>
+        {
+            System.IO.Directory.CreateDirectory(directory);
+            string temporary = path + ".tmp";
+            File.WriteAllBytes(temporary, content);
             File.Move(temporary, path, overwrite: true);
         });
     }

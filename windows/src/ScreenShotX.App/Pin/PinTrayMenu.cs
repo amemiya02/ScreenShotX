@@ -8,8 +8,10 @@ namespace ScreenShotX.App.Pin;
 internal static unsafe class PinTrayMenu
 {
     // Kept clear of the app's own menu ids.
-    private const int NextGroup = 5000, RestorePins = 5001, NewGroup = 5002, RenameGroup = 5003, CloseGroup = 5004, ClearGroup = 5005;
-    private const int GroupFirst = 5100, GroupLast = 5999;
+    private const int NextGroup = 5000, RestorePins = 5001, NewGroup = 5002, RenameGroup = 5003, CloseGroup = 5004, ClearGroup = 5005,
+        PreviousGroup = 5006, ManageGroups = 5007, EndSolo = 5008, ClickThroughOff = 5009;
+    // Each group has a submenu of its own: switch to it, rename it, close it.
+    public const int GroupFirst = 5100, GroupLast = 5999, GroupSwitch = 0, GroupRename = 1, GroupClose = 2, PerGroup = 3;
     private static string[] _shown = [];
 
     /// <summary>Adds the pin entries to the tray menu.</summary>
@@ -18,14 +20,22 @@ internal static unsafe class PinTrayMenu
     {
         var groups = PInvoke.CreatePopupMenu();
         _shown = [.. PinWindow.GroupNames];
-        for (int i = 0; i < _shown.Length && GroupFirst + i <= GroupLast; i++)
+        for (int i = 0; i < _shown.Length && GroupFirst + (i + 1) * PerGroup - 1 <= GroupLast; i++)
         {
             bool current = _shown[i] == PinWindow.CurrentGroup;
-            PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_STRING | (current ? MENU_ITEM_FLAGS.MF_CHECKED : 0), (nuint)(GroupFirst + i), PinWindow.GroupLabel(_shown[i]));
+            int first = GroupFirst + i * PerGroup;
+            var one = PInvoke.CreatePopupMenu();
+            PInvoke.AppendMenu(one, MENU_ITEM_FLAGS.MF_STRING | (current ? MENU_ITEM_FLAGS.MF_GRAYED : 0), (nuint)(first + GroupSwitch), Strings.MenuGroupSwitch);
+            PInvoke.AppendMenu(one, MENU_ITEM_FLAGS.MF_STRING, (nuint)(first + GroupRename), Strings.MenuGroupRename);
+            PInvoke.AppendMenu(one, MENU_ITEM_FLAGS.MF_STRING | (_shown.Length > 1 ? 0 : MENU_ITEM_FLAGS.MF_GRAYED), (nuint)(first + GroupClose), Strings.MenuGroupClose);
+            PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_POPUP | (current ? MENU_ITEM_FLAGS.MF_CHECKED : 0), (nuint)one.Value, PinWindow.GroupLabel(_shown[i]));
         }
         PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
         PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_STRING | (_shown.Length > 1 ? 0 : MENU_ITEM_FLAGS.MF_GRAYED), NextGroup,
             nextGroupKey is null ? Strings.MenuNextGroup : Strings.MenuNextGroup + (char)9 + nextGroupKey);
+        PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_STRING | (PinWindow.PreviousGroup is null ? MENU_ITEM_FLAGS.MF_GRAYED : 0), PreviousGroup, Strings.MenuPreviousGroup);
+        PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_STRING, ManageGroups, Strings.MenuManageGroups);
+        PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
         PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_STRING, NewGroup, Strings.MenuNewGroup);
         PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_STRING, RenameGroup, Strings.MenuRenameGroup);
         PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_STRING | (_shown.Length > 1 ? 0 : MENU_ITEM_FLAGS.MF_GRAYED), CloseGroup, Strings.MenuCloseGroup);
@@ -33,7 +43,13 @@ internal static unsafe class PinTrayMenu
 
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_POPUP, (nuint)groups.Value, Strings.MenuGroups);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, RestorePins, Strings.MenuRestorePins);
+        // Two ways back that are only offered while there is something to come back from.
+        if (PinWindow.SoloActive) PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, EndSolo, Strings.MenuEndSolo);
+        if (PinWindow.AnyClickThrough) PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, ClickThroughOff, Strings.MenuClickThroughOff);
     }
+
+    /// <summary>The menu entry of one group's submenu: <see cref="GroupSwitch"/>, <see cref="GroupRename"/> or <see cref="GroupClose"/>.</summary>
+    public static int GroupEntry(int groupIndex, int action) => GroupFirst + groupIndex * PerGroup + action;
 
     /// <summary>Carries out a chosen entry. Returns false if the entry is not one of the pin entries.</summary>
     public static bool Handle(int chosen)
@@ -59,8 +75,28 @@ internal static unsafe class PinTrayMenu
                 int count = PinWindow.All.Count;
                 if (count > 0 && Confirm(string.Format(Strings.ConfirmClearGroup, count))) PinWindow.ClearCurrentGroup();
                 return true;
-            case >= GroupFirst and <= GroupLast when chosen - GroupFirst < _shown.Length:
-                PinWindow.SwitchGroup(_shown[chosen - GroupFirst]);
+            case PreviousGroup:
+                PinWindow.SwitchToPreviousGroup();
+                return true;
+            case ManageGroups:
+                GroupManagerWindow.Open();
+                return true;
+            case EndSolo:
+                PinWindow.EndSolo();
+                return true;
+            case ClickThroughOff:
+                PinWindow.ClickThroughOffAll();
+                return true;
+            case >= GroupFirst and <= GroupLast when (chosen - GroupFirst) / PerGroup < _shown.Length:
+                string group = _shown[(chosen - GroupFirst) / PerGroup];
+                // The menu was built a moment ago; the group may be gone since.
+                if (!PinWindow.GroupNames.Contains(group)) return true;
+                switch ((chosen - GroupFirst) % PerGroup)
+                {
+                    case GroupSwitch: PinWindow.SwitchGroup(group); break;
+                    case GroupRename: AskRename(group); break;
+                    case GroupClose: AskClose(group); break;
+                }
                 return true;
         }
         return false;
@@ -86,7 +122,7 @@ internal static unsafe class PinTrayMenu
         return PinWindow.CreateGroup(name, switchTo) ? name : null;
     }
 
-    private static void AskRename(string group)
+    public static void AskRename(string group)
     {
         if (NameDialog.Ask(Strings.GroupRenameTitle, Strings.GroupNameLabel, group) is not { } name) return;
         name = PinManifest.NormalizeGroupName(name);
@@ -95,7 +131,7 @@ internal static unsafe class PinTrayMenu
         else PinWindow.RenameGroup(group, name);
     }
 
-    private static void AskClose(string group)
+    public static void AskClose(string group)
     {
         if (PinWindow.GroupNames.Count < 2)
         {

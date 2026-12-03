@@ -56,4 +56,44 @@ internal static partial class Strings
     // {0} number of pins, {1} how many can be brought back
     public const string ConfirmCloseSomeLost = "确定关闭选中的 {0} 张贴图吗？关闭后只能恢复最近的 {1} 张，其余将被销毁。";
     public const string ConfirmDestroy = "确定销毁选中的 {0} 张贴图吗？此操作无法恢复。";
+
+    public const string PinShadow = "阴影";
+    public const string PinSolo = "只显示这张贴图";
+    // {0} number of selected pins
+    public const string PinSoloSelected = "只显示选中的 {0} 张";
+    public const string PinEndSolo = "显示全部贴图";
+    public const string PinOneDesktop = "只在当前虚拟桌面显示";
+    public const string PinPrint = "打印…";
+    public const string PinReplaceByFile = "替换为文件…";
+    public const string PinViewInFolder = "在文件夹中查看";
+    public const string PinFileFilter = "图片文件";
+    // {0} number of pins put aside
+    public const string HintSolo = "只显示所选贴图，其余 {0} 张已暂时隐藏";
+    public const string HintNotAnImage = "这个文件不是可以读取的图片";
+    public const string HintNoTextToPaste = "剪贴板里没有可以转换的文字";
+    public const string HintPasteKeysHeld = "已转换剪贴板内容，请松开按键后自行粘贴";
+    public const string HintNoPreviousGroup = "没有上一个贴图组";
+
+    public const string MenuEndSolo = "显示全部贴图（结束单独显示）";
+    public const string MenuClickThroughOff = "关闭所有贴图的鼠标穿透";
+    public const string MenuPreviousGroup = "切换到上一个贴图组";
+    public const string MenuManageGroups = "管理贴图组…";
+    public const string MenuGroupSwitch = "切换到此组";
+
+    public const string GroupManagerTitle = "管理贴图组";
+    public const string GroupManagerSwitch = "切换";
+    public const string GroupManagerNew = "新建…";
+    public const string GroupManagerRename = "重命名…";
+    public const string GroupManagerClose = "关闭…";
+    public const string GroupManagerUp = "上移";
+    public const string GroupManagerDown = "下移";
+    public const string GroupManagerDone = "完成";
+    // {0} group name, {1} number of pins; the current group gets the mark in front
+    public const string GroupManagerEntry = "{0}（{1} 张）";
+    public const string GroupManagerCurrent = "● ";
+    public const string GroupManagerOther = "    ";
+
+    public const string CommandPasteAsImage = "将文字作为图片粘贴";
+    public const string CommandPasteAsText = "粘贴为纯文本";
+    public const string SettingsPinAllDesktops = "新贴图显示在所有虚拟桌面";
 }

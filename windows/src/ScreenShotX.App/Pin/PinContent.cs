@@ -11,38 +11,50 @@ internal sealed record PinContent(byte[] Pixels, int Width, int Height, string? 
 {
     private const float CardWidthDip = 150f, CardSwatchDip = 84f;
 
+    /// <summary>The animation the picture is the first frame of, when it came from an animated image file.</summary>
+    public PinAnimation? Animation { get; init; }
+
+    /// <summary>The image file the picture was read from, when it was a copied or dropped file.</summary>
+    public string? FilePath { get; init; }
+
     /// <summary>
-    /// What the clipboard holds, in this order (spec 03 §3.9): a picture as it is; text that is
-    /// a colour value as a colour card; copied HTML laid out as rich text; other text rendered
+    /// What the clipboard holds, in the order of <see cref="ClipboardRules.Order"/> (spec 03
+    /// §3.9): a picture as it is; text that is a colour value as a colour card; and, while text
+    /// is turned into pictures, copied HTML laid out as rich text and other text rendered
     /// plainly; copied files, as images where they are images and as their paths otherwise.
     /// </summary>
     public static List<PinContent> FromClipboard(HWND owner, float scale)
     {
+        var settings = AppSettings.Current;
         var result = new List<PinContent>();
-        if (PinClipboard.TryGetImage(owner, out var pixels, out int width, out int height))
-        {
-            result.Add(new PinContent(pixels, width, height, null));
-            return result;
-        }
-
+        bool hasImage = PinClipboard.TryGetImage(owner, out var pixels, out int width, out int height);
         string? text = ClipboardText.TryGet(owner);
-        if (text is not null && ColorText.TryParse(text, out _) && FromText(text, scale) is { } card)
+        string? html = PinClipboard.TryGetHtml(owner);
+        var files = ClipboardFiles.TryGet(owner);
+        var order = ClipboardRules.Order(hasImage, text is not null && ColorText.TryParse(text, out _), html is not null, text is not null, files.Count > 0, settings);
+        foreach (var pick in order)
         {
-            result.Add(card);
-            return result;
+            switch (pick)
+            {
+                case ClipboardPick.Image:
+                    result.Add(new PinContent(pixels, width, height, null));
+                    break;
+                case ClipboardPick.Color when FromText(text!, scale) is { } card:
+                    result.Add(card);
+                    break;
+                case ClipboardPick.Html when FromHtml(html!, text, scale) is { } fromHtml:
+                    result.Add(fromHtml);
+                    break;
+                case ClipboardPick.Text when FromText(text!, scale, detectColor: false) is { } fromText:
+                    result.Add(fromText);
+                    break;
+                case ClipboardPick.Files:
+                    foreach (string file in files)
+                        if (FromFile(file, scale, ClipboardRules.PinsFilePaths(settings)) is { } fromFile) result.Add(fromFile);
+                    break;
+            }
+            if (result.Count > 0) break;
         }
-        if (!AppSettings.Current.PinIgnoreHtml && PinClipboard.TryGetHtml(owner) is { } html && FromHtml(html, text, scale) is { } fromHtml)
-        {
-            result.Add(fromHtml);
-            return result;
-        }
-        if (text is not null && FromText(text, scale) is { } fromText)
-        {
-            result.Add(fromText);
-            return result;
-        }
-        foreach (string file in ClipboardFiles.TryGet(owner))
-            if (FromFile(file, scale) is { } fromFile) result.Add(fromFile);
         return result;
     }
 
@@ -68,12 +80,19 @@ internal sealed record PinContent(byte[] Pixels, int Width, int Height, string? 
         return TextImage.Render(text, scale, out int w, out int h) is { } pixels ? new PinContent(pixels, w, h, text, PinKind.Text) : null;
     }
 
-    /// <summary>An image file as an image; any other file as its path (spec 03 §3.2).</summary>
-    public static PinContent? FromFile(string path, float scale)
+    /// <summary>An image file as an image, animated if the file is; any other file as its path (spec 03 §3.2).</summary>
+    /// <param name="pathAsText">Whether a file that is not an image is pinned as its path, or not at all.</param>
+    public static PinContent? FromFile(string path, float scale, bool pathAsText = true)
     {
-        if (ImageCodec.Load(path, out int w, out int h, keepAlpha: true) is { } pixels) return new PinContent(pixels, w, h, null);
-        return TextImage.Render(path, scale, out w, out h) is { } text ? new PinContent(text, w, h, path, PinKind.Text) : null;
+        if (PinAnimation.Load(path) is { } animation)
+            return new PinContent(animation.Frames[0], animation.Width, animation.Height, null) { Animation = animation, FilePath = path };
+        if (ImageCodec.Load(path, out int w, out int h, keepAlpha: true) is { } pixels) return new PinContent(pixels, w, h, null) { FilePath = path };
+        return pathAsText ? FromPath(path, scale) : null;
     }
+
+    /// <summary>A file's path as a text pin.</summary>
+    public static PinContent? FromPath(string path, float scale) =>
+        TextImage.Render(path, scale, out int w, out int h) is { } text ? new PinContent(text, w, h, path, PinKind.Text) : null;
 
     /// <summary>A block of the colour above its value in both notations.</summary>
     private static PinContent? ColorCard(uint rgb, string source, float scale)

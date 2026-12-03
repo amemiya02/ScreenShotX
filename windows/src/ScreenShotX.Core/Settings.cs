@@ -51,7 +51,7 @@ public sealed class Settings
     public bool PinUseCapturePosition { get; set; } = true;
     public bool PinZoomAtPointer { get; set; } = true;
     public bool PinSmoothScaling { get; set; } = true;
-    /// <summary>macOS only; kept for the file's sake.</summary>
+    /// <summary>New pins show on every virtual desktop; off fixes each to the desktop it is made on (spec 03 §3.8).</summary>
     public bool PinOnAllSpaces { get; set; } = true;
     public bool PinActivateOnCreate { get; set; } = true;
     public int MaxRecoverableClosedPins { get; set; } = 1;
@@ -184,6 +184,8 @@ public sealed class Settings
             h.TogglePins = String(hotkeys, "togglePins", h.TogglePins);
             h.SwitchGroup = String(hotkeys, "switchGroup", h.SwitchGroup);
             h.ToggleClickThrough = String(hotkeys, "toggleClickThrough", h.ToggleClickThrough);
+            h.PasteAsImage = String(hotkeys, "pasteAsImage", h.PasteAsImage);
+            h.PasteAsText = String(hotkeys, "pasteAsText", h.PasteAsText);
             s._unknownHotkeys = Unknown(hotkeys, HotkeySettings.Actions);
         }
 
@@ -406,7 +408,7 @@ public sealed class Settings
 public sealed class HotkeySettings
 {
     /// <summary>The action names used as keys in the file.</summary>
-    public static readonly string[] Actions = ["capture", "captureAndCopy", "customCapture", "pin", "togglePins", "toggleClickThrough", "switchGroup"];
+    public static readonly string[] Actions = ["capture", "captureAndCopy", "customCapture", "pin", "togglePins", "toggleClickThrough", "switchGroup", "pasteAsImage", "pasteAsText"];
 
     public string Capture { get; set; } = "F1";
     public string CaptureAndCopy { get; set; } = "Mod+F1";
@@ -421,6 +423,12 @@ public sealed class HotkeySettings
     /// <summary>Toggles click-through for the pin under the pointer (spec 03 §3.3). Not set by default.</summary>
     public string ToggleClickThrough { get; set; } = "";
 
+    /// <summary>Pastes the clipboard's text into the program in front as a picture (spec 03 §3.8). Not set by default.</summary>
+    public string PasteAsImage { get; set; } = "";
+
+    /// <summary>Pastes the clipboard's formatted text there as plain text. Not set by default.</summary>
+    public string PasteAsText { get; set; } = "";
+
     /// <summary>The hotkey of an action, by its name in <see cref="Actions"/>.</summary>
     public string this[string action]
     {
@@ -433,6 +441,8 @@ public sealed class HotkeySettings
             "togglePins" => TogglePins,
             "switchGroup" => SwitchGroup,
             "toggleClickThrough" => ToggleClickThrough,
+            "pasteAsImage" => PasteAsImage,
+            "pasteAsText" => PasteAsText,
             _ => throw new ArgumentOutOfRangeException(nameof(action)),
         };
         set
@@ -446,6 +456,8 @@ public sealed class HotkeySettings
                 case "togglePins": TogglePins = value; break;
                 case "switchGroup": SwitchGroup = value; break;
                 case "toggleClickThrough": ToggleClickThrough = value; break;
+                case "pasteAsImage": PasteAsImage = value; break;
+                case "pasteAsText": PasteAsText = value; break;
                 default: throw new ArgumentOutOfRangeException(nameof(action));
             }
         }

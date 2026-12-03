@@ -290,7 +290,7 @@ internal sealed partial class CaptureSession
         }
         if (outputs.HasFlag(CaptureOutputs.Pin))
         {
-            PinWindow.Create(pixels, area.Width, area.Height, new PointI(area.Left, area.Top), scale);
+            PinWindow.CreateFromCapture(pixels, area.Width, area.Height, new PointI(area.Left, area.Top), scale);
             Log.Info($"Capture succeeded: pinned to screen {area.Width}×{area.Height} @({area.Left},{area.Top})");
         }
     }
@@ -377,7 +377,7 @@ internal sealed partial class CaptureSession
         float scale = MonitorAt(new PointI(s.Left, s.Top)).Scale;
         if (!TakeSelection(out var pixels, out var sel)) return null;
 
-        var pin = PinWindow.Create(pixels, sel.Width, sel.Height, new PointI(sel.Left, sel.Top), scale);
+        var pin = PinWindow.CreateFromCapture(pixels, sel.Width, sel.Height, new PointI(sel.Left, sel.Top), scale);
         Log.Info($"Capture succeeded: pinned to screen {sel.Width}×{sel.Height} @({sel.Left},{sel.Top})");
         return pin;
     }
