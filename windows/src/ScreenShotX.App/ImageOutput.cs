@@ -40,7 +40,7 @@ internal static unsafe class ImageOutput
                 // A folder that does not exist yet is created when first used.
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 string target = unique ? FileNameTemplate.Unique(path, File.Exists) : path;
-                ImageCodec.Save(target, bgra, width, height);
+                ImageCodec.Save(target, bgra, width, height, AppSettings.Current.ImageQuality);
                 // The path can contain the user name; the log only notes that a file was written.
                 Log.Info($"{what} {width}×{height}");
                 done?.Invoke(target);
@@ -59,6 +59,10 @@ internal static unsafe class ImageOutput
         const int capacity = 1024;
         char* buffer = stackalloc char[capacity];
         string name = DefaultFileName(DateTime.Now, windowTitle);
+        // The format chosen at the last manual save wins over the template's (spec 05 §5.3).
+        var settings = AppSettings.Current;
+        if (settings.RememberLastExtension && SaveFormat(settings.LastExtension) is { } last && SaveFormat(FileNameTemplate.ExtensionOf(name)) != last)
+            name = Path.ChangeExtension(name, last);
         name.AsSpan(0, Math.Min(name.Length, capacity - 1)).CopyTo(new Span<char>(buffer, capacity - 1));
         buffer[Math.Min(name.Length, capacity - 1)] = '\0';
 
@@ -86,7 +90,29 @@ internal static unsafe class ImageOutput
                 Flags = OPEN_FILENAME_FLAGS.OFN_OVERWRITEPROMPT | OPEN_FILENAME_FLAGS.OFN_PATHMUSTEXIST |
                         OPEN_FILENAME_FLAGS.OFN_NOCHANGEDIR | OPEN_FILENAME_FLAGS.OFN_EXPLORER,
             };
-            return PInvoke.GetSaveFileName(ref dialog) ? new string(buffer) : null;
+            if (!PInvoke.GetSaveFileName(ref dialog)) return null;
+            string chosen = new(buffer);
+            RememberFormat(chosen);
+            return chosen;
         }
+    }
+
+    /// <summary>The format a file extension stands for in the save dialog: "png", "jpg" or "bmp"; null for anything else.</summary>
+    public static string? SaveFormat(string? extension) => extension?.TrimStart('.').ToLowerInvariant() switch
+    {
+        "png" => "png",
+        "jpg" or "jpeg" => "jpg",
+        "bmp" => "bmp",
+        _ => null,
+    };
+
+    /// <summary>Keeps the format of a file the user just chose to save, for the next save dialog.</summary>
+    public static void RememberFormat(string chosenPath)
+    {
+        var settings = AppSettings.Current;
+        if (!settings.RememberLastExtension || SaveFormat(Path.GetExtension(chosenPath)) is not { } format || format == settings.LastExtension) return;
+        settings.LastExtension = format;
+        // A settings file that cannot be written is reported where the user changes settings; here the choice just lasts until exit.
+        AppSettings.Save();
     }
 }

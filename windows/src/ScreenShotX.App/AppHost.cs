@@ -26,9 +26,10 @@ internal sealed unsafe class AppHost : Win32Window
     private const uint SettingsTouchedMessage = PInvoke.WM_APP + 3;
     private const uint NotifyMessage = PInvoke.WM_APP + 4;
     private const uint UpdateResultMessage = PInvoke.WM_APP + 5;
+    private const uint UpdateInstallMessage = PInvoke.WM_APP + 6;
     private const uint BalloonClicked = PInvoke.WM_USER + 5; // NIN_BALLOONUSERCLICK
     private const uint TrayIconId = 1;
-    private const nuint SettingsTimer = 1, UpdateTimer = 2, CornerTimer = 3;
+    private const nuint SettingsTimer = 1, UpdateTimer = 2, CornerTimer = 3, UpdateInstallTimer = 4;
     private const uint FirstUpdateCheckDelay = 8_000, UpdateCheckInterval = 3_600_000, CornerInterval = 100;
     private const nuint FirstDelayTimer = 100;
     private const int MenuSnip = 1, MenuExit = 2, MenuPaste = 3, MenuTogglePins = 4, MenuDisableHotkeys = 5, MenuPreferences = 6,
@@ -61,6 +62,7 @@ internal sealed unsafe class AppHost : Win32Window
     private ReleaseInfo? _availableUpdate;
     private volatile UpdateOutcome? _updateOutcome;
     private bool _checkingUpdates, _updateAnswerWanted;
+    private readonly UpdateFlow _updateFlow;
     private readonly uint _taskbarCreated;
     private nuint _nextDelayTimer = FirstDelayTimer;
     private HICON _icon;
@@ -85,7 +87,8 @@ internal sealed unsafe class AppHost : Win32Window
         _session.Prepare();
         // Pins from the last run come back before anything else can add new ones (spec 06 §6.6).
         // Beside the settings file, so a different settings file brings its own set of pins.
-        PinStore.Directory = Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "pins");
+        // With "auto backup" off nothing of the pins is written or read; what is on disk stays (spec 03 §3.7).
+        PinStore.Directory = AppSettings.Current.AutoBackup ? Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "pins") : null;
         PinWindow.Annotate = pin => _session.StartForPin(pin);
         int restored = PinStore.Restore();
         if (restored > 0) Log.Info($"{restored} pins restored");
@@ -101,6 +104,8 @@ internal sealed unsafe class AppHost : Win32Window
             _notifications.Enqueue((title, text, warning, click));
             PInvoke.PostMessage(host, NotifyMessage, default, default);
         };
+        // Installing an update: asked for by the user, never while a capture is open (spec 06 §6.7).
+        _updateFlow = new UpdateFlow(Handle, UpdateInstallMessage, UpdateInstallTimer, () => _session.IsActive, (title, text, warning, click) => Notify(title, text, warning, click), Destroy);
         // The quiet update check, a little after the start and then whenever a day has passed (spec 06 §6.7).
         PInvoke.SetTimer(Handle, UpdateTimer, FirstUpdateCheckDelay, null);
 
@@ -160,6 +165,10 @@ internal sealed unsafe class AppHost : Win32Window
                 OnUpdateResult();
                 return default;
 
+            case UpdateInstallMessage:
+                _updateFlow.OnPosted(wParam.Value, lParam.Value);
+                return default;
+
             case PInvoke.WM_DISPLAYCHANGE:
             case PInvoke.WM_DPICHANGED:
                 // Rebuild immediately so the next capture never uses stale monitor geometry (spec 06 §6.2).
@@ -197,6 +206,12 @@ internal sealed unsafe class AppHost : Win32Window
         if (id == CornerTimer)
         {
             OnCornerTick();
+            return;
+        }
+        if (id == UpdateInstallTimer)
+        {
+            // The update is ready and was waiting for a capture to close.
+            _updateFlow.TryCommit();
             return;
         }
         PInvoke.KillTimer(Handle, id);
@@ -450,7 +465,7 @@ internal sealed unsafe class AppHost : Win32Window
     {
         bool answer = _updateAnswerWanted;
         // The answer may be a message box; until it is closed no second check is started.
-        if (_updateOutcome is { } outcome && Updater.Present(outcome, answer, Updater.Version, Notify) is { } changed)
+        if (_updateOutcome is { } outcome && Updater.Present(outcome, answer, Updater.Version, Notify, _updateFlow.Offer) is { } changed)
             _availableUpdate = changed.Release;
         _checkingUpdates = false;
         _updateAnswerWanted = false;
@@ -641,7 +656,8 @@ internal sealed unsafe class AppHost : Win32Window
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuPreferences, Strings.MenuPreferences);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuHelp, Strings.MenuHelp);
         if (_availableUpdate is { } update)
-            PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuDownloadUpdate, string.Format(Strings.MenuDownloadUpdate, update.Version));
+            PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuDownloadUpdate, string.Format(
+                UpdateInstaller.Obstacle(update, out _) == UpdateProblem.None ? Strings.MenuInstallUpdate : Strings.MenuDownloadUpdate, update.Version));
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuCheckUpdates, Strings.MenuCheckUpdates);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuExit, Strings.MenuExit);
@@ -655,7 +671,7 @@ internal sealed unsafe class AppHost : Win32Window
         if (PinTrayMenu.Handle(chosen)) return;
 
         if (chosen == MenuHelp) Dialogs.Open(UpdateCheck.HelpPage);
-        else if (chosen == MenuDownloadUpdate && _availableUpdate is { } release) Dialogs.Open(release.PageUrl);
+        else if (chosen == MenuDownloadUpdate && _availableUpdate is { } release) _updateFlow.Offer(release);
 
         Command? command = chosen switch
         {
@@ -680,6 +696,7 @@ internal sealed unsafe class AppHost : Win32Window
         SettingsWindow.CloseIfOpen();
         CustomCaptureWindow.CloseIfOpen();
         Feedback.Notifier = null;
+        _updateFlow.Abandon();
         PInvoke.KillTimer(Handle, UpdateTimer);
         PInvoke.KillTimer(Handle, CornerTimer);
         // Closed pins are destroyed; the rest stay on disk for the next start (spec 03 §3.4).

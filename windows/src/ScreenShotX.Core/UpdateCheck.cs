@@ -30,12 +30,47 @@ public static class VersionNumber
         }
         return false;
     }
+
+    /// <summary>
+    /// The parts of a version written as plain numbers and nothing else: one to four of them, each
+    /// 0–65535 without leading zeros, joined by dots. Null for anything else (a pre-release tag,
+    /// a "v", white space). Only such a version can be compared exactly with a program file's.
+    /// </summary>
+    public static int[]? Plain(string text)
+    {
+        string[] parts = text.Split('.');
+        if (parts.Length is < 1 or > 4) return null;
+        var result = new int[parts.Length];
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string part = parts[i];
+            if (part.Length is < 1 or > 5 || !part.All(char.IsAsciiDigit) || (part.Length > 1 && part[0] == '0')) return null;
+            result[i] = int.Parse(part, System.Globalization.CultureInfo.InvariantCulture);
+            if (result[i] > 65535) return null;
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Whether a program file's version (the two halves of its fixed version resource) is exactly
+    /// the given plain version, parts that are not written counting as 0.
+    /// </summary>
+    public static bool IsFileVersion(string version, uint most, uint least)
+    {
+        if (Plain(version) is not { } parts) return false;
+        uint[] file = [most >> 16, most & 0xFFFF, least >> 16, least & 0xFFFF];
+        for (int i = 0; i < 4; i++)
+            if (file[i] != (i < parts.Length ? (uint)parts[i] : 0)) return false;
+        return true;
+    }
 }
 
 /// <summary>A published release, as the project's release page describes it (spec 06 §6.7).</summary>
-public sealed record ReleaseInfo(string TagName, string? HtmlUrl, IReadOnlyList<string> AssetNames)
+public sealed record ReleaseInfo(string TagName, string? HtmlUrl, IReadOnlyList<ReleaseAsset> Assets)
 {
     public const string WindowsPlatform = "windows-x64";
+
+    public IReadOnlyList<string> AssetNames => [.. Assets.Select(a => a.Name)];
 
     /// <summary>The version the tag names, without the leading "v".</summary>
     public string Version
@@ -51,7 +86,7 @@ public sealed record ReleaseInfo(string TagName, string? HtmlUrl, IReadOnlyList<
     public static string PackageName(string version, string platform) => $"ScreenShotX-{version}-{platform}.zip";
 
     /// <summary>Whether the release carries a package for the platform.</summary>
-    public bool HasPackage(string platform) => AssetNames.Contains(PackageName(Version, platform), StringComparer.Ordinal);
+    public bool HasPackage(string platform) => Assets.Any(a => a.Name == PackageName(Version, platform));
 
     /// <summary>
     /// The page to send the user to: the release's own page when it is on the project's site,
@@ -75,12 +110,13 @@ public sealed record ReleaseInfo(string TagName, string? HtmlUrl, IReadOnlyList<
             if (tag.GetString() is not { Length: > 0 } tagName) return null;
 
             string? page = root.TryGetProperty("html_url", out var html) && html.ValueKind == JsonValueKind.String ? html.GetString() : null;
-            var assets = new List<string>();
+            var assets = new List<ReleaseAsset>();
             if (root.TryGetProperty("assets", out var list) && list.ValueKind == JsonValueKind.Array)
                 foreach (var asset in list.EnumerateArray())
                     if (asset.ValueKind == JsonValueKind.Object && asset.TryGetProperty("name", out var name)
                         && name.ValueKind == JsonValueKind.String && name.GetString() is { } text)
-                        assets.Add(text);
+                        assets.Add(new ReleaseAsset(text, Text(asset, "browser_download_url"), Text(asset, "digest"),
+                            asset.TryGetProperty("size", out var size) && size.ValueKind == JsonValueKind.Number && size.TryGetInt64(out long bytes) ? bytes : -1));
             return new ReleaseInfo(tagName, page, assets);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
@@ -89,6 +125,9 @@ public sealed record ReleaseInfo(string TagName, string? HtmlUrl, IReadOnlyList<
             return null;
         }
     }
+
+    private static string? Text(JsonElement o, string key) =>
+        o.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }
 
 public enum UpdateResult

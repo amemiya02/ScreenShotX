@@ -15,7 +15,53 @@ internal static partial class Strings
     public const string UpdateTitle = "ScreenShotX 更新";
     public const string UpdateAvailableTitle = "ScreenShotX {0} 已发布";
     public const string UpdateAvailableBalloon = "当前版本为 {1}。点击此处打开下载页面。";
-    public const string UpdateAvailableAsk = "ScreenShotX {0} 已发布，当前版本为 {1}。\n\n是否打开下载页面？";
+    public const string UpdateAvailableBalloonInstall = "当前版本为 {1}。点击此处安装。";
+    // {0} version
+    public const string MenuInstallUpdate = "安装新版本 {0}…";
+    // {0} running version, {1} why it cannot be installed here
+    public const string UpdateOfferInstall = "当前版本为 {0}。ScreenShotX 将下载新版本，校验后替换当前程序并重新启动。贴图和设置都会保留。";
+    public const string UpdateOfferPage = "当前版本为 {0}。无法在这里直接安装：{1}";
+    public const string UpdateInstallButton = "安装并重启";
+    public const string UpdateNotesButton = "查看发布说明";
+    public const string UpdatePageButton = "打开下载页面";
+    public const string UpdateLaterButton = "以后再说";
+    // {0} version, {1} progress
+    public const string UpdateDownloading = "正在下载 ScreenShotX {0}… {1}";
+    public const string UpdateProgressOf = "{0:0.0} / {1:0.0} MB";
+    public const string UpdateProgressSoFar = "{0:0.0} MB";
+    public const string UpdateInstalling = "已校验 ScreenShotX {0}，正在安装…";
+    public const string UpdateCaptureOpenTitle = "请先完成截屏";
+    public const string UpdateFailedTitle = "更新未安装";
+    // {0} why
+    public const string UpdateFailed = "{0}\n\n当前运行的版本没有任何改动。";
+
+    /// <summary>Why an update cannot be, or was not, installed in place (spec 06 §6.7).</summary>
+    public static string UpdateProblemText(UpdateProblem problem) => problem switch
+    {
+        UpdateProblem.NoPackage => "该版本没有提供 Windows 安装包。",
+        UpdateProblem.Unverifiable => "发布页没有给出安装包的校验值（SHA-256），无法校验。",
+        UpdateProblem.ForeignAddress => "安装包的下载地址不在本项目的发布页上。",
+        UpdateProblem.OddVersion => "该版本号不是纯数字形式，无法与程序文件核对。",
+        UpdateProblem.TooLarge => "安装包超出了允许的大小。",
+        UpdateProblem.Elevated => "ScreenShotX 正以管理员身份运行，不会自行替换程序文件。",
+        UpdateProblem.Signed => "当前程序带有代码签名，此版本无法核对新程序是否出自同一签名者。",
+        UpdateProblem.FolderNotWritable => "程序所在的文件夹不可写。",
+        UpdateProblem.CaptureOpen => "截屏结束后即可安装更新。",
+        UpdateProblem.Cancelled => "下载已取消。",
+        UpdateProblem.NoConnection => "下载没有完成，请检查网络后重试。",
+        UpdateProblem.ServerError => "发布服务器返回了错误，请稍后重试。",
+        UpdateProblem.ForeignRedirect => "下载被转到了不属于发布页的地址，已中止。",
+        UpdateProblem.DigestMismatch => "下载的文件与发布页列出的校验值不一致。",
+        UpdateProblem.NotAPackage => "下载的文件不是可识别的安装包。",
+        UpdateProblem.NoProgram => "安装包中没有（唯一的）ScreenShotX.exe。",
+        UpdateProblem.Damaged => "安装包中的程序文件已损坏。",
+        UpdateProblem.WrongProgram => "安装包中的文件不是 ScreenShotX。",
+        UpdateProblem.WrongVersion => "安装包中的程序不是所发布的版本。",
+        UpdateProblem.NotReplaced => "无法替换程序文件，原文件已恢复。",
+        UpdateProblem.NotStarted => "新版本未能启动，原文件已恢复。",
+        UpdateProblem.NotRestored => "更新失败，而且原来的程序文件没能恢复原名：它现在在程序文件夹中，名为 ScreenShotX.old.exe。请退出 ScreenShotX 后把它改回 ScreenShotX.exe。",
+        _ => "",
+    };
     public const string UpdateUpToDate = "当前版本 {1} 已是最新版本。";
     public const string UpdateNoConnection = "无法连接到发布服务器，请检查网络后重试。";
     // {0} HTTP status
@@ -48,7 +94,7 @@ internal static partial class Strings
 
     // Preferences: general
     public const string SettingsAutostartAdmin = "以管理员身份启动（更改时需要确认权限）";
-    public const string SettingsAutoBackup = "自动备份贴图，下次启动时恢复";
+    public const string SettingsAutoBackup = "自动备份贴图，下次启动时恢复（重启后生效）";
     public const string SettingsConfigFile = "配置文件";
     public const string SettingsOpenFolder = "打开配置文件夹";
     public const string SettingsOpenLog = "打开日志文件";
@@ -70,7 +116,9 @@ internal static partial class Strings
     // Preferences: output
     public const string SettingsQuickNotification = "快捷保存后显示通知";
     public const string SettingsSoundOnQuickSave = "快捷保存后播放提示音";
-    public const string SettingsImageQuality = "图像质量（-1 自动，0–100）";
+    public const string SettingsImageQuality = "JPEG 图像质量（-1 自动，0–100）";
+    public const string SettingsSoundFile = "提示音文件";
+    public const string SettingsSoundFileHint = "一个 .wav 文件的路径；留空则使用系统默认提示音。";
     public const string SettingsRememberExtension = "记住上次保存时选择的图像格式";
     public const string SettingsTemplateHint = "文件名模板：两个 $ 之间是日期格式（yyyy MM dd HH mm ss），%title% 是截屏时活动窗口的标题；扩展名决定图像格式（png、jpg、bmp）。";
 

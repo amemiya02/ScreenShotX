@@ -7,7 +7,7 @@ namespace ScreenShotX.App;
 
 internal static unsafe class Program
 {
-    private const string InstanceMutexName = @"Local\ScreenShotX.SingleInstance";
+    internal const string InstanceMutexName = @"Local\ScreenShotX.SingleInstance";
 
     // Exit codes (spec 04 §4.7): accepted, usage error. 1 is anything else going wrong.
     private const int Accepted = 0, Failed = 1, UsageError = 2;
@@ -24,7 +24,10 @@ internal static unsafe class Program
         try
         {
             if (args is ["--selftest", var outputDirectory, ..])
-                return SelfTest.Run(outputDirectory, args.Contains("--clipboard"));
+                return SelfTest.RunUpdateFixture(args) ?? SelfTest.Run(outputDirectory, args.Contains("--clipboard"));
+
+            // Started by the previous version after it put this one in place (spec 06 §6.7).
+            bool afterUpdate = UpdateInstaller.IsRestart(args, out var previous, out args);
 
             // The elevated launch that only creates or removes the "start as administrator" task.
             if (args is [Autostart.HelperArgument, var mode, var sid])
@@ -49,9 +52,15 @@ internal static unsafe class Program
             }
             string[] words = invocation.ConfigPath is null ? args : args[2..];
 
+            // "The new version runs": said once it has started and understood what it was started
+            // with. The previous instance exits on this, and gives up the lock below when its pins are saved.
+            if (afterUpdate) UpdateInstaller.SignalStarted(previous);
+
             // Single instance (spec 06 §6.6): a later launch hands its command to the running
             // instance and exits.
             using var mutex = new Mutex(initiallyOwned: true, InstanceMutexName, out bool isFirst);
+            // The previous version is still shutting down; it holds the lock until its pins are saved.
+            if (!isFirst && afterUpdate) isFirst = UpdateInstaller.WaitForPrevious(mutex);
             if (!isFirst)
             {
                 if (invocation.ConfigPath is not null)
@@ -64,6 +73,9 @@ internal static unsafe class Program
 
             AppSettings.Load(invocation.ConfigPath);
             var host = new AppHost();
+            // Only now that the new version is up does the previous one's file go.
+            if (afterUpdate) UpdateInstaller.RemoveOldFile();
+            else UpdateInstaller.Sweep();
             var sinceStart = DateTime.Now - Process.GetCurrentProcess().StartTime;
             Log.Info($"Started, tray ready after {sinceStart.TotalMilliseconds:0} ms");
             // The launch that starts the app also performs its command (spec 04 §4.7).

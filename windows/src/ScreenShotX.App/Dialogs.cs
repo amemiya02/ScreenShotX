@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Windows.Win32.UI.Controls;
 
 namespace ScreenShotX.App;
 
@@ -28,6 +29,70 @@ internal static class Dialogs
         // Without a visible owner the box would open behind whatever the user is working in.
         if (owner.IsNull) style |= MESSAGEBOX_STYLE.MB_TOPMOST | MESSAGEBOX_STYLE.MB_SETFOREGROUND;
         return PInvoke.MessageBox(owner, text, title, style);
+    }
+
+    /// <summary>Set by the self-test: which button a question shown while <see cref="Silent"/> gets, by its text; null means none.</summary>
+    public static string? SilentChoice { get; set; }
+
+    /// <summary>
+    /// A question with buttons that say what they do. Returns the index of the button pressed, or
+    /// -1 when the dialog was closed without choosing. The last button is what Esc means.
+    /// </summary>
+    public static unsafe int Choose(string title, string heading, string text, params string[] buttons)
+    {
+        if (Silent)
+        {
+            Shown.Add($"{heading}\n{text}\n[{string.Join("|", buttons)}]");
+            return SilentChoice is null ? -1 : Array.IndexOf(buttons, SilentChoice);
+        }
+
+        const int firstId = 100;
+        var native = stackalloc TASKDIALOG_BUTTON[buttons.Length];
+        var pinned = new System.Runtime.InteropServices.GCHandle[buttons.Length];
+        try
+        {
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                pinned[i] = System.Runtime.InteropServices.GCHandle.Alloc(buttons[i], System.Runtime.InteropServices.GCHandleType.Pinned);
+                native[i] = new TASKDIALOG_BUTTON { nButtonID = firstId + i, pszButtonText = (char*)pinned[i].AddrOfPinnedObject() };
+            }
+            fixed (char* windowTitle = title, instruction = heading, content = text)
+            {
+                var config = new TASKDIALOGCONFIG
+                {
+                    cbSize = (uint)sizeof(TASKDIALOGCONFIG),
+                    dwFlags = TASKDIALOG_FLAGS.TDF_ALLOW_DIALOG_CANCELLATION | TASKDIALOG_FLAGS.TDF_SIZE_TO_CONTENT,
+                    pszWindowTitle = windowTitle,
+                    pszMainInstruction = instruction,
+                    pszContent = content,
+                    cButtons = (uint)buttons.Length,
+                    pButtons = native,
+                    nDefaultButton = firstId,
+                    pfCallback = &BringForward,
+                };
+                int pressed = 0;
+                if (PInvoke.TaskDialogIndirect(&config, &pressed, null, null).Failed) return -1;
+                return pressed >= firstId && pressed < firstId + buttons.Length ? pressed - firstId : -1;
+            }
+        }
+        finally
+        {
+            foreach (var handle in pinned)
+                if (handle.IsAllocated) handle.Free();
+        }
+    }
+
+    // Without a visible owner the dialog would open behind whatever the user is working in.
+    [System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
+    private static HRESULT BringForward(HWND dialog, uint notification, WPARAM wParam, LPARAM lParam, nint data)
+    {
+        const uint created = 0; // TDN_CREATED
+        if (notification == created)
+        {
+            PInvoke.SetWindowPos(dialog, HWND.HWND_TOPMOST, 0, 0, 0, 0, SET_WINDOW_POS_FLAGS.SWP_NOMOVE | SET_WINDOW_POS_FLAGS.SWP_NOSIZE);
+            PInvoke.SetForegroundWindow(dialog);
+        }
+        return default;
     }
 
     /// <summary>Opens a web page, a file or a folder with the program the user has chosen for it.</summary>

@@ -1,0 +1,611 @@
+namespace ScreenShotX.Core;
+
+/// <summary>One file of a release, as the release page lists it (spec 06 §6.7).</summary>
+/// <param name="Size">In bytes, or -1 when the release does not say.</param>
+public sealed record ReleaseAsset(string Name, string? DownloadUrl = null, string? Digest = null, long Size = -1)
+{
+    /// <summary>
+    /// The file's SHA-256 in lower-case hex, when the release lists one as <c>sha256:&lt;64 hex digits&gt;</c>.
+    /// Null for anything else: without it the file cannot be checked and is not installed.
+    /// </summary>
+    public string? Sha256
+    {
+        get
+        {
+            const string prefix = "sha256:";
+            if (Digest is not { } digest || !digest.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
+            string hex = digest[prefix.Length..];
+            return hex.Length == 64 && hex.All(char.IsAsciiHexDigit) ? hex.ToLowerInvariant() : null;
+        }
+    }
+}
+
+/// <summary>Why an update cannot be, or was not, installed in place (spec 06 §6.7).</summary>
+public enum UpdateProblem
+{
+    None,
+
+    // This copy cannot replace itself with this release; the download page is offered instead.
+    /// <summary>The release has no package for this platform.</summary>
+    NoPackage,
+    /// <summary>The release lists no SHA-256 for the package, or lists the package twice.</summary>
+    Unverifiable,
+    /// <summary>The package's address is not the one on the project's release page.</summary>
+    ForeignAddress,
+    /// <summary>The release's version is not plain numbers, so it cannot be compared with the program file's.</summary>
+    OddVersion,
+    /// <summary>The package is larger than anything this program could be.</summary>
+    TooLarge,
+    /// <summary>This copy runs as administrator.</summary>
+    Elevated,
+    /// <summary>This copy carries a code signature, and this build cannot check that the new one has the same signer.</summary>
+    Signed,
+    /// <summary>The program's folder cannot be written to.</summary>
+    FolderNotWritable,
+
+    // The installation was started and stopped; the running copy is as it was.
+    CaptureOpen,
+    Cancelled,
+    NoConnection,
+    ServerError,
+    /// <summary>The server sent the download somewhere that is not one of the release page's own hosts.</summary>
+    ForeignRedirect,
+    DigestMismatch,
+    /// <summary>The download is not a zip archive this program reads.</summary>
+    NotAPackage,
+    /// <summary>The archive does not hold exactly one <c>ScreenShotX.exe</c>.</summary>
+    NoProgram,
+    /// <summary>The program inside the archive is damaged.</summary>
+    Damaged,
+    /// <summary>The file inside the archive is not this program.</summary>
+    WrongProgram,
+    WrongVersion,
+    /// <summary>The new file could not be put in place; the old one is back.</summary>
+    NotReplaced,
+    /// <summary>The new version did not start; the old one is back.</summary>
+    NotStarted,
+    /// <summary>The update failed and the previous program file could not be given its name back: it is beside the program as NAME.old.exe.</summary>
+    NotRestored,
+}
+
+/// <summary>What to download and what it must turn out to be.</summary>
+public sealed record PackagePlan(string Version, string Url, string Sha256);
+
+/// <summary>
+/// The rules for installing a release in place (spec 06 §6.7). Everything the release page says
+/// is untrusted input here: the answer names a file, an address and a digest, and each is held
+/// against what this program already knows before anything is requested.
+/// </summary>
+public static class UpdatePackage
+{
+    /// <summary>The one file taken out of the package.</summary>
+    public const string ProgramName = "ScreenShotX.exe";
+
+    /// <summary>What the program file must say it is, in its version resource.</summary>
+    public const string ProductName = "ScreenShotX";
+
+    /// <summary>Every package of the project is served from below this address.</summary>
+    public const string DownloadPrefix = UpdateCheck.ReleasesPage + "/download/";
+
+    /// <summary>The package is a few megabytes; a download beyond this is given up.</summary>
+    public const int MaxPackageBytes = 64 * 1024 * 1024;
+
+    /// <summary>The largest program file that is unpacked.</summary>
+    public const int MaxProgramBytes = 128 * 1024 * 1024;
+
+    /// <summary>How many times the download may be sent on to another address.</summary>
+    public const int MaxRedirects = 5;
+
+    // GitHub hands a release download on to its file store; the address there is signed and changes.
+    private static readonly string[] AssetHosts = ["release-assets.githubusercontent.com", "objects.githubusercontent.com"];
+
+    /// <summary>
+    /// What to download for a release, or why it cannot be installed in place. The address is
+    /// not taken from the answer: it is worked out from the tag and the package name, and the
+    /// answer must name exactly that.
+    /// </summary>
+    public static UpdateProblem Plan(ReleaseInfo release, string platform, out PackagePlan? plan)
+    {
+        plan = null;
+        string version = release.Version;
+        string name = ReleaseInfo.PackageName(version, platform);
+        var packages = release.Assets.Where(a => a.Name == name).ToList();
+        if (packages.Count == 0) return UpdateProblem.NoPackage;
+
+        // The tag is the version, with or without a "v": nothing that would need escaping in an address.
+        if (VersionNumber.Plain(version) is null || (release.TagName != version && release.TagName != "v" + version && release.TagName != "V" + version))
+            return UpdateProblem.OddVersion;
+        if (packages.Count != 1 || packages[0].Sha256 is not { } sha256) return UpdateProblem.Unverifiable;
+        var package = packages[0];
+        if (package.DownloadUrl != DownloadPrefix + release.TagName + "/" + name) return UpdateProblem.ForeignAddress;
+        if (package.Size > MaxPackageBytes) return UpdateProblem.TooLarge;
+        if (package.Size == 0) return UpdateProblem.Unverifiable;
+
+        plan = new PackagePlan(version, package.DownloadUrl, sha256);
+        return UpdateProblem.None;
+    }
+
+    /// <summary>
+    /// Splits an HTTPS address into host and path (with the query). False for anything that is
+    /// not a plain <c>https://host/path</c>: another scheme, a port, a user name, a fragment,
+    /// white space, a backslash, characters outside ASCII.
+    /// </summary>
+    public static bool SplitUrl(string? url, out string host, out string path)
+    {
+        host = path = "";
+        const string scheme = "https://";
+        if (url is null || url.Length > 4096 || !url.StartsWith(scheme, StringComparison.Ordinal)) return false;
+        int slash = url.IndexOf('/', scheme.Length);
+        if (slash <= scheme.Length) return false;
+        string name = url[scheme.Length..slash];
+        if (name.Length > 253 || name[0] is '.' or '-' || name[^1] is '.' or '-' || name.Contains("..", StringComparison.Ordinal)) return false;
+        foreach (char c in name)
+            if (!(char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '.' or '-')) return false;
+        string rest = url[slash..];
+        foreach (char c in rest)
+            if (c is <= ' ' or >= (char)127 or '\\' or '#' or '"' or '<' or '>') return false;
+        host = name;
+        path = rest;
+        return true;
+    }
+
+    /// <summary>Whether a package's address is on the project's release page: the only place a download starts.</summary>
+    public static bool IsReleaseDownload(string? url) =>
+        SplitUrl(url, out _, out string path) && url!.StartsWith(DownloadPrefix, StringComparison.Ordinal)
+        && url.Length > DownloadPrefix.Length && IsPlainPath(path);
+
+    /// <summary>
+    /// Whether the download may be sent on to this address: the release page itself or one of
+    /// GitHub's own file stores, over HTTPS. Anything else ends the download.
+    /// </summary>
+    public static bool IsAllowedRedirect(string? url) =>
+        IsReleaseDownload(url) || (SplitUrl(url, out string host, out _) && AssetHosts.Contains(host, StringComparer.Ordinal));
+
+    // No query, no escapes and no step out of the folder.
+    private static bool IsPlainPath(string path) =>
+        !path.Contains("..", StringComparison.Ordinal) && !path.Contains("//", StringComparison.Ordinal) && path.IndexOfAny(['?', '%']) < 0;
+
+    /// <summary>Whether a computed SHA-256 (32 bytes) is the one the release lists (64 hex digits).</summary>
+    public static bool DigestMatches(ReadOnlySpan<byte> computed, string expectedHex)
+    {
+        if (computed.Length != 32 || expectedHex.Length != 64) return false;
+        int difference = 0;
+        for (int i = 0; i < 32; i++)
+        {
+            int high = HexValue(expectedHex[i * 2]), low = HexValue(expectedHex[i * 2 + 1]);
+            if (high < 0 || low < 0) return false;
+            difference |= computed[i] ^ (high << 4 | low);
+        }
+        return difference == 0;
+    }
+
+    private static int HexValue(char c) => c switch
+    {
+        >= '0' and <= '9' => c - '0',
+        >= 'a' and <= 'f' => c - 'a' + 10,
+        >= 'A' and <= 'F' => c - 'A' + 10,
+        _ => -1,
+    };
+
+    /// <summary>
+    /// Takes the program out of a package whose digest has been checked: the one entry named
+    /// exactly <see cref="ProgramName"/>. No other entry is read and no name from the archive is
+    /// ever used as a path.
+    /// </summary>
+    public static byte[]? ExtractProgram(ReadOnlySpan<byte> package, out UpdateProblem problem)
+    {
+        byte[]? program = ZipReader.Extract(package, ProgramName, MaxProgramBytes, out problem);
+        // A Windows program starts with "MZ"; anything else is not worth writing to disk.
+        if (program is not null && (program.Length < 512 || program[0] != (byte)'M' || program[1] != (byte)'Z'))
+        {
+            problem = UpdateProblem.WrongProgram;
+            return null;
+        }
+        return program;
+    }
+
+    /// <summary>
+    /// Whether a program file carries a code signature (a certificate table in its header).
+    /// </summary>
+    /// <param name="start">The beginning of the file; the first 4096 bytes are plenty.</param>
+    public static bool HasSignature(ReadOnlySpan<byte> start)
+    {
+        if (start.Length < 0x40 || start[0] != (byte)'M' || start[1] != (byte)'Z') return false;
+        long header = BitConverter.ToUInt32(start[0x3C..]);
+        if (header + 24 + 2 > start.Length || BitConverter.ToUInt32(start[(int)header..]) != 0x00004550) return false;
+        int optional = (int)header + 24;
+        ushort magic = BitConverter.ToUInt16(start[optional..]);
+        // The table of data directories sits at a different place in 32- and 64-bit files.
+        int directories = magic switch { 0x20B => optional + 112, 0x10B => optional + 96, _ => -1 };
+        if (directories < 0 || directories + 5 * 8 > start.Length) return false;
+        if (BitConverter.ToUInt32(start[(directories - 4)..]) < 5) return false;
+        // Entry 4 is the certificate table: its place in the file and its size.
+        return BitConverter.ToUInt32(start[(directories + 4 * 8)..]) != 0 && BitConverter.ToUInt32(start[(directories + 4 * 8 + 4)..]) != 0;
+    }
+}
+
+/// <summary>
+/// Reads one entry out of a zip archive held in memory. Deliberately narrow: one disk, no
+/// Zip64, no encryption, stored or deflated entries. The archive is untrusted input; every
+/// offset and size is checked against the data before it is used, and the entry's checksum must
+/// match.
+/// </summary>
+public static class ZipReader
+{
+    private const uint EndSignature = 0x06054B50, DirectorySignature = 0x02014B50, LocalSignature = 0x04034B50;
+    private const int EndSize = 22, DirectorySize = 46, LocalSize = 30;
+
+    /// <param name="name">The entry's full name in the archive: no folder, exact case.</param>
+    /// <param name="maxSize">The entry is refused when it would unpack to more than this.</param>
+    /// <param name="problem">Why there is no result: not an archive, no (single) such entry, too large, or damaged.</param>
+    public static byte[]? Extract(ReadOnlySpan<byte> zip, string name, int maxSize, out UpdateProblem problem)
+    {
+        problem = UpdateProblem.NotAPackage;
+
+        // The end record is the last thing in the file; only its comment can follow it.
+        long end = -1;
+        for (long i = zip.Length - EndSize; i >= Math.Max(0, zip.Length - EndSize - 0xFFFF); i--)
+        {
+            if (U32(zip, i) == EndSignature && U16(zip, i + 20) == zip.Length - EndSize - i)
+            {
+                end = i;
+                break;
+            }
+        }
+        if (end < 0) return null;
+        if (U16(zip, end + 4) != 0 || U16(zip, end + 6) != 0) return null;
+        int entries = U16(zip, end + 10);
+        if (U16(zip, end + 8) != entries || entries == 0xFFFF) return null;
+        long directorySize = U32(zip, end + 12), directory = U32(zip, end + 16);
+        // The directory ends where the end record begins: nothing is hidden between them.
+        if (directorySize == 0xFFFFFFFF || directory == 0xFFFFFFFF || directory + directorySize != end) return null;
+
+        long found = -1, at = directory;
+        for (int i = 0; i < entries; i++)
+        {
+            if (at + DirectorySize > end || U32(zip, at) != DirectorySignature) return null;
+            int nameLength = U16(zip, at + 28);
+            long next = at + DirectorySize + nameLength + U16(zip, at + 30) + U16(zip, at + 32);
+            if (next > end) return null;
+            if (IsName(zip.Slice((int)at + DirectorySize, nameLength), name))
+            {
+                // Two entries of the same name: which one would count is anyone's guess.
+                if (found >= 0)
+                {
+                    problem = UpdateProblem.NoProgram;
+                    return null;
+                }
+                found = at;
+            }
+            at = next;
+        }
+        if (at != end) return null;
+        if (found < 0)
+        {
+            problem = UpdateProblem.NoProgram;
+            return null;
+        }
+
+        int flags = U16(zip, found + 8), method = U16(zip, found + 10);
+        uint checksum = U32(zip, found + 16);
+        long packed = U32(zip, found + 20), size = U32(zip, found + 24), local = U32(zip, found + 42);
+        // Encrypted, or kept in a way this reader does not know.
+        if ((flags & 0x2041) != 0 || method is not (0 or 8)) return null;
+        if (packed == 0xFFFFFFFF || size == 0xFFFFFFFF || local == 0xFFFFFFFF || U16(zip, found + 34) != 0) return null;
+        if (size == 0)
+        {
+            problem = UpdateProblem.NoProgram;
+            return null;
+        }
+        if (size > maxSize)
+        {
+            problem = UpdateProblem.TooLarge;
+            return null;
+        }
+
+        // The entry's own header must name the same file, and its data must lie before the directory.
+        if (local + LocalSize > directory || U32(zip, local) != LocalSignature) return null;
+        int localName = U16(zip, local + 26);
+        long data = local + LocalSize + localName + U16(zip, local + 28);
+        if (data + packed > directory) return null;
+        if (!IsName(zip.Slice((int)local + LocalSize, localName), name)) return null;
+
+        problem = UpdateProblem.Damaged;
+        var source = zip.Slice((int)data, (int)packed);
+        byte[] result = new byte[size];
+        if (method == 0)
+        {
+            if (packed != size) return null;
+            source.CopyTo(result);
+        }
+        else if (!Inflater.Inflate(source, result)) return null;
+        if (Crc32.Compute(result) != checksum) return null;
+
+        problem = UpdateProblem.None;
+        return result;
+    }
+
+    private static bool IsName(ReadOnlySpan<byte> bytes, string name)
+    {
+        if (bytes.Length != name.Length) return false;
+        for (int i = 0; i < name.Length; i++)
+            if (bytes[i] != name[i]) return false;
+        return true;
+    }
+
+    private static int U16(ReadOnlySpan<byte> data, long at) => data[(int)at] | data[(int)at + 1] << 8;
+
+    private static uint U32(ReadOnlySpan<byte> data, long at) => BitConverter.ToUInt32(data.Slice((int)at, 4));
+}
+
+/// <summary>The checksum zip archives use (CRC-32, polynomial 0xEDB88320).</summary>
+public static class Crc32
+{
+    private static readonly uint[] Table = MakeTable();
+
+    public static uint Compute(ReadOnlySpan<byte> data)
+    {
+        uint crc = 0xFFFFFFFF;
+        foreach (byte b in data) crc = Table[(crc ^ b) & 0xFF] ^ (crc >> 8);
+        return ~crc;
+    }
+
+    private static uint[] MakeTable()
+    {
+        var table = new uint[256];
+        for (uint n = 0; n < 256; n++)
+        {
+            uint c = n;
+            for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
+            table[n] = c;
+        }
+        return table;
+    }
+}
+
+/// <summary>
+/// Unpacks "deflate" data (RFC 1951), the compression zip archives use. Written for the update
+/// package, so that unpacking it needs no library: small and careful rather than fast. The
+/// input is untrusted; damaged data ends in <c>false</c>, never in a read or write outside the
+/// two buffers.
+/// </summary>
+public static class Inflater
+{
+    private static readonly short[] LengthBase = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+    private static readonly byte[] LengthExtra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+    private static readonly short[] DistanceBase = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+    private static readonly byte[] DistanceExtra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+    private static readonly byte[] CodeLengthOrder = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+    private const int MaxBits = 15, MaxLiteralCodes = 286, MaxDistanceCodes = 30, FixedLiteralCodes = 288;
+
+    /// <summary>A Huffman code in canonical form: how many codes there are of each length, and the symbols in code order.</summary>
+    private sealed class Code(int symbols)
+    {
+        public readonly short[] Count = new short[MaxBits + 1];
+        public readonly short[] Symbol = new short[symbols];
+
+        /// <returns>0 for a complete code, negative for lengths that cannot be a code, positive for an incomplete one.</returns>
+        public int Build(ReadOnlySpan<byte> lengths)
+        {
+            Array.Clear(Count);
+            foreach (byte length in lengths) Count[length]++;
+            if (Count[0] == lengths.Length) return 0;
+
+            int left = 1;
+            for (int length = 1; length <= MaxBits; length++)
+            {
+                left <<= 1;
+                left -= Count[length];
+                if (left < 0) return left;
+            }
+
+            Span<short> offsets = stackalloc short[MaxBits + 2];
+            for (int length = 1; length <= MaxBits; length++) offsets[length + 1] = (short)(offsets[length] + Count[length]);
+            for (int symbol = 0; symbol < lengths.Length; symbol++)
+                if (lengths[symbol] != 0) Symbol[offsets[lengths[symbol]]++] = (short)symbol;
+            return left;
+        }
+    }
+
+    private static readonly Code FixedLiterals = MakeFixed(literals: true), FixedDistances = MakeFixed(literals: false);
+
+    private static Code MakeFixed(bool literals)
+    {
+        Span<byte> lengths = stackalloc byte[literals ? FixedLiteralCodes : MaxDistanceCodes];
+        if (literals)
+        {
+            lengths[..144].Fill(8);
+            lengths[144..256].Fill(9);
+            lengths[256..280].Fill(7);
+            lengths[280..].Fill(8);
+        }
+        else lengths.Fill(5);
+        var code = new Code(lengths.Length);
+        code.Build(lengths);
+        return code;
+    }
+
+    private ref struct State(ReadOnlySpan<byte> input, Span<byte> output)
+    {
+        public readonly ReadOnlySpan<byte> In = input;
+        public readonly Span<byte> Out = output;
+        public int InAt, OutAt;
+        private uint _bits;
+        private int _bitCount;
+
+        /// <summary>The next bits of the input, lowest first; -1 when the input has run out.</summary>
+        public int Bits(int need)
+        {
+            while (_bitCount < need)
+            {
+                if (InAt == In.Length) return -1;
+                _bits |= (uint)In[InAt++] << _bitCount;
+                _bitCount += 8;
+            }
+            int value = (int)(_bits & ((1u << need) - 1));
+            _bits >>= need;
+            _bitCount -= need;
+            return value;
+        }
+
+        /// <summary>The next symbol of a code; -1 when the bits are not one of its codes or the input has run out.</summary>
+        public int Decode(Code code)
+        {
+            int value = 0, first = 0, index = 0;
+            for (int length = 1; length <= MaxBits; length++)
+            {
+                int bit = Bits(1);
+                if (bit < 0) return -1;
+                value |= bit;
+                int count = code.Count[length];
+                if (value - count < first) return code.Symbol[index + (value - first)];
+                index += count;
+                first += count;
+                first <<= 1;
+                value <<= 1;
+            }
+            return -1;
+        }
+
+        /// <summary>A block kept as it is: a length, its complement, and the bytes.</summary>
+        public bool Stored()
+        {
+            _bits = 0;
+            _bitCount = 0;
+            if (InAt + 4 > In.Length) return false;
+            int length = In[InAt] | In[InAt + 1] << 8, check = In[InAt + 2] | In[InAt + 3] << 8;
+            InAt += 4;
+            if ((length ^ 0xFFFF) != check || length > In.Length - InAt || length > Out.Length - OutAt) return false;
+            In.Slice(InAt, length).CopyTo(Out[OutAt..]);
+            InAt += length;
+            OutAt += length;
+            return true;
+        }
+
+        /// <summary>A compressed block: literal bytes and copies of earlier output, until the end symbol.</summary>
+        public bool Compressed(Code literals, Code distances)
+        {
+            while (true)
+            {
+                int symbol = Decode(literals);
+                if (symbol < 0) return false;
+                if (symbol == 256) return true;
+                if (symbol < 256)
+                {
+                    if (OutAt == Out.Length) return false;
+                    Out[OutAt++] = (byte)symbol;
+                    continue;
+                }
+
+                symbol -= 257;
+                if (symbol >= LengthBase.Length) return false;
+                int extra = Bits(LengthExtra[symbol]);
+                if (extra < 0) return false;
+                int length = LengthBase[symbol] + extra;
+
+                symbol = Decode(distances);
+                if (symbol < 0 || symbol >= DistanceBase.Length) return false;
+                extra = Bits(DistanceExtra[symbol]);
+                if (extra < 0) return false;
+                int distance = DistanceBase[symbol] + extra;
+
+                // A copy reaches back only into what has been written, and forward only as far as there is room.
+                if (distance > OutAt || length > Out.Length - OutAt) return false;
+                for (; length > 0; length--, OutAt++) Out[OutAt] = Out[OutAt - distance];
+            }
+        }
+
+        /// <summary>A compressed block that brings its own codes.</summary>
+        public bool Dynamic()
+        {
+            int literalCount = Bits(5), distanceCount = Bits(5), lengthCount = Bits(4);
+            if (literalCount < 0 || distanceCount < 0 || lengthCount < 0) return false;
+            literalCount += 257;
+            distanceCount += 1;
+            lengthCount += 4;
+            if (literalCount > MaxLiteralCodes || distanceCount > MaxDistanceCodes) return false;
+
+            // The code lengths are themselves written with a small code, whose lengths come first.
+            Span<byte> lengths = stackalloc byte[MaxLiteralCodes + MaxDistanceCodes];
+            lengths.Clear();
+            for (int i = 0; i < lengthCount; i++)
+            {
+                int length = Bits(3);
+                if (length < 0) return false;
+                lengths[CodeLengthOrder[i]] = (byte)length;
+            }
+            var lengthCode = new Code(19);
+            if (lengthCode.Build(lengths[..19]) != 0) return false;
+
+            lengths.Clear();
+            int total = literalCount + distanceCount;
+            for (int index = 0; index < total;)
+            {
+                int symbol = Decode(lengthCode);
+                if (symbol < 0) return false;
+                if (symbol < 16)
+                {
+                    lengths[index++] = (byte)symbol;
+                    continue;
+                }
+
+                byte repeated = 0;
+                int times;
+                if (symbol == 16)
+                {
+                    if (index == 0) return false;
+                    repeated = lengths[index - 1];
+                    times = Bits(2);
+                    if (times < 0) return false;
+                    times += 3;
+                }
+                else
+                {
+                    times = Bits(symbol == 17 ? 3 : 7);
+                    if (times < 0) return false;
+                    times += symbol == 17 ? 3 : 11;
+                }
+                if (times > total - index) return false;
+                lengths.Slice(index, times).Fill(repeated);
+                index += times;
+            }
+            // Without an end symbol the block could never finish.
+            if (lengths[256] == 0) return false;
+
+            // An incomplete code is only allowed when it has a single symbol.
+            var literals = new Code(MaxLiteralCodes);
+            int built = literals.Build(lengths[..literalCount]);
+            if (built < 0 || (built > 0 && literalCount != literals.Count[0] + literals.Count[1])) return false;
+            var distances = new Code(MaxDistanceCodes);
+            built = distances.Build(lengths.Slice(literalCount, distanceCount));
+            if (built < 0 || (built > 0 && distanceCount != distances.Count[0] + distances.Count[1])) return false;
+
+            return Compressed(literals, distances);
+        }
+    }
+
+    /// <summary>
+    /// Unpacks into a buffer of exactly the size the data is said to have. False when the data
+    /// is damaged, ends early, goes on after its end, or does not fill the buffer exactly.
+    /// </summary>
+    public static bool Inflate(ReadOnlySpan<byte> source, Span<byte> output)
+    {
+        var state = new State(source, output);
+        while (true)
+        {
+            int last = state.Bits(1), type = state.Bits(2);
+            if (last < 0 || type < 0) return false;
+            bool ok = type switch
+            {
+                0 => state.Stored(),
+                1 => state.Compressed(FixedLiterals, FixedDistances),
+                2 => state.Dynamic(),
+                _ => false,
+            };
+            if (!ok) return false;
+            if (last == 1) break;
+        }
+        return state.OutAt == output.Length && state.InAt == source.Length;
+    }
+}

@@ -1,3 +1,5 @@
+using Windows.Win32.System.Com.StructuredStorage;
+using Windows.Win32.System.Variant;
 using Windows.Win32.Graphics.Imaging;
 using Windows.Win32.System.Com;
 
@@ -121,7 +123,8 @@ internal static unsafe class ImageCodec
     /// Writes an opaque image; the format follows the file extension (PNG when it is not one we
     /// write). Throws on failure.
     /// </summary>
-    public static void Save(string path, byte[] bgra, int width, int height)
+    /// <param name="quality">For JPEG: 0 (smallest file) to 100 (best picture); -1 leaves it to the encoder. The other formats lose nothing and ignore it.</param>
+    public static void Save(string path, byte[] bgra, int width, int height, int quality = -1)
     {
         string extension = Path.GetExtension(path).ToLowerInvariant();
         if (extension is not (".jpg" or ".jpeg" or ".bmp"))
@@ -148,6 +151,7 @@ internal static unsafe class ImageCodec
         IWICStream* stream = null;
         IWICBitmapEncoder* encoder = null;
         IWICBitmapFrameEncode* frame = null;
+        IPropertyBag2* options = null;
         try
         {
             factory = CreateFactory();
@@ -157,8 +161,19 @@ internal static unsafe class ImageCodec
             Guid container = extension == ".bmp" ? PInvoke.GUID_ContainerFormatBmp : PInvoke.GUID_ContainerFormatJpeg;
             encoder = factory->CreateEncoder(&container, null);
             encoder->Initialize((IStream*)stream, WICBitmapEncoderCacheOption.WICBitmapEncoderNoCache);
-            encoder->CreateNewFrame(&frame, null);
-            frame->Initialize(null);
+            encoder->CreateNewFrame(&frame, &options);
+            if (quality >= 0 && extension != ".bmp" && options is not null)
+            {
+                fixed (char* name = "ImageQuality")
+                {
+                    var option = new PROPBAG2 { pstrName = name };
+                    var value = default(VARIANT);
+                    value.Anonymous.Anonymous.vt = VARENUM.VT_R4;
+                    value.Anonymous.Anonymous.Anonymous.fltVal = Math.Clamp(quality, 0, 100) / 100f;
+                    options->Write(1, &option, &value);
+                }
+            }
+            frame->Initialize(options);
             frame->SetSize((uint)width, (uint)height);
             Guid format = PInvoke.GUID_WICPixelFormat24bppBGR;
             frame->SetPixelFormat(&format);
@@ -168,6 +183,7 @@ internal static unsafe class ImageCodec
         }
         finally
         {
+            if (options is not null) options->Release();
             if (frame is not null) frame->Release();
             if (encoder is not null) encoder->Release();
             if (stream is not null) stream->Release();

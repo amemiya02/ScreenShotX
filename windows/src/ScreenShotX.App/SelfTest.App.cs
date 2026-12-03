@@ -44,6 +44,8 @@ internal static unsafe partial class SelfTest
             CustomCaptureDialog(directory, Check);
             Corners(Check);
             Updates(home, Check);
+            UpdateInstall(directory, Check);
+            OutputSettings(home, Check);
             SoundsAndNotifications(home, Check);
         }
         finally
@@ -363,57 +365,71 @@ internal static unsafe partial class SelfTest
             """;
         var notes = new List<(string Title, string Text, Action? Click)>();
         void Notify(string title, string text, bool warning, Action? click) => notes.Add((title, text, click));
+        // The question about a newer release, as the app asks it; nothing can be installed here,
+        // because this canned release lists no digest.
+        var flow = new UpdateFlow(default, 0, 0, () => false, Notify, () => { });
         string stateFile = Path.Combine(home, "update-check.txt");
         File.Delete(stateFile);
         Dialogs.Shown.Clear();
+        Dialogs.SilentChoice = null;
 
         Check("updates: nothing has been checked yet, so a check is due", Updater.LastCheckUtc is null && UpdateCheck.IsDue(Updater.LastCheckUtc, DateTime.UtcNow));
 
         // No connection: the daily check keeps quiet and stays due; a check the user asked for says so.
         var offline = UpdateCheck.Evaluate(0, null, "0.1.0");
-        bool quiet = Updater.Present(offline, answer: false, "0.1.0", Notify) is null && notes.Count == 0 && Dialogs.Shown.Count == 0;
-        bool told = Updater.Present(offline, answer: true, "0.1.0", Notify) is null && Dialogs.Shown.Count == 1;
+        bool quiet = Updater.Present(offline, answer: false, "0.1.0", Notify, flow.Offer) is null && notes.Count == 0 && Dialogs.Shown.Count == 0;
+        bool told = Updater.Present(offline, answer: true, "0.1.0", Notify, flow.Offer) is null && Dialogs.Shown.Count == 1;
         Check("updates: without a connection the daily check is silent and tries again, a requested one answers",
             quiet && told && Updater.LastCheckUtc is null);
 
-        // A newer release, found by the daily check: one notification; clicking it opens the release page.
+        // A newer release, found by the daily check: one notification; clicking it asks, and the answer opens the release page.
         Dialogs.Shown.Clear();
         var newer = UpdateCheck.Evaluate(200, canned, "0.1.0");
-        var kept = Updater.Present(newer, answer: false, "0.1.0", Notify);
-        bool notified = kept?.Release?.Version == "9.9.9" && notes.Count == 1 && notes[0].Title.Contains("9.9.9") && notes[0].Text.Contains("0.1.0") && Dialogs.Shown.Count == 0;
+        var kept = Updater.Present(newer, answer: false, "0.1.0", Notify, flow.Offer);
+        bool notified = kept?.Release?.Version == "9.9.9" && notes.Count == 1 && notes[0].Title.Contains("9.9.9") && notes[0].Text.Contains("0.1.0")
+            && notes[0].Text == string.Format(Strings.UpdateAvailableBalloon, "9.9.9", "0.1.0") && Dialogs.Shown.Count == 0;
+        Dialogs.SilentChoice = Strings.UpdatePageButton;
         notes.FirstOrDefault().Click?.Invoke();
-        Check("updates: a newer release is announced once, and clicking opens its page",
-            notified && Dialogs.Shown is ["open https://github.com/amemiya02/ScreenShotX/releases/tag/v9.9.9"]
-            && newer.Release!.HasPackage(ReleaseInfo.WindowsPlatform), string.Join(" | ", Dialogs.Shown));
+        Check("updates: a newer release is announced once; clicking asks, and the download page opens when chosen",
+            notified && Dialogs.Shown is [var question, "open https://github.com/amemiya02/ScreenShotX/releases/tag/v9.9.9"]
+            && question.Contains(Strings.UpdateProblemText(UpdateProblem.Unverifiable)) && question.EndsWith($"[{Strings.UpdatePageButton}|{Strings.UpdateLaterButton}]", StringComparison.Ordinal)
+            && newer.Release!.HasPackage(ReleaseInfo.WindowsPlatform), string.Join(" | ", Dialogs.Shown).ReplaceLineEndings(" "));
         Check("updates: the time of the check is kept, and the next one is a day away",
             File.Exists(stateFile) && Updater.LastCheckUtc is { } last && !UpdateCheck.IsDue(last, DateTime.UtcNow) && UpdateCheck.IsDue(last, DateTime.UtcNow.AddHours(25)));
 
-        // Asked for by the user: a question instead of a notification (nobody answers here, so nothing opens).
+        // Asked for by the user: the question at once instead of a notification; "later" opens nothing.
         notes.Clear();
         Dialogs.Shown.Clear();
-        Updater.Present(newer, answer: true, "0.1.0", Notify);
-        Check("updates: a requested check asks before opening the page", notes.Count == 0 && Dialogs.Shown.Count == 1 && Dialogs.Shown[0].Contains("9.9.9"));
+        Dialogs.SilentChoice = Strings.UpdateLaterButton;
+        Updater.Present(newer, answer: true, "0.1.0", Notify, flow.Offer);
+        Dialogs.SilentChoice = null;
+        Updater.Present(newer, answer: true, "0.1.0", Notify, flow.Offer);
+        Check("updates: a requested check asks, and opens nothing unless told to", notes.Count == 0 && Dialogs.Shown.Count == 2 && Dialogs.Shown.All(d => d.Contains("9.9.9") && !d.StartsWith("open", StringComparison.Ordinal)),
+            string.Join(" | ", Dialogs.Shown).ReplaceLineEndings(" "));
 
         // Up to date, or no release published at all: only a requested check says anything.
         Dialogs.Shown.Clear();
         var same = UpdateCheck.Evaluate(200, canned, "9.9.9");
         var none = UpdateCheck.Evaluate(404, "{}", "0.1.0");
-        bool silent = Updater.Present(same, answer: false, "9.9.9", Notify) is { Release: null } && Updater.Present(none, answer: false, "0.1.0", Notify) is { Release: null }
+        bool silent = Updater.Present(same, answer: false, "9.9.9", Notify, flow.Offer) is { Release: null } && Updater.Present(none, answer: false, "0.1.0", Notify, flow.Offer) is { Release: null }
             && notes.Count == 0 && Dialogs.Shown.Count == 0;
-        Updater.Present(same, answer: true, "9.9.9", Notify);
+        Updater.Present(same, answer: true, "9.9.9", Notify, flow.Offer);
         Check("updates: up to date is only said when asked", silent && notes.Count == 0 && Dialogs.Shown.Count == 1 && Dialogs.Shown[0].Contains("9.9.9"));
 
         // An answer that points somewhere else never gets a page of its own.
         Dialogs.Shown.Clear();
+        Dialogs.SilentChoice = Strings.UpdatePageButton;
         var odd = UpdateCheck.Evaluate(200, """{ "tag_name": "v9.9.9", "html_url": "https://example.com/get" }""", "0.1.0");
-        Updater.Present(odd, answer: false, "0.1.0", Notify);
+        Updater.Present(odd, answer: false, "0.1.0", Notify, flow.Offer);
         notes.LastOrDefault().Click?.Invoke();
-        Check("updates: only the project's own release pages are ever opened", Dialogs.Shown is ["open " + UpdateCheck.ReleasesPage], string.Join(" | ", Dialogs.Shown));
+        Check("updates: only the project's own release pages are ever opened", Dialogs.Shown is [var asked, "open " + UpdateCheck.ReleasesPage]
+            && asked.Contains(Strings.UpdateProblemText(UpdateProblem.NoPackage)), string.Join(" | ", Dialogs.Shown).ReplaceLineEndings(" "));
+        Dialogs.SilentChoice = null;
 
         Dialogs.Shown.Clear();
         notes.Clear();
-        Updater.Present(UpdateCheck.Evaluate(403, "{}", "0.1.0"), answer: false, "0.1.0", Notify);
-        Updater.Present(UpdateCheck.Evaluate(200, "<html>", "0.1.0"), answer: true, "0.1.0", Notify);
+        Updater.Present(UpdateCheck.Evaluate(403, "{}", "0.1.0"), answer: false, "0.1.0", Notify, flow.Offer);
+        Updater.Present(UpdateCheck.Evaluate(200, "<html>", "0.1.0"), answer: true, "0.1.0", Notify, flow.Offer);
         Check("updates: a server error is silent for the daily check and explained for a requested one", notes.Count == 0 && Dialogs.Shown.Count == 1);
         Dialogs.Shown.Clear();
     }
@@ -458,5 +474,59 @@ internal static unsafe partial class SelfTest
         // A quick save that fails is always reported.
         Feedback.QuickSaved(null);
         Check("quick save: a failure is reported as a warning", notes.TryDequeue(out var failure) && failure.Warning);
+    }
+
+    /// <summary>The settings of saved files: JPEG quality and the remembered format (spec 05 §5.3).</summary>
+    private static void OutputSettings(string home, Action<string, bool, string> check)
+    {
+        // A picture with detail in it, so that the quality shows in the file size.
+        const int width = 160, height = 120;
+        var pixels = new byte[width * height * 4];
+        var random = new Random(7);
+        for (int i = 0; i < pixels.Length; i += 4)
+        {
+            pixels[i] = (byte)random.Next(256);
+            pixels[i + 1] = (byte)(i / 4 % width);
+            pixels[i + 2] = (byte)random.Next(128);
+            pixels[i + 3] = 255;
+        }
+        long Size(string name, int quality)
+        {
+            string file = Path.Combine(home, name);
+            ImageCodec.Save(file, pixels, width, height, quality);
+            return new FileInfo(file).Length;
+        }
+        long low = Size("quality-5.jpg", 5), high = Size("quality-100.jpg", 100), automatic = Size("quality-auto.jpg", -1);
+        long bitmapLow = Size("quality-5.bmp", 5), bitmapAutomatic = Size("quality-auto.bmp", -1), pngLow = Size("quality-5.png", 5), pngAutomatic = Size("quality-auto.png", -1);
+        check("output: the image quality sets how far a JPEG is compressed, and leaves PNG and BMP alone",
+            low > 0 && low * 2 < high && automatic > low && automatic < high && bitmapLow == bitmapAutomatic && pngLow == pngAutomatic
+            && ImageCodec.Load(Path.Combine(home, "quality-5.jpg"), out int readWidth, out int readHeight) is not null && readWidth == width && readHeight == height,
+            $"jpg 5: {low}, auto: {automatic}, 100: {high}");
+
+        // The format of the last manual save is kept, in the settings file too.
+        var settings = AppSettings.Current;
+        string before = settings.LastExtension;
+        bool remember = settings.RememberLastExtension;
+        settings.RememberLastExtension = true;
+        settings.LastExtension = "png";
+        ImageOutput.RememberFormat(Path.Combine(home, "a picture.JPEG"));
+        bool kept = settings.LastExtension == "jpg" && File.ReadAllText(AppSettings.FilePath).Contains("\"lastExtension\": \"jpg\"");
+        ImageOutput.RememberFormat(Path.Combine(home, "notes.txt"));
+        bool unknownIgnored = settings.LastExtension == "jpg";
+        settings.RememberLastExtension = false;
+        ImageOutput.RememberFormat(Path.Combine(home, "a picture.bmp"));
+        bool offIgnored = settings.LastExtension == "jpg";
+        check("output: the format chosen at a manual save is remembered, unless that is turned off",
+            kept && unknownIgnored && offIgnored && ImageOutput.SaveFormat(".PNG") == "png" && ImageOutput.SaveFormat("gif") is null, settings.LastExtension);
+        // A sound file of the user's own: played when it is a .wav file on this computer, the system's sound otherwise.
+        string wave = Path.Combine(home, "click.wav");
+        File.WriteAllBytes(wave, [.. "RIFF"u8, 36, 0, 0, 0, .. "WAVEfmt "u8, 16, 0, 0, 0, 1, 0, 1, 0, 0x40, 0x1F, 0, 0, 0x40, 0x1F, 0, 0, 1, 0, 8, 0, .. "data"u8, 0, 0, 0, 0]);
+        File.WriteAllText(Path.Combine(home, "click.txt"), "not a sound");
+        check("output: the sound file is used when it is a .wav file on this computer",
+            Feedback.ChosenSound(wave) == wave && Feedback.ChosenSound("") is null && Feedback.ChosenSound(Path.Combine(home, "click.txt")) is null
+            && Feedback.ChosenSound(Path.Combine(home, "missing.wav")) is null && Feedback.ChosenSound(@"\server.invalid\share\click.wav") is null && Feedback.ChosenSound("click.wav") is null, "");
+        settings.RememberLastExtension = remember;
+        settings.LastExtension = before;
+        AppSettings.Save();
     }
 }
