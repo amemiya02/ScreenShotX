@@ -11,12 +11,15 @@ internal static class PinStore
 
     private static readonly object Gate = new();
     private static Task _queue = Task.CompletedTask;
-    // Records that are not shown but must not be lost: their image could not be loaded (spec 03
-    // §3.10: such an entry stays and no file is deleted), or they belong to a group other than
-    // the current one, which Windows does not show yet.
-    private static readonly List<PinRecord> Kept = new();
-    private static string _currentGroup = PinManifest.DefaultGroup;
-    private static List<string> _groups = [PinManifest.DefaultGroup];
+    /// <summary>
+    /// The groups and which of them is current (spec 03 §3.5). Its list of pins holds only the
+    /// records that are not shown but must not be lost: their image could not be loaded (spec 03
+    /// §3.10: such an entry stays and no file is deleted). Keeping them here lets a renamed
+    /// group take them along.
+    /// </summary>
+    public static PinManifest State { get; private set; } = new();
+
+    private static List<PinRecord> Kept => State.Pins;
 
     /// <summary>Where pins are kept. Null turns persistence off.</summary>
     public static string? Directory { get; set; }
@@ -26,13 +29,15 @@ internal static class PinStore
     {
         if (Directory is not { } directory) return;
         string path = Path.Combine(directory, pin.ImageFile);
-        byte[] pixels = pin.Pixels;
+        byte[] pixels = pin.RawPixels;
         var (width, height) = pin.ImagePixels;
+        // The alpha channel is only written for a picture that uses it (spec 03 §3.10).
+        bool alpha = pin.HasAlpha;
         Enqueue(() =>
         {
             System.IO.Directory.CreateDirectory(directory);
             string temporary = path + ".tmp";
-            PngWriter.Write(temporary, pixels, width, height);
+            PngWriter.Write(temporary, pixels, width, height, alpha);
             File.Move(temporary, path, overwrite: true);
         });
     }
@@ -48,9 +53,10 @@ internal static class PinStore
     public static void SaveManifest()
     {
         if (Directory is not { } directory) return;
-        var manifest = new PinManifest { CurrentGroup = _currentGroup, Groups = [.. _groups], AllHidden = PinWindow.AllHidden };
+        var manifest = new PinManifest { CurrentGroup = State.CurrentGroup, Groups = [.. State.Groups], AllHidden = PinWindow.AllHidden };
         manifest.Pins.AddRange(Kept);
-        manifest.Pins.AddRange(PinWindow.All.Select(p => p.ToRecord()));
+        // Every group's pins, back to front (spec 03 §3.10).
+        manifest.Pins.AddRange(PinWindow.Everything.Select(p => p.ToRecord()));
         string json = manifest.ToJson();
         Enqueue(() =>
         {
@@ -64,9 +70,7 @@ internal static class PinStore
     /// <summary>Recreates the pins of the last run. Returns how many came back.</summary>
     public static int Restore()
     {
-        Kept.Clear();
-        _currentGroup = PinManifest.DefaultGroup;
-        _groups = [PinManifest.DefaultGroup];
+        State = new PinManifest();
         if (Directory is not { } directory) return 0;
         string path = Path.Combine(directory, ManifestName);
         if (!File.Exists(path)) return 0;
@@ -90,19 +94,15 @@ internal static class PinStore
             SetAside(path, copy: true);
         }
 
-        _currentGroup = manifest.CurrentGroup;
-        _groups = manifest.Groups;
+        // Every group a pin names exists, and so does the current one.
+        manifest.RepairGroups();
+        State = new PinManifest { CurrentGroup = manifest.CurrentGroup, Groups = [.. manifest.Groups] };
         var monitors = Monitors.Enumerate();
         PinWindow.RestoreAllHidden(manifest.AllHidden);
-        int restored = 0, missing = 0;
+        int restored = 0, missing = 0, elsewhere = 0;
         foreach (var record in manifest.Pins)
         {
-            if (record.Group != _currentGroup)
-            {
-                Kept.Add(record);
-                continue;
-            }
-            if (ImageCodec.Load(Path.Combine(directory, record.ImageFile), out int w, out int h) is not { } pixels)
+            if (ImageCodec.Load(Path.Combine(directory, record.ImageFile), out int w, out int h, keepAlpha: true) is not { } pixels)
             {
                 Kept.Add(record);
                 missing++;
@@ -111,10 +111,12 @@ internal static class PinStore
             var pin = PinWindow.Restore(record, pixels, w, h, monitors);
             // The orientation is now in the pixels; the file must match the record written next.
             if (record.IsOriented) SaveImage(pin);
-            restored++;
+            // Counted are the pins the user sees: those of the current group.
+            if (record.Group == State.CurrentGroup) restored++;
+            else elsewhere++;
         }
         if (missing > 0) Log.Warn($"{missing} pins could not be restored; their entries and files were kept");
-        if (Kept.Count > missing) Log.Info($"{Kept.Count - missing} pins of other groups are kept but not shown");
+        if (elsewhere > 0) Log.Info($"{elsewhere} pins of other groups restored, not shown");
         // Moved, turned or rescaled pins are written back in the form this build writes.
         SaveManifest();
         return restored;

@@ -84,7 +84,7 @@ This milestone deliberately includes the two things most likely to go wrong: mul
 |---|---|---|---|
 | 2 | Window detection and highlight, magnifier and color picking, pixel-level keyboard control, save to file and quick save | 01, 05 | Done |
 | 3 | Annotation: rectangle, ellipse, line and arrow, pencil, mosaic, text, undo and redo | 02 | Done, plus marker and blur |
-| 4 | Full pin features: all kinds of clipboard content, opacity, rotate and flip, close and restore, groups, restore after restart | 03 | Done except groups and HTML |
+| 4 | Full pin features: all kinds of clipboard content, opacity, rotate and flip, close and restore, groups, restore after restart | 03 | Done |
 | 5 | Settings UI, all global hotkeys, command-line interface | 04, 05 | Done |
 | 6 | UI element detection, capture history replay, whiteboard, remaining P1 | 01 | History replay, earlier regions, pointer layer done |
 
@@ -92,7 +92,14 @@ This milestone deliberately includes the two things most likely to go wrong: mul
 
 - Capture: UI element detection (Tab), key hints panel, guide lines, named region presets, moving the selection with Space while dragging, F5 refresh, whiteboard.
 - Annotation: polyline, eraser, sequence numbers, line styles, filled shapes, moving or editing an annotation after it is drawn, the color dialog, the annotation data schema (so annotations are not stored with history or pins).
-- Pins: groups, HTML rendering, transparency (background mode), drag and drop, multi-select.
+- Pins: animated images, printing, Solo, the group manager window and reordering groups, right click on a group's name in the tray menu (rename and close act on the current group instead), dragging a pin out as a file (not in the spec). The new pin settings (spec 05 section 5.5) have no controls in the preferences window yet.
+- Pin implementation notes:
+  - Every group's pins exist as windows; only the current group's are shown. `PinWindow` is split into parts: the window itself, `Drawing`, `Groups` (groups, selection, commands on several pins) and `Menu`.
+  - An opaque pin is painted with GDI in `WM_PAINT` and its opacity is `SetLayeredWindowAttributes`. A pin with transparency hands a premultiplied bitmap to `UpdateLayeredWindow`; alpha 0 lets the mouse through ("transparent"), alpha 1 does not ("pseudo-transparent"). Changing between the two ways needs `WS_EX_LAYERED` cleared and set again.
+  - Drag and drop: `IDropTarget` is a hand-built COM object (a block of native memory with a function table of `UnmanagedCallersOnly` methods), since NativeAOT here has no COM marshalling. It needs `OleInitialize` on the UI thread.
+  - HTML: the "HTML Format" clipboard data is cut to its fragment and parsed by `HtmlSubset` in Core into text plus style runs; `HtmlImage` lays them out in one DirectWrite text layout (ranges for weight, style, size, family; brushes as drawing effects for colors; `HitTestTextRange` for backgrounds) and draws it with Direct2D into a bitmap.
+  - Transparency travels on the clipboard as the registered format "PNG", next to a flattened `CF_DIB`.
+  - The duplicate check compares a 64-bit fingerprint of the pixels and the source text, and is skipped while the clipboard sequence number is still the one from the pin's own copy.
 - Other: update check, sounds, hot corners, starting as administrator.
 - Verification on mixed scale factors and with a full-screen foreground program.
 ## Spec items that need special care on Windows

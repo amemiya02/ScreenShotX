@@ -6,26 +6,37 @@ namespace ScreenShotX.App.Pin;
 /// <summary>
 /// Something that can be pinned: an image, plus the text it was made from when there is one.
 /// This is where clipboard content is turned into images (spec 03 §3.2).
-/// HTML is not rendered yet; a program that offers HTML also offers plain text, which is used.
 /// </summary>
 internal sealed record PinContent(byte[] Pixels, int Width, int Height, string? SourceText, PinKind Kind = PinKind.Image)
 {
     private const float CardWidthDip = 150f, CardSwatchDip = 84f;
 
     /// <summary>
-    /// What the clipboard holds, in this order: a bitmap as it is; text, as a colour card if it
-    /// is a colour value and rendered otherwise; copied files, as images where they are images
-    /// and as their paths otherwise.
+    /// What the clipboard holds, in this order (spec 03 §3.9): a picture as it is; text that is
+    /// a colour value as a colour card; copied HTML laid out as rich text; other text rendered
+    /// plainly; copied files, as images where they are images and as their paths otherwise.
     /// </summary>
     public static List<PinContent> FromClipboard(HWND owner, float scale)
     {
         var result = new List<PinContent>();
-        if (ClipboardImage.TryGet(owner, out var pixels, out int width, out int height))
+        if (PinClipboard.TryGetImage(owner, out var pixels, out int width, out int height))
         {
             result.Add(new PinContent(pixels, width, height, null));
             return result;
         }
-        if (ClipboardText.TryGet(owner) is { } text && FromText(text, scale) is { } fromText)
+
+        string? text = ClipboardText.TryGet(owner);
+        if (text is not null && ColorText.TryParse(text, out _) && FromText(text, scale) is { } card)
+        {
+            result.Add(card);
+            return result;
+        }
+        if (!AppSettings.Current.PinIgnoreHtml && PinClipboard.TryGetHtml(owner) is { } html && FromHtml(html, text, scale) is { } fromHtml)
+        {
+            result.Add(fromHtml);
+            return result;
+        }
+        if (text is not null && FromText(text, scale) is { } fromText)
         {
             result.Add(fromText);
             return result;
@@ -33,6 +44,18 @@ internal sealed record PinContent(byte[] Pixels, int Width, int Height, string? 
         foreach (string file in ClipboardFiles.TryGet(owner))
             if (FromFile(file, scale) is { } fromFile) result.Add(fromFile);
         return result;
+    }
+
+    /// <summary>
+    /// Copied HTML as a picture of formatted text. The text kept with the pin, for "copy text",
+    /// is the plain text the program copied along with the HTML, or else the HTML's own text.
+    /// </summary>
+    public static PinContent? FromHtml(string html, string? plainText, float scale)
+    {
+        var rich = HtmlSubset.Parse(html, AppSettings.Current.TextPinFontSize);
+        return HtmlImage.Render(rich, scale, out int w, out int h) is { } pixels
+            ? new PinContent(pixels, w, h, plainText ?? rich.Text, PinKind.Text)
+            : null;
     }
 
     /// <param name="detectColor">
@@ -48,7 +71,7 @@ internal sealed record PinContent(byte[] Pixels, int Width, int Height, string? 
     /// <summary>An image file as an image; any other file as its path (spec 03 §3.2).</summary>
     public static PinContent? FromFile(string path, float scale)
     {
-        if (ImageCodec.Load(path, out int w, out int h) is { } pixels) return new PinContent(pixels, w, h, null);
+        if (ImageCodec.Load(path, out int w, out int h, keepAlpha: true) is { } pixels) return new PinContent(pixels, w, h, null);
         return TextImage.Render(path, scale, out w, out h) is { } text ? new PinContent(text, w, h, path, PinKind.Text) : null;
     }
 
@@ -90,16 +113,7 @@ internal static unsafe class ClipboardFiles
         {
             var handle = PInvoke.GetClipboardData((uint)CLIPBOARD_FORMAT.CF_HDROP);
             if (handle.IsNull) return files;
-            var drop = (HDROP)handle.Value;
-            uint count = PInvoke.DragQueryFile(drop, 0xFFFFFFFF, null, 0);
-            for (uint i = 0; i < count; i++)
-            {
-                uint length = PInvoke.DragQueryFile(drop, i, null, 0);
-                if (length == 0) continue;
-                var name = new char[length + 1];
-                fixed (char* buffer = name)
-                    if (PInvoke.DragQueryFile(drop, i, buffer, length + 1) > 0) files.Add(new string(buffer));
-            }
+            files = PinClipboard.FileNames((HDROP)handle.Value);
         }
         finally
         {

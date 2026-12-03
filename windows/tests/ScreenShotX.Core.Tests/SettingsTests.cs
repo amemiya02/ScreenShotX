@@ -303,4 +303,34 @@ public class FileNameTemplateTests
         Assert.Equal(@"C:\s\a (3).png", FileNameTemplate.Unique(@"C:\s\a.png", taken.Contains));
         Assert.Equal(@"C:\s\b.png", FileNameTemplate.Unique(@"C:\s\b.png", taken.Contains));
     }
+
+    [Fact]
+    public void Pin_keys_have_their_defaults_and_round_trip()
+    {
+        var s = new Settings();
+        Assert.Equal((20, true, false, PinBackground.PseudoTransparent, false, true, true, false, true, true),
+            (s.PinSnapDistance, s.PinFlashOnGroupSwitch, s.PinKeepOriginalOnDrop, s.PinBackgroundMode, s.PinIgnoreHtml, s.PinEdgeResize,
+             s.PinDuplicateCheck, s.PinMultiSelectIncludesActive, s.PinConfirmCloseMultiple, s.PinConfirmDestroyMultiple));
+        Assert.Equal("Mod+F3", s.Hotkeys.SwitchGroup);
+
+        var read = Settings.FromJson("""
+            { "pinSnapDistance": 900, "pinFlashOnGroupSwitch": false, "pinKeepOriginalOnDrop": true,
+              "pinBackgroundMode": "lightCheckerboard", "pinIgnoreHtml": true, "pinEdgeResize": false,
+              "pinDuplicateCheck": false, "pinMultiSelectIncludesActive": true, "pinConfirmCloseMultiple": false,
+              "pinConfirmDestroyMultiple": false, "hotkeys": { "switchGroup": "Mod+Alt+G" } }
+            """);
+        Assert.Equal(200, read.PinSnapDistance);
+        Assert.False(read.PinFlashOnGroupSwitch);
+        Assert.True(read.PinKeepOriginalOnDrop);
+        Assert.Equal(PinBackground.LightCheckerboard, read.PinBackgroundMode);
+        Assert.True(read.PinIgnoreHtml && read.PinMultiSelectIncludesActive);
+        Assert.False(read.PinEdgeResize || read.PinDuplicateCheck || read.PinConfirmCloseMultiple || read.PinConfirmDestroyMultiple);
+        Assert.Equal("Mod+Alt+G", read.Hotkeys.SwitchGroup);
+
+        var again = Settings.FromJson(read.ToJson());
+        Assert.Equal(PinBackground.LightCheckerboard, again.PinBackgroundMode);
+        Assert.Equal("Mod+Alt+G", again.Hotkeys.SwitchGroup);
+        // An unknown mode keeps the default.
+        Assert.Equal(PinBackground.PseudoTransparent, Settings.FromJson("""{ "pinBackgroundMode": "plaid" }""").PinBackgroundMode);
+    }
 }

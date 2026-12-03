@@ -110,7 +110,7 @@ function Drag([int]$x0, [int]$y0, [int]$x1, [int]$y1) { [In]::Move($x0, $y0); St
 
 Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $Dir | Out-Null
 $global:ObsDir = $Dir
-'{ "version": 1, "hotkeys": { "capture": "Mod+Alt+Shift+F9", "pin": "Mod+Alt+Shift+F10", "togglePins": "Mod+Alt+Shift+F11", "captureAndCopy": "" } }' | Set-Content "$Dir\settings.json"
+'{ "version": 1, "hotkeys": { "capture": "Mod+Alt+Shift+F9", "pin": "Mod+Alt+Shift+F10", "togglePins": "Mod+Alt+Shift+F11", "captureAndCopy": "", "switchGroup": "" } }' | Set-Content "$Dir\settings.json"
 $log = "$env:APPDATA\ScreenShotX\logs\screenshotx.log"
 $logStart = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
 function NewLog { Get-Content $log | Select-Object -Skip $logStart }
@@ -177,15 +177,15 @@ try {
         Check 'Ctrl+T pins and ends the capture' (Wait { (-not (OverlayUp)) -and ([W]::VisibleCount('ScreenShotX.Pin') -eq 1) })
     }
 
-    # 6. The pin: wheel zooms, drag moves, Esc closes, paste key restores, Shift+Esc destroys.
+    # 6. The pin: wheel zooms (the point under the pointer stays put, spec 03 section 3.3), drag moves, Esc closes, paste key restores, Shift+Esc destroys.
     $pin = [W]::FirstVisible('ScreenShotX.Pin')
     if ($pin -ne [IntPtr]::Zero) {
         $r0 = [W]::Rect($pin)
         Check 'pin sits where the selection was' ($r0 -eq '405x305@698,398') $r0
         [In]::Move(900, 550); Start-Sleep -Milliseconds 100; [In]::Wheel(2); Start-Sleep -Milliseconds 200
-        $r1 = [W]::Rect($pin); Check 'wheel zooms the pin' ($r1 -eq '485x365@698,398') $r1
+        $r1 = [W]::Rect($pin); Check 'wheel zooms the pin around the pointer' ($r1 -eq '485x365@658,368') $r1
         Drag 900 550 600 350
-        $r2 = [W]::Rect($pin); Check 'dragging moves the pin' ($r2 -eq '485x365@398,198') $r2
+        $r2 = [W]::Rect($pin); Check 'dragging moves the pin' ($r2 -eq '485x365@358,168') $r2
         if ([W]::ForegroundClass() -eq 'ScreenShotX.Pin') { [In]::Key(0x1B) }
         Check 'Esc closes the pin' (Wait { [W]::VisibleCount('ScreenShotX.Pin') -eq 0 })
         Hotkey 0x79

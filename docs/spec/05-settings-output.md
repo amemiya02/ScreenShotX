@@ -148,6 +148,8 @@ On macOS the Control page has three sub-pages: Global Hotkeys (defaults in 04, 4
 
 [decision] Setting keys added for the features above, with their defaults: `detectElements` false, `maxHistoryRecords` 20 (0 turns history off), `playSoundOnCopy` false, `playSoundOnQuickSave` false, `quickSaveNotification` true, `thumbnailSize` 50, `pinSnapDistance` 20, `pinFlashOnGroupSwitch` true, `pinKeepOriginalOnDrop` false, `hotCorners` {}, `hotCornersEnabled` true, `checkForUpdates` true. Start at login is kept by the operating system, not in the file.
 
+[decision] Windows: setting keys added for pins, with their defaults: `pinBackgroundMode` `"pseudoTransparent"` (`transparent`, `pseudoTransparent`, `darkCheckerboard`, `lightCheckerboard`; for new pins with transparency), `pinIgnoreHtml` false, `pinEdgeResize` true, `pinDuplicateCheck` true, `pinMultiSelectIncludesActive` false, `pinConfirmCloseMultiple` true, `pinConfirmDestroyMultiple` true. Windows also reads `pinSnapDistance` (0–200, in logical units; 0 turns snapping off), `pinFlashOnGroupSwitch` and `pinKeepOriginalOnDrop` with the meaning and defaults above. The other platform ignores keys it does not know and keeps them when it rewrites the file.
+
 [decision] ScreenShotX uses a versioned JSON config file with the same schema on both platforms. On macOS it lives in `~/Library/Application Support/ScreenShotX/`, on Windows in `%APPDATA%\ScreenShotX\`; a portable mode (config in the program folder) is an option on Windows.
 
 ## 5.3 File output

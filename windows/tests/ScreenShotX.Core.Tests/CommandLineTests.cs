@@ -146,3 +146,52 @@ public class CommandLineTests
         Assert.False(string.IsNullOrEmpty(error));
     }
 }
+
+public class GroupCommandLineTests
+{
+    private static Command? Parse(params string[] args) => CommandLine.Parse(args, @"C:\work", out _)?.Command;
+
+    private static string? Error(params string[] args)
+    {
+        CommandLine.Parse(args, @"C:\work", out string? error);
+        return error;
+    }
+
+    [Fact]
+    public void Group_commands_are_understood()
+    {
+        Assert.Equal(new GroupCommand(GroupAction.New, "Work"), Parse("group", "new", "Work"));
+        Assert.Equal(new GroupCommand(GroupAction.Switch, "Work"), Parse("group", "switch", " Work "));
+        Assert.Equal(new GroupCommand(GroupAction.Next), Parse("group", "next"));
+        Assert.Equal(new GroupCommand(GroupAction.Close, "Old stuff"), Parse("group", "close", "Old stuff"));
+        Assert.Equal(new GroupCommand(GroupAction.Rename, "A", "B"), Parse("group", "rename", "A", "B"));
+        // A name may look like an option.
+        Assert.Equal(new GroupCommand(GroupAction.New, "--x"), Parse("group", "new", "--x"));
+    }
+
+    [Fact]
+    public void Group_mistakes_are_usage_errors()
+    {
+        Assert.Contains("needs new, switch", Error("group"));
+        Assert.Contains("unknown group command", Error("group", "delete", "A"));
+        Assert.Contains("needs a name", Error("group", "new"));
+        Assert.Contains("needs a name", Error("group", "switch", "  "));
+        Assert.Contains("old and the new name", Error("group", "rename", "A"));
+        Assert.Contains("unexpected argument", Error("group", "next", "A"));
+        Assert.Contains("unexpected argument", Error("group", "new", "A", "B"));
+    }
+
+    [Fact]
+    public void Restore_pins_takes_no_options()
+    {
+        Assert.IsType<RestorePinsCommand>(Parse("restore-pins"));
+        Assert.Contains("unexpected argument", Error("restore-pins", "now"));
+    }
+
+    [Fact]
+    public void The_usage_lists_the_group_commands()
+    {
+        Assert.Contains("group new NAME", CommandLine.Usage);
+        Assert.Contains("restore-pins", CommandLine.Usage);
+    }
+}

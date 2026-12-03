@@ -14,7 +14,7 @@ namespace ScreenShotX.App;
 ///
 /// It briefly covers the screen, and with <c>--clipboard</c> it overwrites the clipboard.
 /// </summary>
-internal static unsafe class SelfTest
+internal static unsafe partial class SelfTest
 {
     private const int TimingRuns = 20;
 
@@ -568,6 +568,8 @@ internal static unsafe class SelfTest
             else Check("pinning the annotated selection", false);
             PinWindow.DestroyAll();
             Pump(50);
+
+            RunPins(directory, bounds, primary, testClipboard, Check);
         }
         catch (Exception ex)
         {

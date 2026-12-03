@@ -181,3 +181,24 @@ BITMAP
 GetStdHandle
 AttachConsole
 ATTACH_PARENT_PROCESS
+// Pins: transparency, drag and drop, groups, HTML
+UpdateLayeredWindow
+RegisterDragDrop
+RevokeDragDrop
+OleInitialize
+OleGetClipboard
+IDataObject
+ReleaseStgMedium
+DROPEFFECT
+RegisterClipboardFormatW
+GetClipboardSequenceNumber
+MessageBoxW
+EnableWindow
+EndMenu
+HWND_TOP
+GetWindowThreadProcessId
+WindowFromPoint
+SetMenuDefaultItem
+IDWriteTextLayout
+DWRITE_TEXT_RANGE
+DWRITE_HIT_TEST_METRICS

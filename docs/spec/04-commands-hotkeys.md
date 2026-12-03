@@ -237,7 +237,9 @@ Rules:
 - [decision] Only a preset region: the capture screen opens with that region selected. Only output targets: the capture screen opens and the output runs as soon as a selection is confirmed.
 - [decision] Windows: exit code 1 when an instance is running but the command could not be handed to it. `--config` given while an instance is already running is ignored, with a note on the console.
 - [decision] Relative paths in `file:PATH` and `--file` are taken from the caller's working directory, not the running app's.
-- Implemented on macOS only so far: `custom-capture`, `whiteboard`, `restore-pins`, the `group` commands, `check-updates`, and the output targets `ocr` and `print`.
+- Implemented on macOS only so far: `custom-capture`, `whiteboard`, `check-updates`, and the output targets `ocr` and `print`.
+- [decision] `restore-pins` and the `group` commands work on both platforms. `group new` with a name that is empty or taken, and `group switch`, `close` or `rename` with a name that does not exist (or `close` of the last group), change nothing; Windows writes the reason to the log and the exit code stays 0, since the command was delivered. `group close` from the command line does not ask. `clear-group` destroys the pins of the current group only, closed ones included.
+- [decision] Windows: the `switchGroup` hotkey (`Mod+F3`) does what `group next` does; with a single group it only shows a hint.
 - Not implemented yet on either platform: run an external command, wait for annotation, "only mark as successful", color picking as a command, barcodes from an image file, a blocking option, popping up the tray menu.
 
 Hotkey actions and their setting keys: `capture` (F1), `captureAndCopy` (`Mod+F1`), `customCapture` (Shift+F1), `pin` (F3), `togglePins` (Shift+F3), `switchGroup` (`Mod+F3`), `toggleClickThrough` (unset). [decision]

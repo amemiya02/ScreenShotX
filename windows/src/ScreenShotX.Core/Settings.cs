@@ -49,6 +49,18 @@ public sealed class Settings
     public bool PinActivateOnCreate { get; set; } = true;
     public int MaxRecoverableClosedPins { get; set; } = 1;
     public int ThumbnailSize { get; set; } = 50;
+    /// <summary>In logical units; 0 turns snapping off.</summary>
+    public int PinSnapDistance { get; set; } = 20;
+    public bool PinFlashOnGroupSwitch { get; set; } = true;
+    public bool PinKeepOriginalOnDrop { get; set; }
+    /// <summary>How transparent parts of a new pin are shown (spec 03 §3.3).</summary>
+    public PinBackground PinBackgroundMode { get; set; } = PinBackground.PseudoTransparent;
+    public bool PinIgnoreHtml { get; set; }
+    public bool PinEdgeResize { get; set; } = true;
+    public bool PinDuplicateCheck { get; set; } = true;
+    public bool PinMultiSelectIncludesActive { get; set; }
+    public bool PinConfirmCloseMultiple { get; set; } = true;
+    public bool PinConfirmDestroyMultiple { get; set; } = true;
     public bool TextToImage { get; set; } = true;
     public bool NeverPinFilePaths { get; set; } = true;
     public int TextPinMargin { get; set; } = 10;
@@ -117,6 +129,16 @@ public sealed class Settings
         s.PinActivateOnCreate = Bool(file, "pinActivateOnCreate", s.PinActivateOnCreate);
         s.MaxRecoverableClosedPins = Int(file, "maxRecoverableClosedPins", s.MaxRecoverableClosedPins, 0, 100);
         s.ThumbnailSize = Int(file, "thumbnailSize", s.ThumbnailSize, 1, 500);
+        s.PinSnapDistance = Int(file, "pinSnapDistance", s.PinSnapDistance, 0, 200);
+        s.PinFlashOnGroupSwitch = Bool(file, "pinFlashOnGroupSwitch", s.PinFlashOnGroupSwitch);
+        s.PinKeepOriginalOnDrop = Bool(file, "pinKeepOriginalOnDrop", s.PinKeepOriginalOnDrop);
+        s.PinBackgroundMode = PinBackgrounds.Parse(String(file, "pinBackgroundMode", "")) ?? s.PinBackgroundMode;
+        s.PinIgnoreHtml = Bool(file, "pinIgnoreHtml", s.PinIgnoreHtml);
+        s.PinEdgeResize = Bool(file, "pinEdgeResize", s.PinEdgeResize);
+        s.PinDuplicateCheck = Bool(file, "pinDuplicateCheck", s.PinDuplicateCheck);
+        s.PinMultiSelectIncludesActive = Bool(file, "pinMultiSelectIncludesActive", s.PinMultiSelectIncludesActive);
+        s.PinConfirmCloseMultiple = Bool(file, "pinConfirmCloseMultiple", s.PinConfirmCloseMultiple);
+        s.PinConfirmDestroyMultiple = Bool(file, "pinConfirmDestroyMultiple", s.PinConfirmDestroyMultiple);
         s.TextToImage = Bool(file, "textToImage", s.TextToImage);
         s.NeverPinFilePaths = Bool(file, "neverPinFilePaths", s.NeverPinFilePaths);
         s.TextPinMargin = Int(file, "textPinMargin", s.TextPinMargin, 0, 200);
@@ -141,6 +163,7 @@ public sealed class Settings
             h.CaptureAndCopy = String(hotkeys, "captureAndCopy", h.CaptureAndCopy);
             h.Pin = String(hotkeys, "pin", h.Pin);
             h.TogglePins = String(hotkeys, "togglePins", h.TogglePins);
+            h.SwitchGroup = String(hotkeys, "switchGroup", h.SwitchGroup);
             h.ToggleClickThrough = String(hotkeys, "toggleClickThrough", h.ToggleClickThrough);
             s._unknownHotkeys = Unknown(hotkeys, HotkeySettings.Actions);
         }
@@ -202,6 +225,16 @@ public sealed class Settings
         ["pinActivateOnCreate"] = PinActivateOnCreate,
         ["maxRecoverableClosedPins"] = MaxRecoverableClosedPins,
         ["thumbnailSize"] = ThumbnailSize,
+        ["pinSnapDistance"] = PinSnapDistance,
+        ["pinFlashOnGroupSwitch"] = PinFlashOnGroupSwitch,
+        ["pinKeepOriginalOnDrop"] = PinKeepOriginalOnDrop,
+        ["pinBackgroundMode"] = PinBackgrounds.Name(PinBackgroundMode),
+        ["pinIgnoreHtml"] = PinIgnoreHtml,
+        ["pinEdgeResize"] = PinEdgeResize,
+        ["pinDuplicateCheck"] = PinDuplicateCheck,
+        ["pinMultiSelectIncludesActive"] = PinMultiSelectIncludesActive,
+        ["pinConfirmCloseMultiple"] = PinConfirmCloseMultiple,
+        ["pinConfirmDestroyMultiple"] = PinConfirmDestroyMultiple,
         ["textToImage"] = TextToImage,
         ["neverPinFilePaths"] = NeverPinFilePaths,
         ["textPinMargin"] = TextPinMargin,
@@ -275,13 +308,19 @@ public sealed class Settings
 /// <summary>Global hotkeys in the notation of <see cref="Hotkey"/>. An empty string means "not set".</summary>
 public sealed class HotkeySettings
 {
-    /// <summary>The action names used as keys in the file.</summary>
-    public static readonly string[] Actions = ["capture", "captureAndCopy", "pin", "togglePins", "toggleClickThrough"];
+    /// <summary>
+    /// The action names used as keys in the file. The preferences window goes by position, so
+    /// new actions are added at the end.
+    /// </summary>
+    public static readonly string[] Actions = ["capture", "captureAndCopy", "pin", "togglePins", "toggleClickThrough", "switchGroup"];
 
     public string Capture { get; set; } = "F1";
     public string CaptureAndCopy { get; set; } = "Mod+F1";
     public string Pin { get; set; } = "F3";
     public string TogglePins { get; set; } = "Shift+F3";
+
+    /// <summary>Switches to the next pin group (spec 03 §3.5).</summary>
+    public string SwitchGroup { get; set; } = "Mod+F3";
 
     /// <summary>Toggles click-through for the pin under the pointer (spec 03 §3.3). Not set by default.</summary>
     public string ToggleClickThrough { get; set; } = "";
@@ -295,6 +334,7 @@ public sealed class HotkeySettings
             "captureAndCopy" => CaptureAndCopy,
             "pin" => Pin,
             "togglePins" => TogglePins,
+            "switchGroup" => SwitchGroup,
             "toggleClickThrough" => ToggleClickThrough,
             _ => throw new ArgumentOutOfRangeException(nameof(action)),
         };
@@ -306,6 +346,7 @@ public sealed class HotkeySettings
                 case "captureAndCopy": CaptureAndCopy = value; break;
                 case "pin": Pin = value; break;
                 case "togglePins": TogglePins = value; break;
+                case "switchGroup": SwitchGroup = value; break;
                 case "toggleClickThrough": ToggleClickThrough = value; break;
                 default: throw new ArgumentOutOfRangeException(nameof(action));
             }

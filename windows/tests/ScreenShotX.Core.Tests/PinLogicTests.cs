@@ -176,3 +176,247 @@ public class PinManifestTests
     public void SomethingThatIsNotAManifestCannotBeRead(string text) =>
         Assert.ThrowsAny<System.Text.Json.JsonException>(() => PinManifest.FromJson(text));
 }
+
+public class PinGroupTests
+{
+    private static PinRecord Pin(string group) => new() { ImageFile = "a.png", BaseWidth = 4, BaseHeight = 4, Group = group };
+
+    [Fact]
+    public void Groups_are_added_once_and_names_are_trimmed()
+    {
+        var m = new PinManifest();
+        Assert.Equal(GroupError.None, m.AddGroup("  Work "));
+        Assert.Equal(["Default", "Work"], m.Groups);
+        Assert.Equal(GroupError.Duplicate, m.AddGroup("Work"));
+        Assert.Equal(GroupError.EmptyName, m.AddGroup("   "));
+    }
+
+    [Fact]
+    public void Next_group_wraps_around()
+    {
+        var m = new PinManifest { Groups = ["A", "B", "C"], CurrentGroup = "B" };
+        Assert.Equal("C", m.NextGroup);
+        m.CurrentGroup = "C";
+        Assert.Equal("A", m.NextGroup);
+        m.CurrentGroup = "gone";
+        Assert.Equal("A", m.NextGroup);
+    }
+
+    [Fact]
+    public void Removing_the_current_group_moves_on_and_drops_its_pins()
+    {
+        var m = new PinManifest { Groups = ["A", "B", "C"], CurrentGroup = "B" };
+        m.Pins.AddRange([Pin("A"), Pin("B"), Pin("B")]);
+        Assert.Equal(GroupError.None, m.RemoveGroup("B"));
+        Assert.Equal(["A", "C"], m.Groups);
+        Assert.Equal("C", m.CurrentGroup);
+        Assert.Equal("A", Assert.Single(m.Pins).Group);
+        Assert.Equal(GroupError.Unknown, m.RemoveGroup("B"));
+    }
+
+    [Fact]
+    public void The_last_group_cannot_be_removed()
+    {
+        var m = new PinManifest();
+        Assert.Equal(GroupError.LastGroup, m.RemoveGroup("Default"));
+        Assert.Equal(["Default"], m.Groups);
+    }
+
+    [Fact]
+    public void Renaming_follows_through_to_the_current_group_and_the_pins()
+    {
+        var m = new PinManifest { Groups = ["A", "B"], CurrentGroup = "A" };
+        m.Pins.AddRange([Pin("A"), Pin("B")]);
+        Assert.Equal(GroupError.Duplicate, m.RenameGroup("A", "B"));
+        Assert.Equal(GroupError.EmptyName, m.RenameGroup("A", " "));
+        Assert.Equal(GroupError.Unknown, m.RenameGroup("X", "Y"));
+        Assert.Equal(GroupError.None, m.RenameGroup("A", " Home "));
+        Assert.Equal(["Home", "B"], m.Groups);
+        Assert.Equal("Home", m.CurrentGroup);
+        Assert.Equal(["Home", "B"], m.Pins.Select(p => p.Group));
+    }
+
+    [Fact]
+    public void Repair_lists_every_group_in_use()
+    {
+        var m = new PinManifest { Groups = ["A"], CurrentGroup = "Lost" };
+        m.Pins.Add(Pin("Other"));
+        m.RepairGroups();
+        Assert.Equal(["A", "Other"], m.Groups);
+        Assert.Equal("A", m.CurrentGroup);
+    }
+
+    [Fact]
+    public void Groups_and_new_keys_survive_a_round_trip()
+    {
+        var m = new PinManifest { Groups = ["Default", "Work"], CurrentGroup = "Work" };
+        var pin = Pin("Work");
+        pin.Thumbnail = true;
+        pin.ThumbnailAnchor = new PointI(30, 40);
+        pin.Background = PinBackground.DarkCheckerboard;
+        m.Pins.Add(pin);
+        m.Pins.Add(Pin("Default"));
+        string json = m.ToJson();
+        Assert.Contains("\"thumbnailAnchor\"", json);
+        Assert.Contains("\"backgroundMode\": \"darkCheckerboard\"", json);
+
+        var read = PinManifest.FromJson(json);
+        Assert.Equal("Work", read.CurrentGroup);
+        Assert.Equal(new PointI(30, 40), read.Pins[0].ThumbnailAnchor);
+        Assert.Equal(PinBackground.DarkCheckerboard, read.Pins[0].Background);
+        // Not written for a pin that is not a thumbnail, nor when no mode was chosen.
+        Assert.Null(read.Pins[1].ThumbnailAnchor);
+        Assert.Null(read.Pins[1].Background);
+        Assert.DoesNotContain("backgroundMode", read.Pins[1].ToJson().ToJsonString());
+    }
+
+    [Fact]
+    public void A_manifest_as_macos_writes_it_is_read()
+    {
+        var read = PinManifest.FromJson("""
+            { "version": 1, "allHidden": false, "currentGroup": "Work", "groups": ["Default", "Work"],
+              "pins": [ { "id": "6F9619FF-8B86-D011-B42D-00C04FC964FF", "kind": "image", "imageFile": "a.png",
+                          "origin": [10.5, 20], "baseSize": [40, 30], "zoom": 1, "opacity": 100, "quarterTurns": 0,
+                          "flippedHorizontally": false, "flippedVertically": false, "shadow": true, "smoothScaling": true,
+                          "clickThrough": false, "group": "Work", "thumbnail": true, "thumbnailAnchor": [12.4, 7.6] } ] }
+            """);
+        var pin = Assert.Single(read.Pins);
+        Assert.Equal("Work", pin.Group);
+        Assert.Equal(new PointI(12, 8), pin.ThumbnailAnchor);
+    }
+}
+
+public class PinPlacementTests
+{
+    private static readonly RectI Screen = new(0, 0, 1920, 1080);
+
+    [Fact]
+    public void A_pin_with_enough_showing_is_reachable()
+    {
+        Assert.True(PinPlacement.IsReachable(new RectI(100, 100, 300, 200), [Screen], 24));
+        Assert.True(PinPlacement.IsReachable(new RectI(1896, 1056, 300, 200), [Screen], 24));
+    }
+
+    [Fact]
+    public void A_sliver_or_nothing_is_not()
+    {
+        Assert.False(PinPlacement.IsReachable(new RectI(1900, 100, 300, 200), [Screen], 24));
+        Assert.False(PinPlacement.IsReachable(new RectI(3000, 100, 300, 200), [Screen], 24));
+        Assert.False(PinPlacement.IsReachable(new RectI(100, -190, 300, 200), [Screen], 24));
+    }
+
+    [Fact]
+    public void A_tiny_pin_only_has_to_show_itself()
+    {
+        Assert.True(PinPlacement.IsReachable(new RectI(10, 10, 8, 8), [Screen], 24));
+        Assert.False(PinPlacement.IsReachable(new RectI(-4, 10, 8, 8), [Screen], 24));
+    }
+
+    [Fact]
+    public void A_second_screen_counts()
+    {
+        Assert.True(PinPlacement.IsReachable(new RectI(2000, 100, 300, 200), [Screen, new RectI(1920, 0, 1280, 1024)], 24));
+    }
+
+    [Fact]
+    public void Centered_never_starts_off_the_screen()
+    {
+        Assert.Equal(new PointI(810, 440), PinPlacement.Centered(Screen, 300, 200));
+        Assert.Equal(new PointI(0, 0), PinPlacement.Centered(Screen, 4000, 3000));
+    }
+
+    [Fact]
+    public void Keeping_an_anchor_moves_the_corner_by_the_growth_before_it()
+    {
+        // Doubling around the point (50, 20): the corner moves left by 50 and up by 20.
+        Assert.Equal(new PointI(50, 80), PinPlacement.KeepAnchor(new PointI(100, 100), new PointI(50, 20), 200, 100, 400, 200));
+        // The top-left corner as the anchor: nothing moves.
+        Assert.Equal(new PointI(100, 100), PinPlacement.KeepAnchor(new PointI(100, 100), new PointI(0, 0), 200, 100, 400, 200));
+    }
+}
+
+public class AlphaImageTests
+{
+    // 2×1: an opaque red pixel and a fully transparent one.
+    private static readonly byte[] RedAndNothing = [0, 0, 255, 255, 9, 9, 9, 0];
+
+    [Fact]
+    public void Transparency_is_detected()
+    {
+        Assert.True(AlphaImage.HasTransparency(RedAndNothing));
+        Assert.False(AlphaImage.HasTransparency([1, 2, 3, 255, 4, 5, 6, 255]));
+    }
+
+    [Fact]
+    public void Flatten_puts_the_image_on_a_background()
+    {
+        Assert.Equal(new byte[] { 0, 0, 255, 255, 255, 255, 255, 255 }, AlphaImage.Flatten(RedAndNothing));
+        Assert.Equal(new byte[] { 0x30, 0x20, 0x10, 255 }, AlphaImage.Flatten([0, 0, 0, 0], 0x102030));
+        // Half-transparent black over white is mid grey.
+        Assert.Equal(128, AlphaImage.Flatten([0, 0, 0, 128])[0], 1.0);
+    }
+
+    [Fact]
+    public void Transparent_mode_keeps_nothing_where_there_is_nothing()
+    {
+        byte[] shown = AlphaImage.Render(RedAndNothing, 2, 1, new RectI(0, 0, 2, 1), 4, 2, smooth: false, PinBackground.Transparent);
+        Assert.Equal(4 * 2 * 4, shown.Length);
+        Assert.Equal(new byte[] { 0, 0, 255, 255 }, shown[..4]);
+        // The colour of a transparent pixel is dropped: premultiplied.
+        Assert.Equal(new byte[] { 0, 0, 0, 0 }, shown[12..16]);
+    }
+
+    [Fact]
+    public void Pseudo_transparent_mode_leaves_something_for_the_mouse()
+    {
+        byte[] shown = AlphaImage.Render(RedAndNothing, 2, 1, new RectI(0, 0, 2, 1), 2, 1, smooth: false, PinBackground.PseudoTransparent);
+        Assert.Equal(1, shown[7]);
+        Assert.True(shown[4] <= 1 && shown[5] <= 1 && shown[6] <= 1);
+        Assert.Equal(255, shown[3]);
+    }
+
+    [Theory]
+    [InlineData(PinBackground.DarkCheckerboard, 0x26, 0x3A)]
+    [InlineData(PinBackground.LightCheckerboard, 0xFF, 0xCC)]
+    public void A_checkerboard_fills_transparent_areas_and_is_opaque(PinBackground mode, int even, int odd)
+    {
+        var nothing = new byte[4 * 4 * 4];
+        byte[] shown = AlphaImage.Render(nothing, 4, 4, new RectI(0, 0, 4, 4), 4, 4, smooth: true, mode, cell: 2);
+        Assert.All(Enumerable.Range(0, 16), i => Assert.Equal(255, shown[i * 4 + 3]));
+        Assert.Equal(even, shown[0]);
+        Assert.Equal(odd, shown[2 * 4]);
+        Assert.Equal(odd, shown[(2 * 4 + 0) * 4]);
+        Assert.Equal(even, shown[(2 * 4 + 2) * 4]);
+    }
+
+    [Fact]
+    public void Smooth_scaling_of_an_opaque_image_stays_opaque_and_in_range()
+    {
+        byte[] source = [10, 20, 30, 255, 200, 100, 50, 255, 10, 20, 30, 255, 200, 100, 50, 255];
+        byte[] shown = AlphaImage.Render(source, 2, 2, new RectI(0, 0, 2, 2), 8, 8, smooth: true, PinBackground.Transparent);
+        for (int i = 0; i < shown.Length; i += 4)
+        {
+            Assert.Equal(255, shown[i + 3]);
+            Assert.InRange(shown[i], 10, 200);
+        }
+        Assert.Equal(10, shown[0]);
+        Assert.Equal(200, shown[7 * 4]);
+    }
+
+    [Fact]
+    public void A_part_of_the_source_can_be_shown()
+    {
+        byte[] shown = AlphaImage.Render(RedAndNothing, 2, 1, new RectI(1, 0, 1, 1), 3, 3, smooth: false, PinBackground.Transparent);
+        Assert.All(shown, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public void Fingerprints_tell_images_and_texts_apart()
+    {
+        byte[] a = [1, 2, 3, 255, 4, 5, 6, 255], b = [1, 2, 3, 255, 4, 5, 7, 255];
+        Assert.Equal(AlphaImage.Fingerprint(a, 2, 1), AlphaImage.Fingerprint((byte[])a.Clone(), 2, 1));
+        Assert.NotEqual(AlphaImage.Fingerprint(a, 2, 1), AlphaImage.Fingerprint(b, 2, 1));
+        Assert.NotEqual(AlphaImage.Fingerprint(a, 2, 1), AlphaImage.Fingerprint(a, 1, 2));
+        Assert.NotEqual(AlphaImage.Fingerprint(a, 2, 1, "x"), AlphaImage.Fingerprint(a, 2, 1, "y"));
+    }
+}

@@ -75,6 +75,21 @@ public sealed record PinsCommand(Toggle Visible) : Command;
 /// <summary>Destroy every pin of the current group.</summary>
 public sealed record ClearGroupCommand : Command;
 
+/// <summary>Move pins that cannot be reached on any screen back into view.</summary>
+public sealed record RestorePinsCommand : Command;
+
+public enum GroupAction
+{
+    New,
+    Switch,
+    Next,
+    Close,
+    Rename,
+}
+
+/// <summary>A pin group command (spec 04 §4.7). Name is the group; NewName only for a rename.</summary>
+public sealed record GroupCommand(GroupAction Action, string Name = "", string NewName = "") : Command;
+
 /// <summary>Delete the capture record and the remembered regions.</summary>
 public sealed record ClearHistoryCommand : Command;
 
@@ -119,6 +134,11 @@ public static class CommandLine
             --file PATH [PATH...]         Pin these image files instead
             --pos X Y                     Top-left corner of the pin
           show-pins | hide-pins | toggle-pins
+          restore-pins                    Move pins that are off every display back into view
+          group new NAME                  Create a pin group and switch to it
+          group switch NAME | group next
+          group close NAME                Close a group and destroy its pins
+          group rename OLD NEW
           clear-group                     Destroy every pin in the current group
           clear-history                   Delete the capture history
           enable-hotkeys | disable-hotkeys | toggle-hotkeys
@@ -159,6 +179,8 @@ public static class CommandLine
             "show-pins" => rest.End(new PinsCommand(Toggle.On)),
             "hide-pins" => rest.End(new PinsCommand(Toggle.Off)),
             "toggle-pins" => rest.End(new PinsCommand(Toggle.Flip)),
+            "restore-pins" => rest.End(new RestorePinsCommand()),
+            "group" => ParseGroup(rest),
             "clear-group" => rest.End(new ClearGroupCommand()),
             "clear-history" => rest.End(new ClearHistoryCommand()),
             "enable-hotkeys" => rest.End(new HotkeysCommand(Toggle.On)),
@@ -245,6 +267,32 @@ public static class CommandLine
             }
         }
         return command with { Files = files };
+    }
+
+    private static Command? ParseGroup(Reader r)
+    {
+        string? verb = r.Next();
+        (GroupAction Action, int Names)? form = verb switch
+        {
+            "new" => (GroupAction.New, 1),
+            "switch" => (GroupAction.Switch, 1),
+            "next" => (GroupAction.Next, 0),
+            "close" => (GroupAction.Close, 1),
+            "rename" => (GroupAction.Rename, 2),
+            _ => null,
+        };
+        if (form is not { } f)
+            return r.Fail(verb is null ? "group needs new, switch, next, close or rename" : $"unknown group command '{verb}'");
+
+        var names = new string[2] { "", "" };
+        for (int i = 0; i < f.Names; i++)
+        {
+            // A name is taken as it is, whatever it starts with; only an empty one is refused.
+            if (r.Next() is not { } name || PinManifest.NormalizeGroupName(name).Length == 0)
+                return r.Fail(f.Names == 2 ? "group rename needs the old and the new name" : $"group {verb} needs a name");
+            names[i] = PinManifest.NormalizeGroupName(name);
+        }
+        return r.End(new GroupCommand(f.Action, names[0], names[1]));
     }
 
     private static PinCommand? ParsePin(Reader r, string baseDirectory)

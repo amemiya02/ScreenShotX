@@ -10,23 +10,31 @@ namespace ScreenShotX.App.Pin;
 /// hidden and can be brought back with the paste key, up to a limit; "hide all" keeps every pin
 /// and only stops showing them; destroying is final and removes the pin's file.
 ///
-/// The frame around the image, the zoom and opacity steps and the thumbnail size are
-/// provisional: the spec has no values for them yet.
+/// Every pin belongs to a group and only the current group's pins are shown (spec 03 §3.5);
+/// the windows of the other groups exist, hidden. The parts of this class: groups, selection
+/// and the commands on several pins in <c>PinWindow.Groups.cs</c>, drawing in
+/// <c>PinWindow.Drawing.cs</c>, the context menu in <c>PinWindow.Menu.cs</c>.
+///
+/// The frame around the image and the zoom and opacity steps are provisional: the spec has no
+/// values for them yet.
 /// </summary>
 internal sealed unsafe partial class PinWindow : Win32Window
 {
     private const string ClassName = "ScreenShotX.Pin";
     private const float FrameDip = 2f;
-    private const float ThumbnailDip = 64f;
-    private const float SnapDip = 20f;
+    private const float EdgeDip = 6f;
     private const uint ActiveFrameRgb = 0x2D7FF9;
     private const uint InactiveFrameRgb = 0x8A8A8A;
+    private const uint SelectedFrameRgb = 0xFF8A00;
     private const double ZoomStep = 0.1, MinZoom = PinRecord.MinZoom, MaxZoom = PinRecord.MaxZoom;
     private const double OpacityStep = 0.1, MinOpacity = 0.1;
+    private const nuint FlashTimer = 1;
+    private const uint FlashMilliseconds = 350;
 
-    private const int ScanC = 0x2E, ScanS = 0x1F, ScanV = 0x2F, ScanW = 0x11;
+    private const int ScanC = 0x2E, ScanS = 0x1F, ScanV = 0x2F, ScanW = 0x11, ScanA = 0x1E, ScanD = 0x20;
     private const int Scan1 = 0x02, Scan2 = 0x03, Scan3 = 0x04, Scan4 = 0x05, Scan5 = 0x06, Scan6 = 0x07;
 
+    // Every pin that exists and is not closed, of every group, back to front: the last is on top.
     private static readonly List<PinWindow> Open = new();
     private static readonly List<PinWindow> Closed = new();
     private static bool _allHidden;
@@ -47,11 +55,28 @@ internal sealed unsafe partial class PinWindow : Win32Window
     private bool _dragging, _moved;
     private System.Drawing.Point _dragCursor;
     private PointI _dragOrigin;
+    private RectI _dragStart;
+    private Edges _resizing;
     private List<RectI>? _snapTargets;
     // Set while the app is exiting: the window goes away but the pin stays on disk.
     private bool _keepFile;
-    // Manifest fields Windows does not act on yet; kept so they survive a rewrite (spec 03 §3.10).
-    private bool _shadow = true, _smoothScaling = true;
+    // A manifest field Windows does not act on; kept so it survives a rewrite (spec 03 §3.10).
+    private bool _shadow = true;
+    private bool _smoothScaling = true;
+    // The zoom a reset replaced, so that a second reset brings it back (spec 03 §3.3).
+    private double? _zoomBeforeReset;
+    // What the pin was made from, to recognise the same content pinned again (spec 03 §3.2).
+    private ulong _fingerprint;
+
+    [Flags]
+    private enum Edges
+    {
+        None = 0,
+        Left = 1,
+        Top = 2,
+        Right = 4,
+        Bottom = 8,
+    }
 
     private PinWindow(string id, byte[] bgra, int width, int height, PointI imageTopLeft, float scale)
     {
@@ -61,23 +86,33 @@ internal sealed unsafe partial class PinWindow : Win32Window
         _width = width;
         _height = height;
         _scale = scale;
+        _alpha = AlphaImage.HasTransparency(bgra);
+        _perPixel = _alpha;
         _image = ToFrame(bgra, width, height);
         _frame = Math.Max(1, (int)MathF.Round(FrameDip * scale));
         // The frame is drawn outside the image, so the image itself lands on the requested position.
         var bounds = new RectI(imageTopLeft.X - _frame, imageTopLeft.Y - _frame, width + _frame * 2, height + _frame * 2);
-        // Layered so the whole window can be made translucent.
+        // Layered so the whole window can be made translucent, and so an image with
+        // transparency can show what is behind it.
         Create(ClassName, Strings.AppName, WINDOW_STYLE.WS_POPUP,
             WINDOW_EX_STYLE.WS_EX_TOPMOST | WINDOW_EX_STYLE.WS_EX_TOOLWINDOW | WINDOW_EX_STYLE.WS_EX_LAYERED,
             bounds, doubleClicks: true);
         DisableInputMethod();
-        ApplyOpacity();
+        PinDrop.Register(this);
+        Refresh();
     }
 
     /// <summary>Opens the annotation tools on a pin; set by the app, which owns the editor.</summary>
     public static Action<PinWindow>? Annotate { get; set; }
 
-    /// <summary>Pins that exist and are not closed, whether currently shown or hidden by "hide all". Back to front.</summary>
-    public static IReadOnlyList<PinWindow> All => Open;
+    /// <summary>
+    /// The pins of the current group that are not closed, whether shown or hidden by "hide all".
+    /// Back to front.
+    /// </summary>
+    public static IReadOnlyList<PinWindow> All => Open.Where(p => p.Group == CurrentGroup).ToList();
+
+    /// <summary>The same for every group.</summary>
+    public static IReadOnlyList<PinWindow> Everything => Open;
 
     public static int ClosedCount => Closed.Count;
 
@@ -95,15 +130,24 @@ internal sealed unsafe partial class PinWindow : Win32Window
     /// <summary>What the pin was made from.</summary>
     public PinKind Kind { get; private set; }
 
-    /// <summary>The group the pin belongs to. Windows has one group; the name is kept as it was read.</summary>
+    /// <summary>The group the pin belongs to (spec 03 §3.5).</summary>
     public string Group { get; private set; } = PinManifest.DefaultGroup;
 
     public double Zoom => _zoom;
     public double Opacity => _opacity;
     public bool ClickThrough => _clickThrough;
     public bool IsThumbnail => _thumbnail;
+    public bool SmoothScaling => _smoothScaling;
     public (int Width, int Height) ImagePixels => (_width, _height);
-    public byte[] Pixels => _pixels;
+
+    /// <summary>
+    /// The pin's picture as an opaque image: where it has transparency, over white. This is what
+    /// the annotation editor works on.
+    /// </summary>
+    public byte[] Pixels => _alpha ? AlphaImage.Flatten(_pixels) : _pixels;
+
+    /// <summary>The pin's picture as it is, alpha channel included.</summary>
+    public byte[] RawPixels => _pixels;
 
     // ---- Creating ----
 
@@ -111,8 +155,17 @@ internal sealed unsafe partial class PinWindow : Win32Window
     public static PinWindow Create(byte[] bgra, int width, int height, PointI imageTopLeft, float scale, string? sourceText = null,
         PinKind kind = PinKind.Image)
     {
-        var pin = new PinWindow(PinRecord.NewId(), bgra, width, height, imageTopLeft, scale) { SourceText = sourceText, Kind = kind };
-        pin.SetOpacity(AppSettings.Current.PinDefaultOpacity / 100.0, save: false);
+        var pin = new PinWindow(PinRecord.NewId(), bgra, width, height, imageTopLeft, scale)
+        {
+            SourceText = sourceText,
+            Kind = kind,
+            Group = CurrentGroup,
+        };
+        pin._fingerprint = AlphaImage.Fingerprint(bgra, width, height, sourceText);
+        pin._background = AppSettings.Current.PinBackgroundMode;
+        pin._smoothScaling = AppSettings.Current.PinSmoothScaling;
+        pin._opacity = Math.Clamp(AppSettings.Current.PinDefaultOpacity / 100.0, MinOpacity, 1.0);
+        pin.Refresh();
         Open.Add(pin);
         // A new pin is something the user asked to see: end "hide all" rather than create it invisibly.
         if (_allHidden) ToggleAll();
@@ -134,7 +187,8 @@ internal sealed unsafe partial class PinWindow : Win32Window
     /// <summary>
     /// Recreates a pin from its saved record, without stealing the focus. A record that asks for
     /// a turned or mirrored image has it applied to the pixels here, since Windows keeps the
-    /// orientation in the image itself; the caller then writes the image again.
+    /// orientation in the image itself; the caller then writes the image again. The pin is shown
+    /// only if it belongs to the current group and the pins are not hidden.
     /// </summary>
     /// <param name="screens">The monitors now: a pin entirely off all of them is moved back onto one.</param>
     public static PinWindow Restore(PinRecord record, byte[] bgra, int width, int height, IReadOnlyList<MonitorInfo> screens)
@@ -151,7 +205,7 @@ internal sealed unsafe partial class PinWindow : Win32Window
         if (!screens.Any(m => !m.Bounds.Intersect(view).IsEmpty))
         {
             var primary = screens.FirstOrDefault(m => m.IsPrimary, screens[0]);
-            origin = Centered(primary, view.Width, view.Height);
+            origin = PinPlacement.Centered(primary.Bounds, view.Width, view.Height);
             Log.Info("A restored pin was off every screen and was moved back");
         }
 
@@ -163,16 +217,23 @@ internal sealed unsafe partial class PinWindow : Win32Window
             Kind = record.Kind,
             Group = record.Group,
         };
+        pin._fingerprint = AlphaImage.Fingerprint(bgra, width, height, record.SourceText);
         pin._shadow = record.Shadow;
         pin._smoothScaling = record.SmoothScaling;
+        pin._background = record.Background ?? AppSettings.Current.PinBackgroundMode;
         pin._zoom = zoom;
         pin._opacity = Math.Clamp(record.Opacity / 100.0, MinOpacity, 1.0);
-        pin.ApplyOpacity();
         pin.ResizeToView();
         if (record.ClickThrough) pin.SetClickThrough(true, save: false);
-        if (record.Thumbnail) pin.SetThumbnail(true, null, save: false);
+        if (record.Thumbnail)
+        {
+            // The anchor is the point of the zoomed image the thumbnail is centred on.
+            PointI? around = record.ThumbnailAnchor is { } anchor ? new PointI(anchor.X + pin._frame, anchor.Y + pin._frame) : null;
+            pin.SetThumbnail(true, around, save: false);
+        }
         Open.Add(pin);
-        if (!_allHidden) PInvoke.ShowWindow(pin.Handle, SHOW_WINDOW_CMD.SW_SHOWNA);
+        // Created back to front, so showing each on top restores the stacking order (spec 03 §3.4).
+        if (pin.ShouldShow) pin.ShowOnTop();
         return pin;
     }
 
@@ -187,7 +248,11 @@ internal sealed unsafe partial class PinWindow : Win32Window
         {
             var pin = Closed[^1];
             Closed.RemoveAt(Closed.Count - 1);
+            // A group that was closed in the meantime cannot take the pin back.
+            if (!GroupNames.Contains(pin.Group)) pin.Group = CurrentGroup;
             Open.Add(pin);
+            // The pin comes back where it belongs, and the user asked to see it.
+            if (pin.Group != CurrentGroup) SwitchGroup(pin.Group, flash: false);
             if (_allHidden) ToggleAll();
             PInvoke.ShowWindow(pin.Handle, SHOW_WINDOW_CMD.SW_SHOW);
             PInvoke.SetForegroundWindow(pin.Handle);
@@ -202,6 +267,15 @@ internal sealed unsafe partial class PinWindow : Win32Window
         {
             Log.Info("Paste: nothing on the clipboard that can be pinned");
             return null;
+        }
+        if (contents.Count == 1 && DuplicateOf(contents[0]) is { } shown)
+        {
+            // The same content is on screen already: point at it instead of piling up copies.
+            Log.Info("Paste: the clipboard content is already pinned");
+            shown.ShowOnTop();
+            shown.Flash();
+            PinHint.Show(Strings.HintAlreadyPinned);
+            return shown;
         }
         return CreateAll(contents, monitor, at, "clipboard");
     }
@@ -231,7 +305,7 @@ internal sealed unsafe partial class PinWindow : Win32Window
         for (int i = 0; i < contents.Count; i++)
         {
             var c = contents[i];
-            var origin = at ?? Centered(monitor, c.Width, c.Height);
+            var origin = at ?? PinPlacement.Centered(monitor.Bounds, c.Width, c.Height);
             last = Create(c.Pixels, c.Width, c.Height, new PointI(origin.X + i * step, origin.Y + i * step), monitor.Scale, c.SourceText, c.Kind);
             Log.Info($"Pinned from {source} {c.Width}×{c.Height}{(c.SourceText is null ? "" : " (text)")}");
         }
@@ -245,11 +319,6 @@ internal sealed unsafe partial class PinWindow : Win32Window
         return monitors.FirstOrDefault(m => m.Bounds.Contains(new PointI(pt.X, pt.Y)), monitors[0]);
     }
 
-    // Centred on the monitor, keeping the top-left corner on screen.
-    private static PointI Centered(MonitorInfo monitor, int w, int h) => new(
-        Math.Max(monitor.Bounds.Left, monitor.Bounds.Left + (monitor.Bounds.Width - w) / 2),
-        Math.Max(monitor.Bounds.Top, monitor.Bounds.Top + (monitor.Bounds.Height - h) / 2));
-
     // ---- All pins ----
 
     /// <summary>Shows or hides all pins.</summary>
@@ -258,21 +327,24 @@ internal sealed unsafe partial class PinWindow : Win32Window
         if (_allHidden == visible) ToggleAll();
     }
 
-    /// <summary>Hides every pin, or shows them all again, without changing which window has focus (spec 03 §3.4).</summary>
+    /// <summary>
+    /// Hides every pin, or shows the current group's again in their stacking order, without
+    /// changing which window has focus (spec 03 §3.4).
+    /// </summary>
     public static void ToggleAll()
     {
         _allHidden = !_allHidden;
-        foreach (var pin in Open)
-            PInvoke.ShowWindow(pin.Handle, _allHidden ? SHOW_WINDOW_CMD.SW_HIDE : SHOW_WINDOW_CMD.SW_SHOWNA);
+        ApplyVisibility();
         PinStore.SaveManifest();
     }
 
     /// <summary>Used when restoring: the pins were hidden when the app last exited.</summary>
     public static void RestoreAllHidden(bool hidden) => _allHidden = hidden;
 
-    /// <summary>Destroys every pin for good, including closed ones and their files.</summary>
+    /// <summary>Destroys every pin of every group for good, including closed ones and their files.</summary>
     public static void DestroyAll()
     {
+        Selection.Clear();
         foreach (var pin in Open.Concat(Closed).ToArray()) pin.Discard();
     }
 
@@ -282,6 +354,7 @@ internal sealed unsafe partial class PinWindow : Win32Window
     /// </summary>
     public static void ShutDown()
     {
+        Selection.Clear();
         foreach (var pin in Closed.ToArray()) pin.Discard();
         PinStore.SaveManifest();
         foreach (var pin in Open.ToArray())
@@ -300,14 +373,18 @@ internal sealed unsafe partial class PinWindow : Win32Window
     {
         PInvoke.GetCursorPos(out var pt);
         var cursor = new PointI(pt.X, pt.Y);
-        var target = _allHidden ? null : Open.LastOrDefault(p => p.WindowBounds.Contains(cursor));
+        var target = _allHidden ? null : All.LastOrDefault(p => p.WindowBounds.Contains(cursor));
         if (target is not null)
         {
             target.SetClickThrough(!target._clickThrough);
+            // A one-line hint, since nothing else shows the change (spec 03 §3.3).
+            PinHint.Show(target._clickThrough ? Strings.HintClickThroughOn : Strings.HintClickThroughOff);
             return;
         }
+        bool any = Open.Any(p => p._clickThrough);
         foreach (var pin in Open) pin.SetClickThrough(false, save: false);
         PinStore.SaveManifest();
+        if (any) PinHint.Show(Strings.HintClickThroughAllOff);
     }
 
     // ---- One pin ----
@@ -331,10 +408,23 @@ internal sealed unsafe partial class PinWindow : Win32Window
         }
     }
 
+    // The image area on screen, without the frame.
+    private RectI ImageBounds
+    {
+        get
+        {
+            var b = WindowBounds;
+            return new RectI(b.X + _frame, b.Y + _frame, b.Width - _frame * 2, b.Height - _frame * 2);
+        }
+    }
+
+    private bool ShouldShow => !_allHidden && Group == CurrentGroup;
+
     /// <summary>Closes the pin: it disappears but can still be brought back with the paste key.</summary>
     public void Close()
     {
         if (!Open.Remove(this)) return;
+        Selection.Remove(this);
         PInvoke.ShowWindow(Handle, SHOW_WINDOW_CMD.SW_HIDE);
         Closed.Add(this);
         // Beyond the limit the oldest closed pins are gone for good.
@@ -352,13 +442,17 @@ internal sealed unsafe partial class PinWindow : Win32Window
     /// <summary>Zooms by wheel notches, positive to enlarge. The top-left corner stays put.</summary>
     public void ZoomBy(double notches) => SetZoom(_zoom + notches * ZoomStep);
 
-    public void SetZoom(double zoom)
+    /// <param name="anchor">
+    /// A point of the window that stays where it is on screen while the size changes; null
+    /// keeps the top-left corner in place (spec 03 §3.3 "zoom at the mouse pointer").
+    /// </param>
+    public void SetZoom(double zoom, PointI? anchor = null)
     {
         zoom = Math.Clamp(Math.Round(zoom * 1000) / 1000, MinZoom, MaxZoom);
         if (zoom == _zoom) return;
         if (_thumbnail) SetThumbnail(false, null, save: false);
         _zoom = zoom;
-        ResizeToView();
+        ResizeToView(anchor);
         PinStore.SaveManifest();
     }
 
@@ -367,11 +461,11 @@ internal sealed unsafe partial class PinWindow : Win32Window
         opacity = Math.Clamp(Math.Round(opacity * 100) / 100, MinOpacity, 1.0);
         if (opacity == _opacity) return;
         _opacity = opacity;
-        ApplyOpacity();
+        Refresh(content: false);
         if (save) PinStore.SaveManifest();
     }
 
-    /// <summary>Replaces the image with a transformed version of itself (rotated, mirrored, recoloured).</summary>
+    /// <summary>Replaces the image with a transformed version of itself (rotated, mirrored, recoloured, annotated).</summary>
     public void Transform(byte[] pixels, int width, int height) => SetImage(pixels, width, height);
 
     /// <summary>A click-through pin ignores the mouse entirely; clicks reach whatever is underneath (spec 03 §3.3).</summary>
@@ -382,8 +476,17 @@ internal sealed unsafe partial class PinWindow : Win32Window
         var style = (WINDOW_EX_STYLE)PInvoke.GetWindowLong(Handle, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE);
         style = on ? style | WINDOW_EX_STYLE.WS_EX_TRANSPARENT : style & ~WINDOW_EX_STYLE.WS_EX_TRANSPARENT;
         PInvoke.SetWindowLong(Handle, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE, (int)style);
-        Invalidate();
+        Refresh();
         if (save) PinStore.SaveManifest();
+    }
+
+    /// <summary>When off, an enlarged pin shows its pixels as blocks, which keeps text sharp (spec 03 §3.3).</summary>
+    public void SetSmoothScaling(bool on)
+    {
+        if (_smoothScaling == on) return;
+        _smoothScaling = on;
+        Refresh();
+        PinStore.SaveManifest();
     }
 
     /// <summary>
@@ -398,7 +501,7 @@ internal sealed unsafe partial class PinWindow : Win32Window
         var (iw, ih) = ImageSize;
         if (on)
         {
-            int side = Math.Max(8, (int)MathF.Round(ThumbnailDip * _scale));
+            int side = Math.Max(1, (int)MathF.Round(AppSettings.Current.ThumbnailSize * _scale));
             int vw = Math.Min(side, iw), vh = Math.Min(side, ih);
             var centre = around is { } a ? new PointI(a.X - _frame, a.Y - _frame) : new PointI(iw / 2, ih / 2);
             _thumbOffset = new PointI(Math.Clamp(centre.X - vw / 2, 0, iw - vw), Math.Clamp(centre.Y - vh / 2, 0, ih - vh));
@@ -412,28 +515,36 @@ internal sealed unsafe partial class PinWindow : Win32Window
             PInvoke.SetWindowPos(Handle, default, bounds.X - _thumbOffset.X, bounds.Y - _thumbOffset.Y, iw + _frame * 2, ih + _frame * 2,
                 SET_WINDOW_POS_FLAGS.SWP_NOZORDER | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE);
         }
-        Invalidate();
+        Refresh();
         if (save) PinStore.SaveManifest();
     }
 
     /// <summary>The pin as the manifest records it. Turns and flips are already in the image, so they are written as 0 / false.</summary>
-    public PinRecord ToRecord() => new()
+    public PinRecord ToRecord()
     {
-        Id = Id,
-        Kind = Kind,
-        ImageFile = ImageFile,
-        Origin = ImageOrigin,
-        BaseWidth = _width,
-        BaseHeight = _height,
-        Zoom = _zoom,
-        Opacity = (int)Math.Round(_opacity * 100),
-        Shadow = _shadow,
-        SmoothScaling = _smoothScaling,
-        ClickThrough = _clickThrough,
-        Thumbnail = _thumbnail,
-        SourceText = SourceText,
-        Group = Group,
-    };
+        var view = ImageBounds;
+        return new PinRecord
+        {
+            Id = Id,
+            Kind = Kind,
+            ImageFile = ImageFile,
+            Origin = ImageOrigin,
+            BaseWidth = _width,
+            BaseHeight = _height,
+            Zoom = _zoom,
+            Opacity = (int)Math.Round(_opacity * 100),
+            Shadow = _shadow,
+            SmoothScaling = _smoothScaling,
+            ClickThrough = _clickThrough,
+            Thumbnail = _thumbnail,
+            // The middle of the thumbnail, from the top-left corner of the zoomed image (spec 03 §3.9).
+            ThumbnailAnchor = _thumbnail ? new PointI(_thumbOffset.X + view.Width / 2, _thumbOffset.Y + view.Height / 2) : null,
+            // Only an image with transparency has a background mode worth keeping.
+            Background = _alpha ? _background : null,
+            SourceText = SourceText,
+            Group = Group,
+        };
+    }
 
     // ---- Messages ----
 
@@ -449,18 +560,20 @@ internal sealed unsafe partial class PinWindow : Win32Window
                 return (LRESULT)1;
 
             case PInvoke.WM_ACTIVATE:
-                _active = (wParam.Value & 0xFFFF) != 0;
-                Invalidate();
+                OnActivate((wParam.Value & 0xFFFF) != 0, (HWND)lParam.Value);
                 return default;
 
+            case PInvoke.WM_SETCURSOR:
+                if ((lParam.Value & 0xFFFF) == PInvoke.HTCLIENT)
+                {
+                    PInvoke.SetCursor(PInvoke.LoadCursor(default, CursorShape()));
+                    return (LRESULT)1;
+                }
+                break;
+
             case PInvoke.WM_LBUTTONDOWN:
-                _dragging = true;
-                _moved = false;
-                _snapTargets = null;
-                PInvoke.GetCursorPos(out _dragCursor);
-                var start = WindowBounds;
-                _dragOrigin = new PointI(start.X, start.Y);
-                PInvoke.SetCapture(Handle);
+                // The low word carries the modifier keys; 0x0008 is Ctrl.
+                OnLeftDown(new PointI(LoInt16(lParam), HiInt16(lParam)), (wParam.Value & 0x0008) != 0);
                 return default;
 
             case PInvoke.WM_MOUSEMOVE:
@@ -474,39 +587,58 @@ internal sealed unsafe partial class PinWindow : Win32Window
             case PInvoke.WM_CAPTURECHANGED:
                 if (_dragging && _moved) PinStore.SaveManifest();
                 _dragging = false;
+                _resizing = Edges.None;
                 _snapTargets = null;
                 return default;
 
             case PInvoke.WM_LBUTTONDBLCLK:
                 // Shift + double-click toggles thumbnail mode; a plain double-click closes (spec 03 §3.3, §3.4).
                 if (IsKeyDown(VIRTUAL_KEY.VK_SHIFT)) SetThumbnail(!_thumbnail, new PointI(LoInt16(lParam), HiInt16(lParam)));
-                else Close();
+                else CloseTargets();
                 return default;
 
             case PInvoke.WM_MBUTTONUP:
                 // Middle click: back to 100% size and fully opaque (spec 03 §3.3).
-                Reset();
+                foreach (var pin in Targets()) pin.Reset();
                 return default;
 
             case PInvoke.WM_RBUTTONUP:
-                ShowMenu();
+                // Shift + right click copies the text the pin was made from (spec 03 §3.3).
+                if (IsKeyDown(VIRTUAL_KEY.VK_SHIFT) && SourceText is not null) CopyText();
+                else ShowMenu();
                 return default;
 
             case PInvoke.WM_MOUSEWHEEL:
                 double notches = WheelDelta(wParam) / (double)PInvoke.WHEEL_DELTA;
-                // The low word carries the modifier keys; 0x0008 is Ctrl.
-                if ((wParam.Value & 0x0008) != 0) SetOpacity(_opacity + notches * OpacityStep);
-                else ZoomBy(notches);
+                OnWheel(notches, (wParam.Value & 0x0008) != 0);
                 return default;
 
             case PInvoke.WM_KEYDOWN:
-                if (OnKeyDown((VIRTUAL_KEY)(ushort)wParam.Value, ScanCode(wParam, lParam))) return default;
+                if (HandleKey((VIRTUAL_KEY)(ushort)wParam.Value, ScanCode(wParam, lParam),
+                        IsKeyDown(VIRTUAL_KEY.VK_CONTROL), IsKeyDown(VIRTUAL_KEY.VK_SHIFT))) return default;
+                break;
+
+            case PInvoke.WM_TIMER:
+                if (wParam.Value == FlashTimer)
+                {
+                    PInvoke.KillTimer(Handle, FlashTimer);
+                    _flashing = false;
+                    Refresh(content: false);
+                }
+                return default;
+
+            case PInvoke.WM_DESTROY:
+                PinDrop.Revoke(this);
                 break;
 
             case PInvoke.WM_NCDESTROY:
                 Open.Remove(this);
                 Closed.Remove(this);
+                Selection.Remove(this);
+                if (ReferenceEquals(_previousActive, this)) _previousActive = null;
                 _image.Dispose();
+                _surface?.Dispose();
+                _surface = null;
                 if (!_keepFile)
                 {
                     PinStore.DeleteImage(ImageFile);
@@ -517,66 +649,194 @@ internal sealed unsafe partial class PinWindow : Win32Window
         return Default(msg, wParam, lParam);
     }
 
+    private void OnActivate(bool active, HWND other)
+    {
+        _active = active;
+        if (active)
+        {
+            // The pin that last took the keyboard is in front: that is also the order in which
+            // the pins are saved and come back (spec 03 §3.9).
+            int index = Open.IndexOf(this);
+            if (!_arranging && index >= 0 && index != Open.Count - 1)
+            {
+                Open.RemoveAt(index);
+                Open.Add(this);
+                PinStore.SaveManifest();
+            }
+        }
+        else
+        {
+            // Remembered only when the focus goes straight to another pin: that pin may want to
+            // include this one in a selection (spec 03 §3.6).
+            _previousActive = Open.Any(p => p.Handle == other) ? this : null;
+        }
+        Refresh();
+    }
+
+    private void OnLeftDown(PointI at, bool ctrl)
+    {
+        if (ctrl)
+        {
+            // Mod + click adds the pin to the selection or takes it out (spec 03 §3.6).
+            ToggleSelected(this);
+            return;
+        }
+        // A plain click on a pin outside the selection ends the selection.
+        if (!IsSelected) ClearSelection();
+
+        _dragging = true;
+        _moved = false;
+        _snapTargets = null;
+        _resizing = EdgeAt(at);
+        PInvoke.GetCursorPos(out _dragCursor);
+        foreach (var pin in Targets())
+        {
+            pin._dragStart = pin.WindowBounds;
+            pin._dragOrigin = new PointI(pin._dragStart.X, pin._dragStart.Y);
+        }
+        PInvoke.SetCapture(Handle);
+    }
+
+    private void OnWheel(double notches, bool ctrl)
+    {
+        if (ctrl)
+        {
+            foreach (var pin in Targets()) pin.SetOpacity(pin._opacity + notches * OpacityStep);
+            return;
+        }
+        foreach (var pin in Targets()) pin.SetZoom(pin._zoom + notches * ZoomStep, pin.PointerAnchor());
+    }
+
+    /// <summary>
+    /// Where the pointer is in this window, if it is over it and "zoom at the pointer" is on;
+    /// otherwise null, and zooming keeps the top-left corner (spec 03 §3.3).
+    /// </summary>
+    private PointI? PointerAnchor()
+    {
+        if (!AppSettings.Current.PinZoomAtPointer) return null;
+        PInvoke.GetCursorPos(out var pt);
+        var bounds = WindowBounds;
+        return bounds.Contains(new PointI(pt.X, pt.Y)) ? new PointI(pt.X - bounds.X, pt.Y - bounds.Y) : null;
+    }
+
+    // The edges a point of the window is on, for resizing by dragging (spec 03 §3.3). The band
+    // is thin and never more than a quarter of the pin, so a small pin can still be dragged.
+    private Edges EdgeAt(PointI at)
+    {
+        if (!AppSettings.Current.PinEdgeResize || _thumbnail) return Edges.None;
+        var bounds = WindowBounds;
+        int band = Math.Max(_frame, Math.Min((int)MathF.Round(EdgeDip * _scale), Math.Min(bounds.Width, bounds.Height) / 4));
+        var edges = Edges.None;
+        if (at.X < band) edges |= Edges.Left;
+        else if (at.X >= bounds.Width - band) edges |= Edges.Right;
+        if (at.Y < band) edges |= Edges.Top;
+        else if (at.Y >= bounds.Height - band) edges |= Edges.Bottom;
+        return edges;
+    }
+
+    private PCWSTR CursorShape()
+    {
+        PInvoke.GetCursorPos(out var pt);
+        var bounds = WindowBounds;
+        var edges = _dragging ? _resizing : EdgeAt(new PointI(pt.X - bounds.X, pt.Y - bounds.Y));
+        return edges switch
+        {
+            Edges.Left or Edges.Right => PInvoke.IDC_SIZEWE,
+            Edges.Top or Edges.Bottom => PInvoke.IDC_SIZENS,
+            (Edges.Left | Edges.Top) or (Edges.Right | Edges.Bottom) => PInvoke.IDC_SIZENWSE,
+            (Edges.Right | Edges.Top) or (Edges.Left | Edges.Bottom) => PInvoke.IDC_SIZENESW,
+            _ => PInvoke.IDC_ARROW,
+        };
+    }
+
     private void DragTo()
     {
         PInvoke.GetCursorPos(out var now);
-        int x = _dragOrigin.X + now.X - _dragCursor.X, y = _dragOrigin.Y + now.Y - _dragCursor.Y;
+        int dx = now.X - _dragCursor.X, dy = now.Y - _dragCursor.Y;
+        if (_resizing != Edges.None)
+        {
+            ResizeBy(dx, dy);
+            return;
+        }
+        int x = _dragOrigin.X + dx, y = _dragOrigin.Y + dy;
 
         // Shift while dragging lines the pin up with other pins and windows (spec 03 §3.3).
-        if (IsKeyDown(VIRTUAL_KEY.VK_SHIFT))
+        int distance = (int)MathF.Round(AppSettings.Current.PinSnapDistance * _scale);
+        if (IsKeyDown(VIRTUAL_KEY.VK_SHIFT) && distance > 0)
         {
             var bounds = WindowBounds;
-            _snapTargets ??= SnapTargets(new RectI(_dragOrigin.X, _dragOrigin.Y, bounds.Width, bounds.Height));
+            _snapTargets ??= SnapTargets();
             // Snap the image itself, not the frame around it.
             var image = new RectI(x + _frame, y + _frame, bounds.Width - _frame * 2, bounds.Height - _frame * 2);
-            var snapped = Snapping.Snap(image, _snapTargets, (int)MathF.Round(SnapDip * _scale));
+            var snapped = Snapping.Snap(image, _snapTargets, distance);
             x = snapped.X - _frame;
             y = snapped.Y - _frame;
         }
         _moved = true;
-        MoveTo(x, y);
+        // Every selected pin moves by what this one moved (spec 03 §3.6).
+        int movedX = x - _dragOrigin.X, movedY = y - _dragOrigin.Y;
+        foreach (var pin in Targets()) pin.MoveTo(pin._dragOrigin.X + movedX, pin._dragOrigin.Y + movedY);
     }
 
-    private List<RectI> SnapTargets(RectI self)
+    // Dragging an edge or a corner zooms the pin; the opposite side stays where it is.
+    private void ResizeBy(int dx, int dy)
     {
+        int startWidth = _dragStart.Width - _frame * 2, startHeight = _dragStart.Height - _frame * 2;
+        double byWidth = _resizing.HasFlag(Edges.Left) ? startWidth - dx : _resizing.HasFlag(Edges.Right) ? startWidth + dx : double.NaN;
+        double byHeight = _resizing.HasFlag(Edges.Top) ? startHeight - dy : _resizing.HasFlag(Edges.Bottom) ? startHeight + dy : double.NaN;
+        // The shape is kept; on a corner the direction that moved further decides.
+        double zoomX = byWidth / _width, zoomY = byHeight / _height;
+        double zoom = double.IsNaN(zoomX) ? zoomY : double.IsNaN(zoomY) ? zoomX : Math.Abs(zoomX - _zoom) >= Math.Abs(zoomY - _zoom) ? zoomX : zoomY;
+        zoom = Math.Clamp(Math.Round(zoom * 1000) / 1000, MinZoom, MaxZoom);
+        if (zoom == _zoom) return;
+
+        _zoom = zoom;
+        var (w, h) = ImageSize;
+        int x = _resizing.HasFlag(Edges.Left) ? _dragStart.Right - (w + _frame * 2) : _dragStart.X;
+        int y = _resizing.HasFlag(Edges.Top) ? _dragStart.Bottom - (h + _frame * 2) : _dragStart.Y;
+        PInvoke.SetWindowPos(Handle, default, x, y, w + _frame * 2, h + _frame * 2,
+            SET_WINDOW_POS_FLAGS.SWP_NOZORDER | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE);
+        Refresh();
+        _moved = true;
+    }
+
+    private List<RectI> SnapTargets()
+    {
+        // The pins that move along are no targets, and neither are their window rectangles.
+        var moving = Targets();
+        var own = moving.Select(p => p._dragStart).ToHashSet();
         var targets = new List<RectI>();
-        foreach (var pin in Open)
-        {
-            if (ReferenceEquals(pin, this)) continue;
-            var b = pin.WindowBounds;
-            targets.Add(new RectI(b.X + pin._frame, b.Y + pin._frame, b.Width - pin._frame * 2, b.Height - pin._frame * 2));
-        }
+        foreach (var pin in All)
+            if (!moving.Contains(pin)) targets.Add(pin.ImageBounds);
         // Other programs' windows, and the screens themselves. Pins show up in the window list
-        // too, frame included; this one is dropped, the others only add a second, nearby edge.
+        // too, frame included; the moving ones are dropped, the others only add a second, nearby edge.
         foreach (var r in WindowFinder.Snapshot().Rects)
-            if (r != self) targets.Add(r);
+            if (!own.Contains(r)) targets.Add(r);
         foreach (var m in Monitors.Enumerate()) targets.Add(m.Bounds);
         return targets;
     }
 
-    private bool OnKeyDown(VIRTUAL_KEY key, int scan)
+    /// <summary>A key pressed on the pin. Returns false for a key the pin has no use for.</summary>
+    internal bool HandleKey(VIRTUAL_KEY key, int scan, bool ctrl, bool shift)
     {
-        bool ctrl = IsKeyDown(VIRTUAL_KEY.VK_CONTROL), shift = IsKeyDown(VIRTUAL_KEY.VK_SHIFT);
-        var bounds = WindowBounds;
-
         switch (key)
         {
             case VIRTUAL_KEY.VK_ESCAPE:
-                if (shift) Discard(); else Close();
+                if (shift) DiscardTargets(); else CloseTargets();
                 return true;
             case VIRTUAL_KEY.VK_SPACE:
                 // Space opens the annotation tools (spec 03 §3.3).
                 Annotate?.Invoke(this);
                 return true;
-            case VIRTUAL_KEY.VK_LEFT: Nudge(bounds.X - 1, bounds.Y); return true;
-            case VIRTUAL_KEY.VK_RIGHT: Nudge(bounds.X + 1, bounds.Y); return true;
-            case VIRTUAL_KEY.VK_UP: Nudge(bounds.X, bounds.Y - 1); return true;
-            case VIRTUAL_KEY.VK_DOWN: Nudge(bounds.X, bounds.Y + 1); return true;
+            case VIRTUAL_KEY.VK_LEFT: NudgeTargets(-1, 0); return true;
+            case VIRTUAL_KEY.VK_RIGHT: NudgeTargets(1, 0); return true;
+            case VIRTUAL_KEY.VK_UP: NudgeTargets(0, -1); return true;
+            case VIRTUAL_KEY.VK_DOWN: NudgeTargets(0, 1); return true;
             case VIRTUAL_KEY.VK_OEM_PLUS or VIRTUAL_KEY.VK_ADD:
-                if (ctrl) SetOpacity(_opacity + OpacityStep); else ZoomBy(1);
+                OnWheel(1, ctrl);
                 return true;
             case VIRTUAL_KEY.VK_OEM_MINUS or VIRTUAL_KEY.VK_SUBTRACT:
-                if (ctrl) SetOpacity(_opacity - OpacityStep); else ZoomBy(-1);
+                OnWheel(-1, ctrl);
                 return true;
         }
 
@@ -584,29 +844,51 @@ internal sealed unsafe partial class PinWindow : Win32Window
         {
             switch (scan)
             {
-                case ScanW: Close(); return true;
+                case ScanW: CloseTargets(); return true;
+                case ScanA: SelectAll(); return true;
                 case ScanC when shift: CopyText(); return true;
                 case ScanC: CopyImage(); return true;
                 case ScanV: ReplaceFromClipboard(); return true;
-                case ScanS when shift: ImageOutput.QuickSave(_pixels, _width, _height, null); return true;
+                case ScanS when shift: QuickSave(); return true;
                 case ScanS: SaveAs(); return true;
             }
             return false;
         }
 
-        switch (scan)
+        // With the left button held, W A S D move the pin a pixel at a time (spec 03 §3.3).
+        if (_dragging && _resizing == Edges.None && scan is ScanW or ScanA or ScanS or ScanD)
         {
-            case Scan1: Transform(ImageOps.RotateClockwise(_pixels, _width, _height), _height, _width); return true;
-            case Scan2: Transform(ImageOps.RotateCounterClockwise(_pixels, _width, _height), _height, _width); return true;
-            case Scan3: Transform(ImageOps.FlipHorizontal(_pixels, _width, _height), _width, _height); return true;
-            case Scan4: Transform(ImageOps.FlipVertical(_pixels, _width, _height), _width, _height); return true;
-            case Scan5: Transform(ImageOps.Grayscale(_pixels), _width, _height); return true;
-            case Scan6: Transform(ImageOps.Invert(_pixels), _width, _height); return true;
+            int stepX = scan == ScanA ? -1 : scan == ScanD ? 1 : 0, stepY = scan == ScanW ? -1 : scan == ScanS ? 1 : 0;
+            foreach (var pin in Targets()) pin._dragOrigin = new PointI(pin._dragOrigin.X + stepX, pin._dragOrigin.Y + stepY);
+            DragTo();
+            return true;
         }
-        return false;
+
+        Func<PinWindow, (byte[] Pixels, int Width, int Height)>? change = scan switch
+        {
+            Scan1 => p => (ImageOps.RotateClockwise(p._pixels, p._width, p._height), p._height, p._width),
+            Scan2 => p => (ImageOps.RotateCounterClockwise(p._pixels, p._width, p._height), p._height, p._width),
+            Scan3 => p => (ImageOps.FlipHorizontal(p._pixels, p._width, p._height), p._width, p._height),
+            Scan4 => p => (ImageOps.FlipVertical(p._pixels, p._width, p._height), p._width, p._height),
+            Scan5 => p => (ImageOps.Grayscale(p._pixels), p._width, p._height),
+            Scan6 => p => (ImageOps.Invert(p._pixels), p._width, p._height),
+            _ => null,
+        };
+        if (change is null) return false;
+        foreach (var pin in Targets())
+        {
+            var (pixels, width, height) = change(pin);
+            pin.Transform(pixels, width, height);
+        }
+        return true;
     }
 
-    private void CopyImage() => ClipboardImage.Set(Handle, _pixels, _width, _height);
+    private void CopyImage()
+    {
+        if (PinClipboard.SetImage(Handle, _pixels, _width, _height, _alpha))
+            // Our own copy of this pin: pasting it makes a second pin, not a "duplicate" (spec 05 §5.4).
+            _ownCopySequence = PInvoke.GetClipboardSequenceNumber();
+    }
 
     private void CopyText()
     {
@@ -615,30 +897,53 @@ internal sealed unsafe partial class PinWindow : Win32Window
 
     private void SaveAs()
     {
-        if (ImageOutput.AskSavePath(Handle, null) is { } path)
-            ImageOutput.SaveInBackground(path, _pixels, _width, _height, "Pin saved");
+        if (ImageOutput.AskSavePath(Handle, null) is not { } path) return;
+        if (_alpha && Path.GetExtension(path).Equals(".png", StringComparison.OrdinalIgnoreCase))
+        {
+            // PNG keeps the transparency; the other formats cannot.
+            byte[] pixels = _pixels;
+            int width = _width, height = _height;
+            PinStore.Enqueue(() =>
+            {
+                PngWriter.Write(path, pixels, width, height, keepAlpha: true);
+                Log.Info($"Pin saved {width}×{height} with transparency");
+            });
+            return;
+        }
+        ImageOutput.SaveInBackground(path, Pixels, _width, _height, "Pin saved");
     }
+
+    private void QuickSave() => ImageOutput.QuickSave(Pixels, _width, _height, null);
 
     private void Reset()
     {
         if (_thumbnail) SetThumbnail(false, null, save: false);
+        // Reset twice in a row goes back to the zoom before the first (spec 03 §3.3).
+        if (_zoom == 1.0 && _opacity == 1.0 && _zoomBeforeReset is { } before)
+        {
+            _zoomBeforeReset = null;
+            SetZoom(before);
+            return;
+        }
+        _zoomBeforeReset = _zoom != 1.0 ? _zoom : null;
         SetZoom(1.0);
         SetOpacity(1.0);
-    }
-
-    private void Nudge(int x, int y)
-    {
-        MoveTo(x, y);
-        PinStore.SaveManifest();
     }
 
     private void ReplaceFromClipboard()
     {
         // Ctrl+V on a pin swaps its content for what is on the clipboard (spec 03 §3.3).
         if (PinContent.FromClipboard(Handle, _scale) is not [var content, ..]) return;
+        ReplaceWith(content);
+    }
+
+    /// <summary>Gives the pin new content; it keeps its place, zoom and opacity.</summary>
+    internal void ReplaceWith(PinContent content)
+    {
         SourceText = content.SourceText;
         Kind = content.Kind;
         SetImage(content.Pixels, content.Width, content.Height);
+        _fingerprint = AlphaImage.Fingerprint(content.Pixels, content.Width, content.Height, content.SourceText);
     }
 
     private void SetImage(byte[] pixels, int width, int height)
@@ -648,27 +953,33 @@ internal sealed unsafe partial class PinWindow : Win32Window
         _pixels = pixels;
         _width = width;
         _height = height;
+        _alpha = AlphaImage.HasTransparency(pixels);
+        // No longer what was pinned: the same clipboard content may be pinned again.
+        _fingerprint = 0;
         _image = ToFrame(pixels, width, height);
         ResizeToView();
         PinStore.SaveImage(this);
         PinStore.SaveManifest();
     }
 
-    private void ResizeToView()
+    private void ResizeToView(PointI? anchor = null)
     {
+        var bounds = WindowBounds;
         var (w, h) = ImageSize;
-        PInvoke.SetWindowPos(Handle, default, 0, 0, w + _frame * 2, h + _frame * 2,
-            SET_WINDOW_POS_FLAGS.SWP_NOMOVE | SET_WINDOW_POS_FLAGS.SWP_NOZORDER | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE);
-        Invalidate();
+        var corner = new PointI(bounds.X, bounds.Y);
+        if (anchor is { } a)
+            corner = PinPlacement.KeepAnchor(corner, new PointI(a.X - _frame, a.Y - _frame), bounds.Width - _frame * 2, bounds.Height - _frame * 2, w, h);
+        PInvoke.SetWindowPos(Handle, default, corner.X, corner.Y, w + _frame * 2, h + _frame * 2,
+            SET_WINDOW_POS_FLAGS.SWP_NOZORDER | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE);
+        Refresh();
     }
 
     private void MoveTo(int x, int y) => PInvoke.SetWindowPos(Handle, default, x, y, 0, 0,
         SET_WINDOW_POS_FLAGS.SWP_NOSIZE | SET_WINDOW_POS_FLAGS.SWP_NOZORDER | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE);
 
-    private void ApplyOpacity() => PInvoke.SetLayeredWindowAttributes(Handle, default,
-        (byte)Math.Round(_opacity * 255), LAYERED_WINDOW_ATTRIBUTES_FLAGS.LWA_ALPHA);
-
-    private void Invalidate() => PInvoke.InvalidateRect(Handle, (RECT*)null, false);
+    // In front of the other pins, without taking the focus.
+    private void ShowOnTop() => PInvoke.SetWindowPos(Handle, HWND.HWND_TOP, 0, 0, 0, 0,
+        SET_WINDOW_POS_FLAGS.SWP_NOMOVE | SET_WINDOW_POS_FLAGS.SWP_NOSIZE | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE | SET_WINDOW_POS_FLAGS.SWP_SHOWWINDOW);
 
     /// <summary>Size of the whole image at the current zoom.</summary>
     private (int Width, int Height) ImageSize => (
@@ -681,54 +992,5 @@ internal sealed unsafe partial class PinWindow : Win32Window
         fixed (byte* src = bgra)
             Buffer.MemoryCopy(src, image.Pixels, (long)image.Stride * height, (long)width * height * 4);
         return image;
-    }
-
-    private void Paint()
-    {
-        var dc = PInvoke.BeginPaint(Handle, out var ps);
-        try
-        {
-            var bounds = WindowBounds;
-            int f = _frame, w = bounds.Width - f * 2, h = bounds.Height - f * 2;
-
-            uint rgb = _active ? ActiveFrameRgb : InactiveFrameRgb;
-            // COLORREF byte order is 0x00BBGGRR.
-            var color = new COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF));
-            var brush = PInvoke.CreateSolidBrush(color);
-            Fill(dc, brush, 0, 0, w + f * 2, f);
-            Fill(dc, brush, 0, h + f, w + f * 2, f);
-            Fill(dc, brush, 0, f, f, h);
-            Fill(dc, brush, w + f, f, f, h);
-            PInvoke.DeleteObject(brush);
-
-            if (!_thumbnail && w == _width && h == _height)
-            {
-                PInvoke.BitBlt(dc, f, f, w, h, _image.DC, 0, 0, ROP_CODE.SRCCOPY);
-                return;
-            }
-
-            // The part of the original image that is visible: all of it, or the thumbnail's window onto it.
-            int sx = 0, sy = 0, sw = _width, sh = _height;
-            if (_thumbnail)
-            {
-                sx = (int)Math.Round(_thumbOffset.X / _zoom);
-                sy = (int)Math.Round(_thumbOffset.Y / _zoom);
-                sw = Math.Clamp((int)Math.Round(w / _zoom), 1, _width - sx);
-                sh = Math.Clamp((int)Math.Round(h / _zoom), 1, _height - sy);
-            }
-            PInvoke.SetStretchBltMode(dc, STRETCH_BLT_MODE.HALFTONE);
-            PInvoke.SetBrushOrgEx(dc, 0, 0, null);
-            PInvoke.StretchBlt(dc, f, f, w, h, _image.DC, sx, sy, sw, sh, ROP_CODE.SRCCOPY);
-        }
-        finally
-        {
-            PInvoke.EndPaint(Handle, in ps);
-        }
-    }
-
-    private static void Fill(HDC dc, HBRUSH brush, int x, int y, int w, int h)
-    {
-        var r = new RECT { left = x, top = y, right = x + w, bottom = y + h };
-        PInvoke.FillRect(dc, &r, brush);
     }
 }

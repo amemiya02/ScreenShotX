@@ -16,21 +16,73 @@ internal static unsafe class ImageCodec
     public static readonly string[] SaveExtensions = [".png", ".jpg", ".bmp"];
 
     /// <summary>
-    /// Loads an image file. Transparent areas are blended onto white, because pins are opaque
-    /// for now. Returns null if the file is not an image the system can decode.
+    /// Loads an image file. Unless keepAlpha is set, transparent areas are blended onto white
+    /// and the result is opaque; with it the pixels come back as they are, colour not
+    /// multiplied by alpha. Returns null if the file is not an image the system can decode.
     /// </summary>
-    public static byte[]? Load(string path, out int width, out int height)
+    public static byte[]? Load(string path, out int width, out int height, bool keepAlpha = false)
     {
         width = height = 0;
         IWICImagingFactory* factory = null;
         IWICBitmapDecoder* decoder = null;
-        IWICBitmapFrameDecode* frame = null;
-        IWICFormatConverter* converter = null;
         try
         {
             factory = CreateFactory();
             fixed (char* name = path)
                 decoder = factory->CreateDecoderFromFilename(name, null, GENERIC_ACCESS_RIGHTS.GENERIC_READ, WICDecodeOptions.WICDecodeMetadataCacheOnDemand);
+            return Decode(factory, decoder, out width, out height, keepAlpha);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Image could not be decoded: {ex.GetType().Name} 0x{ex.HResult:X8}");
+            return null;
+        }
+        finally
+        {
+            if (decoder is not null) decoder->Release();
+            if (factory is not null) factory->Release();
+        }
+    }
+
+    /// <summary>The same for an image file held in memory (a PNG from the clipboard, say).</summary>
+    public static byte[]? LoadFromMemory(ReadOnlySpan<byte> file, out int width, out int height, bool keepAlpha = false)
+    {
+        width = height = 0;
+        if (file.IsEmpty) return null;
+        IWICImagingFactory* factory = null;
+        IWICStream* stream = null;
+        IWICBitmapDecoder* decoder = null;
+        try
+        {
+            factory = CreateFactory();
+            factory->CreateStream(&stream);
+            fixed (byte* data = file)
+            {
+                stream->InitializeFromMemory(data, (uint)file.Length);
+                decoder = factory->CreateDecoderFromStream((IStream*)stream, null, WICDecodeOptions.WICDecodeMetadataCacheOnDemand);
+                return Decode(factory, decoder, out width, out height, keepAlpha);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Image data could not be decoded: {ex.GetType().Name} 0x{ex.HResult:X8}");
+            return null;
+        }
+        finally
+        {
+            if (decoder is not null) decoder->Release();
+            if (stream is not null) stream->Release();
+            if (factory is not null) factory->Release();
+        }
+    }
+
+    private static byte[]? Decode(IWICImagingFactory* factory, IWICBitmapDecoder* decoder, out int width, out int height, bool keepAlpha)
+    {
+        width = height = 0;
+        IWICBitmapFrameDecode* frame = null;
+        IWICFormatConverter* converter = null;
+        try
+        {
             decoder->GetFrame(0, &frame);
             factory->CreateFormatConverter(&converter);
             Guid format = PInvoke.GUID_WICPixelFormat32bppBGRA;
@@ -45,7 +97,7 @@ internal static unsafe class ImageCodec
             fixed (byte* p = pixels)
                 converter->CopyPixels(null, w * 4, (uint)pixels.Length, p);
 
-            for (int i = 0; i < pixels.Length; i += 4)
+            for (int i = 0; !keepAlpha && i < pixels.Length; i += 4)
             {
                 int a = pixels[i + 3];
                 if (a == 255) continue;
@@ -58,17 +110,10 @@ internal static unsafe class ImageCodec
             height = (int)h;
             return pixels;
         }
-        catch (Exception ex)
-        {
-            Log.Warn($"Image could not be decoded: {ex.GetType().Name} 0x{ex.HResult:X8}");
-            return null;
-        }
         finally
         {
             if (converter is not null) converter->Release();
             if (frame is not null) frame->Release();
-            if (decoder is not null) decoder->Release();
-            if (factory is not null) factory->Release();
         }
     }
 

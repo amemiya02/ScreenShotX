@@ -145,6 +145,71 @@ public sealed class PinManifest
         return manifest;
     }
 
+    // ---- Groups (spec 03 §3.5, §3.9) ----
+
+    /// <summary>A group name as it is stored: without blank space around it.</summary>
+    public static string NormalizeGroupName(string? name) => (name ?? "").Trim();
+
+    /// <summary>Adds a group at the end of the list.</summary>
+    public GroupError AddGroup(string name)
+    {
+        name = NormalizeGroupName(name);
+        if (name.Length == 0) return GroupError.EmptyName;
+        if (Groups.Contains(name)) return GroupError.Duplicate;
+        Groups.Add(name);
+        return GroupError.None;
+    }
+
+    /// <summary>The group after the current one, wrapping around.</summary>
+    public string NextGroup
+    {
+        get
+        {
+            int index = Groups.IndexOf(CurrentGroup);
+            if (Groups.Count == 0) return DefaultGroup;
+            return index < 0 ? Groups[0] : Groups[(index + 1) % Groups.Count];
+        }
+    }
+
+    /// <summary>
+    /// Takes a group off the list; the caller destroys its pins. The last group cannot be
+    /// removed. Removing the current group makes the one after it current.
+    /// </summary>
+    public GroupError RemoveGroup(string name)
+    {
+        if (!Groups.Contains(name)) return GroupError.Unknown;
+        if (Groups.Count <= 1) return GroupError.LastGroup;
+        string following = NextGroup;
+        Groups.Remove(name);
+        if (CurrentGroup == name) CurrentGroup = following == name ? Groups[0] : following;
+        Pins.RemoveAll(p => p.Group == name);
+        return GroupError.None;
+    }
+
+    /// <summary>Renames a group, in the list, as the current group and on every pin record.</summary>
+    public GroupError RenameGroup(string old, string renamed)
+    {
+        renamed = NormalizeGroupName(renamed);
+        int index = Groups.IndexOf(old);
+        if (index < 0) return GroupError.Unknown;
+        if (renamed.Length == 0) return GroupError.EmptyName;
+        if (renamed != old && Groups.Contains(renamed)) return GroupError.Duplicate;
+        Groups[index] = renamed;
+        if (CurrentGroup == old) CurrentGroup = renamed;
+        foreach (var pin in Pins)
+            if (pin.Group == old) pin.Group = renamed;
+        return GroupError.None;
+    }
+
+    /// <summary>After reading: every pin's group and the current group are in the list.</summary>
+    public void RepairGroups()
+    {
+        if (Groups.Count == 0) Groups.Add(DefaultGroup);
+        foreach (var pin in Pins)
+            if (!Groups.Contains(pin.Group)) Groups.Add(pin.Group);
+        if (!Groups.Contains(CurrentGroup)) CurrentGroup = Groups[0];
+    }
+
     public string ToJson()
     {
         // Every group a pin is in is listed, whatever the list said before.
@@ -158,6 +223,52 @@ public sealed class PinManifest
             ["pins"] = new JsonArray([.. Pins.Select(p => (JsonNode?)p.ToJson())]),
         };
         return file.ToJsonString(WriteOptions);
+    }
+}
+
+/// <summary>Why a group operation was refused.</summary>
+public enum GroupError
+{
+    None,
+    EmptyName,
+    Duplicate,
+    Unknown,
+    LastGroup,
+}
+
+/// <summary>Where pins are on the screens (spec 03 §3.3 "restore off-screen pins").</summary>
+public static class PinPlacement
+{
+    /// <summary>
+    /// True if the pin can be reached with the mouse: some screen shows a piece of it at least
+    /// reach wide and high (or all of it, for a pin smaller than that).
+    /// </summary>
+    public static bool IsReachable(RectI pin, IEnumerable<RectI> screens, int reach)
+    {
+        int needWidth = Math.Min(reach, pin.Width), needHeight = Math.Min(reach, pin.Height);
+        foreach (var screen in screens)
+        {
+            var shown = screen.Intersect(pin);
+            if (!shown.IsEmpty && shown.Width >= needWidth && shown.Height >= needHeight) return true;
+        }
+        return false;
+    }
+
+    /// <summary>The top-left corner that puts a rectangle of this size in the middle of the screen, never above or left of it.</summary>
+    public static PointI Centered(RectI screen, int width, int height) => new(
+        Math.Max(screen.Left, screen.Left + (screen.Width - width) / 2),
+        Math.Max(screen.Top, screen.Top + (screen.Height - height) / 2));
+
+    /// <summary>
+    /// The new top-left corner of a rectangle that changes size while the point anchor (relative
+    /// to its old top-left corner) stays where it is on screen (spec 03 §3.3 "zoom at the pointer").
+    /// </summary>
+    public static PointI KeepAnchor(PointI origin, PointI anchor, int oldWidth, int oldHeight, int newWidth, int newHeight)
+    {
+        if (oldWidth <= 0 || oldHeight <= 0) return origin;
+        return new PointI(
+            origin.X + anchor.X - (int)Math.Round(anchor.X * (double)newWidth / oldWidth),
+            origin.Y + anchor.Y - (int)Math.Round(anchor.Y * (double)newHeight / oldHeight));
     }
 }
 
@@ -200,6 +311,15 @@ public sealed class PinRecord
     public bool SmoothScaling { get; set; } = true;
     public bool ClickThrough { get; set; }
     public bool Thumbnail { get; set; }
+
+    /// <summary>
+    /// The point the thumbnail is centred on, from the pin's top-left corner at its current
+    /// zoom. Only written for a pin in thumbnail mode.
+    /// </summary>
+    public PointI? ThumbnailAnchor { get; set; }
+
+    /// <summary>How the transparent parts of the image are shown; null leaves it to the reader's default.</summary>
+    public PinBackground? Background { get; set; }
 
     /// <summary>The text the pin was made from, if any.</summary>
     public string? SourceText { get; set; }
@@ -247,6 +367,8 @@ public sealed class PinRecord
             SmoothScaling = Json.Bool(o["smoothScaling"]) ?? true,
             ClickThrough = Json.Bool(o["clickThrough"]) ?? false,
             Thumbnail = Json.Bool(o["thumbnail"]) ?? false,
+            ThumbnailAnchor = Json.Pair(o["thumbnailAnchor"]) is { } anchor ? new PointI((int)Math.Round(anchor.A), (int)Math.Round(anchor.B)) : null,
+            Background = PinBackgrounds.Parse(Json.String(o["backgroundMode"])),
             SourceText = Json.String(o["sourceText"]),
             Group = Json.String(o["group"]) is { Length: > 0 } group ? group : PinManifest.DefaultGroup,
         };
@@ -271,6 +393,8 @@ public sealed class PinRecord
             ["clickThrough"] = ClickThrough,
             ["thumbnail"] = Thumbnail,
         };
+        if (Thumbnail && ThumbnailAnchor is { } anchor) o["thumbnailAnchor"] = new JsonArray(anchor.X, anchor.Y);
+        if (Background is { } background) o["backgroundMode"] = PinBackgrounds.Name(background);
         // Only for pins made from text (spec 03 §3.10).
         if (SourceText is not null) o["sourceText"] = SourceText;
         o["group"] = Group;

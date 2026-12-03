@@ -4,15 +4,12 @@ namespace ScreenShotX.App.Pin;
 
 /// <summary>
 /// Turns plain text into an image so it can be pinned (spec 03 §3.2).
-/// The look (font, colours, margin, maximum width) is provisional: the spec lists these as
-/// settings without giving defaults.
+/// Font size, margin and maximum width come from the settings (spec 05 §5.5); the font itself
+/// and the colours are provisional.
 /// </summary>
 internal static unsafe class TextImage
 {
     private const string Font = "Microsoft YaHei UI";
-    private const float FontDip = 14f;
-    private const float MarginDip = 10f;
-    private const float MaxWidthDip = 900f;
     private const uint Background = 0x00FFFFFF; // COLORREF, 0x00BBGGRR
     private const uint Foreground = 0x00202020;
 
@@ -24,11 +21,12 @@ internal static unsafe class TextImage
         text = text.Trim();
         if (text.Length == 0) return null;
 
-        int margin = (int)MathF.Round(MarginDip * scale);
-        int maxWidth = (int)MathF.Round(MaxWidthDip * scale);
+        var settings = AppSettings.Current;
+        int margin = (int)MathF.Round(settings.TextPinMargin * scale);
+        int maxWidth = Math.Max(16, (int)MathF.Round(settings.TextPinMaxWidth * scale));
         var format = DRAW_TEXT_FORMAT.DT_NOPREFIX | DRAW_TEXT_FORMAT.DT_WORDBREAK | DRAW_TEXT_FORMAT.DT_EXPANDTABS | DRAW_TEXT_FORMAT.DT_EDITCONTROL;
 
-        var font = PInvoke.CreateFont(-(int)MathF.Round(FontDip * scale), 0, 0, 0, 400, 0, 0, 0,
+        var font = PInvoke.CreateFont(-(int)MathF.Round(settings.TextPinFontSize * scale), 0, 0, 0, 400, 0, 0, 0,
             FONT_CHARSET.DEFAULT_CHARSET, FONT_OUTPUT_PRECISION.OUT_DEFAULT_PRECIS, FONT_CLIP_PRECISION.CLIP_DEFAULT_PRECIS,
             FONT_QUALITY.CLEARTYPE_QUALITY, 0, Font);
 

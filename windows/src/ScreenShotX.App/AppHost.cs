@@ -37,6 +37,7 @@ internal sealed unsafe class AppHost : Win32Window
         (3, Strings.MenuTogglePins, h => h.TogglePins, new PinsCommand(Toggle.Flip)),
         (4, Strings.CommandSnipAndCopy, h => h.CaptureAndCopy, new CaptureCommand { Outputs = CaptureOutputs.Clipboard }),
         (5, Strings.CommandClickThrough, h => h.ToggleClickThrough, new ClickThroughCommand()),
+        (6, Strings.CommandSwitchGroup, h => h.SwitchGroup, new GroupCommand(GroupAction.Next)),
     ];
 
     private readonly CaptureSession _session = new();
@@ -225,9 +226,16 @@ internal sealed unsafe class AppHost : Win32Window
                 break;
 
             case ClearGroupCommand:
-                // Windows has one group, so this is every pin, closed ones included.
-                PinWindow.DestroyAll();
+                PinWindow.ClearCurrentGroup();
                 Log.Info("All pins of the current group destroyed");
+                break;
+
+            case GroupCommand group:
+                PinWindow.Run(group);
+                break;
+
+            case RestorePinsCommand:
+                PinTrayMenu.RestoreOffScreen();
                 break;
 
             case ClearHistoryCommand:
@@ -389,7 +397,8 @@ internal sealed unsafe class AppHost : Win32Window
         string tip = $"{Strings.AppName} {version}\n" +
                      $"{Strings.MenuSnip}: {ActiveKey(1) ?? Strings.TipNoHotkey}\n" +
                      $"{Strings.MenuPaste}: {ActiveKey(2) ?? Strings.TipNoHotkey}\n" +
-                     string.Format(Strings.TipPinCount, PinWindow.All.Count);
+                     string.Format(Strings.TipPinCount, PinWindow.All.Count) +
+                     (PinWindow.GroupNames.Count > 1 ? string.Format(Strings.TipGroup, PinWindow.CurrentGroup) : "");
         return tip.Length > 127 ? tip[..127] : tip;
     }
 
@@ -451,6 +460,7 @@ internal sealed unsafe class AppHost : Win32Window
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuSnip, Label(Strings.MenuSnip, 1));
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuPaste, Label(Strings.MenuPaste, 2));
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuTogglePins, Label(Strings.MenuTogglePins, 3));
+        PinTrayMenu.Append(menu, ActiveKey(6));
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING | (AppSettings.Current.HotkeysEnabled ? 0 : MENU_ITEM_FLAGS.MF_CHECKED),
             MenuDisableHotkeys, Strings.MenuDisableHotkeys);
@@ -464,6 +474,7 @@ internal sealed unsafe class AppHost : Win32Window
         uint flags = (uint)(TRACK_POPUP_MENU_FLAGS.TPM_RETURNCMD | TRACK_POPUP_MENU_FLAGS.TPM_RIGHTBUTTON | TRACK_POPUP_MENU_FLAGS.TPM_NONOTIFY);
         int chosen = PInvoke.TrackPopupMenuEx(menu, flags, pt.X, pt.Y, Handle, null).Value;
         PInvoke.DestroyMenu(menu);
+        if (PinTrayMenu.Handle(chosen)) return;
 
         Command? command = chosen switch
         {
