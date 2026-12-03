@@ -90,15 +90,30 @@ enum Toast {
         panel?.orderOut(nil)
         let label = NSTextField(labelWithString: message)
         label.font = .systemFont(ofSize: 13, weight: .medium)
-        label.textColor = .white
+        label.textColor = .labelColor
         label.sizeToFit()
-        let size = CGSize(width: ceil(label.frame.width) + 28, height: ceil(label.frame.height) + 16)
-        let content = NSView(frame: CGRect(origin: .zero, size: size))
-        content.wantsLayer = true
-        content.layer?.backgroundColor = NSColor(white: 0.1, alpha: 0.88).cgColor
-        content.layer?.cornerRadius = 8
-        label.frame.origin = CGPoint(x: 14, y: 8)
-        content.addSubview(label)
+        let size = CGSize(width: ceil(label.frame.width) + 36, height: ceil(label.frame.height) + 20)
+        label.frame.origin = CGPoint(x: 18, y: (size.height - label.frame.height) / 2)
+        let content: NSView
+        if #available(macOS 26.0, *) {
+            // Liquid Glass, as the system's own transient messages.
+            let glass = NSGlassEffectView(frame: CGRect(origin: .zero, size: size))
+            glass.cornerRadius = size.height / 2
+            let inner = NSView(frame: glass.bounds)
+            inner.addSubview(label)
+            glass.contentView = inner
+            content = glass
+        } else {
+            let effect = NSVisualEffectView(frame: CGRect(origin: .zero, size: size))
+            effect.material = .hudWindow
+            effect.blendingMode = .behindWindow
+            effect.state = .active
+            effect.wantsLayer = true
+            effect.layer?.cornerRadius = size.height / 2
+            effect.layer?.masksToBounds = true
+            effect.addSubview(label)
+            content = effect
+        }
 
         let screen =
             NSScreen.screens.first { $0.cgFrame.contains(point ?? Coordinates.pointer) } ?? NSScreen.screens.first
@@ -120,14 +135,23 @@ enum Toast {
         toast.isReleasedWhenClosed = false
         toast.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
         toast.contentView = content
+        toast.alphaValue = 0
         toast.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.16
+            toast.animator().alphaValue = 1
+        }
         panel = toast
         generation += 1
         let token = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
-            guard token == generation else { return }
-            panel?.orderOut(nil)
+            guard token == generation, let shown = panel else { return }
             panel = nil
+            NSAnimationContext.runAnimationGroup(
+                { context in
+                    context.duration = 0.22
+                    shown.animator().alphaValue = 0
+                }, completionHandler: { shown.orderOut(nil) })
         }
     }
 }

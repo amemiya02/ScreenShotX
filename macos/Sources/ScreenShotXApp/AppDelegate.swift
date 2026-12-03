@@ -413,9 +413,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showMenu() {
         reloadSettingsIfEdited()
         let menu = NSMenu()
-        func add(_ title: String, _ action: HotkeyAction? = nil, checked: Bool = false, _ handler: @escaping () -> Void) {
+        func add(
+            _ title: String, _ action: HotkeyAction? = nil, symbol: String? = nil, checked: Bool = false,
+            _ handler: @escaping () -> Void
+        ) {
             let item = ClosureMenuItem(title: title, handler: handler)
             item.state = checked ? .on : .off
+            if let symbol { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
             if let action, settings.hotkeysEnabled, let combo = settings.hotkey(for: action),
                 !failedHotkeys.contains(action)
             {
@@ -424,24 +428,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             menu.addItem(item)
         }
-        add("Capture", .capture) { [weak self] in self?.perform(.capture(CaptureRequest())) }
-        add("Capture and Copy", .captureAndCopy) { [weak self] in
+        add("Capture", .capture, symbol: "viewfinder") { [weak self] in self?.perform(.capture(CaptureRequest())) }
+        add("Capture and Copy", .captureAndCopy, symbol: "doc.on.doc") { [weak self] in
             self?.perform(.capture(CaptureRequest(outputs: [.clipboard])))
         }
-        add("Custom Capture…", .customCapture) { [weak self] in self?.perform(.customCapture) }
-        add("Whiteboard") { [weak self] in self?.perform(.whiteboard) }
-        add("Pin (from Clipboard)", .pin) { [weak self] in self?.perform(.pin(PinRequest())) }
-        add(pins.allHidden ? "Show All Pins" : "Hide All Pins", .togglePins) { [weak self] in
+        add("Custom Capture…", .customCapture, symbol: "slider.horizontal.3") { [weak self] in self?.perform(.customCapture) }
+        add("Whiteboard", symbol: "rectangle.and.pencil.and.ellipsis") { [weak self] in self?.perform(.whiteboard) }
+        add("Pin (from Clipboard)", .pin, symbol: "pin") { [weak self] in self?.perform(.pin(PinRequest())) }
+        add(pins.allHidden ? "Show All Pins" : "Hide All Pins", .togglePins, symbol: pins.allHidden ? "eye" : "eye.slash") { [weak self] in
             self?.perform(.togglePins)
         }
-        add("Switch to Another Pin Group", .switchGroup) { [weak self] in self?.perform(.group(.next)) }
+        add("Switch to Another Pin Group", .switchGroup, symbol: "square.stack.3d.up") { [weak self] in self?.perform(.group(.next)) }
         if pins.hasClickThroughPins {
-            add("Turn Off Click-Through for All Pins") { [weak self] in self?.perform(.clickThrough(false)) }
+            add("Turn Off Click-Through for All Pins", symbol: "cursorarrow.click") { [weak self] in self?.perform(.clickThrough(false)) }
         }
-        add("Restore Off-Screen Pins") { [weak self] in self?.perform(.restoreOffscreenPins) }
-        add("Clear Capture History") { [weak self] in self?.perform(.clearHistory) }
+        add("Restore Off-Screen Pins", symbol: "arrow.down.forward.and.arrow.up.backward") { [weak self] in self?.perform(.restoreOffscreenPins) }
+        add("Clear Capture History", symbol: "clock.arrow.circlepath") { [weak self] in self?.perform(.clearHistory) }
         menu.addItem(.separator())
-        add("Disable Hotkeys", checked: !settings.hotkeysEnabled) { [weak self] in
+        add("Disable Hotkeys", symbol: "keyboard", checked: !settings.hotkeysEnabled) { [weak self] in
             self?.perform(.setHotkeysEnabled(nil))
         }
         menu.addItem(.separator())
@@ -464,21 +468,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         groupMenu.addItem(ClosureMenuItem(title: "Destroy All Pins in This Group") { [weak self] in self?.confirmClearGroup() })
         groupMenu.autoenablesItems = false
         let groupItem = NSMenuItem(title: "Pin Groups", action: nil, keyEquivalent: "")
+        groupItem.image = NSImage(systemSymbolName: "square.stack", accessibilityDescription: nil)
         groupItem.submenu = groupMenu
         menu.addItem(groupItem)
         menu.addItem(.separator())
 
-        add("Settings…") { [weak self] in self?.openSettings() }
-        add("Shortcuts") { [weak self] in self?.shortcutList.show() }
-        add("Open Settings File") { [weak self] in self?.openSettingsFile() }
-        add("Open Log") { NSWorkspace.shared.open(AppInfo.logURL) }
-        add("Help") { if let url = URL(string: AppInfo.helpPage) { NSWorkspace.shared.open(url) } }
+        add("Settings…", symbol: "gearshape") { [weak self] in self?.openSettings() }
+        add("Shortcuts", symbol: "command") { [weak self] in self?.shortcutList.show() }
+        add("Open Settings File", symbol: "doc.text") { [weak self] in self?.openSettingsFile() }
+        add("Open Log", symbol: "list.bullet.rectangle") { NSWorkspace.shared.open(AppInfo.logURL) }
+        add("Help", symbol: "questionmark.circle") { if let url = URL(string: AppInfo.helpPage) { NSWorkspace.shared.open(url) } }
         if let update = availableUpdate {
-            add("Install Version \(update.version)…") { [weak self] in self?.offerUpdate(update) }
+            add("Install Version \(update.version)…", symbol: "arrow.down.circle") { [weak self] in self?.offerUpdate(update) }
         }
-        add("Check for Updates…") { [weak self] in self?.perform(.checkForUpdates) }
+        add("Check for Updates…", symbol: "arrow.triangle.2.circlepath") { [weak self] in self?.perform(.checkForUpdates) }
         menu.addItem(.separator())
-        add("Quit ScreenShotX") { NSApp.terminate(nil) }
+        add("Quit ScreenShotX", symbol: "power") { NSApp.terminate(nil) }
 
         statusItem.menu = menu
         statusItem.button?.performClick(nil)

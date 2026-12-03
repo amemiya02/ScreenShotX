@@ -90,7 +90,8 @@ macos/
 - The capture overlay is a non-activating panel. It takes the keyboard without making the app active, so the app in front is left as it was and "another app became active" is detected through `NSWorkspace`.
 - A second process finds the first through an advisory file lock and sends its command as JSON in a distributed notification. Relative paths in the command are made absolute by the sending process.
 - `settings.json` follows spec 05, 5.5: hotkeys as text, and keys this build does not know are kept when the file is rewritten (`SettingsStore.merged`).
-- `AnnotationEditor` and `AnnotationToolbar` are shared by the capture screen and pins. The toolbar is drawn by hand into the host view rather than built from controls, because the capture screen is one big custom-drawn view; on a pin it lives in a small child panel that never takes the keyboard.
+- `AnnotationEditor` and `AnnotationToolbar` are shared by the capture screen and pins. The toolbar is drawn by SwiftUI in an `NSHostingView` (a subview of the capture view; on a pin, a small child panel that never takes the keyboard), but the hosting view handles the mouse itself from the geometry in `ToolbarLayout` rather than through SwiftUI buttons: hover and clicks must work in non-activating panels while the app is not active. Transparent parts of the hosting view pass clicks through to the capture view.
+- Look: `Design.swift` holds the shared theme. Floating surfaces (annotation toolbar, its tooltip, toasts) use Liquid Glass on macOS 26 and later and a blurred `NSVisualEffectView` material before that. The heads-up panels drawn on the capture screen (size label, magnifier, key tips, notices) are drawn by Core Graphics in a dark translucent style with key caps. The settings window is a sidebar layout in the manner of System Settings; the shortcut list is a searchable list of key caps that still copies as the plain text.
 - The pointer shape on the capture screen is set on every mouse move from what a click would do there (`CaptureSession.pointerRole`); cursor rectangles alone are not reliable for a panel that does not activate the app.
 - UI element queries run on their own queue with a 0.2 s messaging timeout; only the newest answer is used.
 - Capture history is written on a background queue after the capture screen has closed.
@@ -101,7 +102,8 @@ macos/
 |---|---|
 | Language | Swift 6 |
 | Capture overlay, pin windows | AppKit, `NSPanel` (non-activating, always on top) |
-| Settings and other ordinary UI | SwiftUI |
+| Settings and other ordinary UI | SwiftUI (`NavigationSplitView`, grouped `Form`) |
+| Floating surfaces | Liquid Glass (`glassEffect`, `NSGlassEffectView`) on macOS 26+, `NSVisualEffectView` before |
 | Drawing | Core Graphics / Core Animation, Metal where needed |
 | Screen capture | ScreenCaptureKit |
 | Window and element detection | `CGWindowList` + Accessibility API |

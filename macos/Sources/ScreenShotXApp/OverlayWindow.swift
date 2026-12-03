@@ -93,7 +93,9 @@ final class OverlayView: NSView {
             NSTrackingArea(
                 rect: .zero, options: [.activeAlways, .mouseMoved, .inVisibleRect, .cursorUpdate], owner: self,
                 userInfo: nil))
-        toolbar.needsRedraw = { [weak self] in self?.needsDisplay = true }
+        toolbar.view.isHidden = true
+        addSubview(toolbar.view)
+        toolbar.onAction = { [weak self] action, flags in self?.perform(action, modifiers: flags) }
         textEntry.onCommit = { [weak self] text, point in self?.session.addText(text, at: point) }
         // Return, Esc and a click all end typing; none may leave a stale hook.
         textEntry.onEnd = { [weak self] in self?.session.editor.commitPendingText = nil }
@@ -147,13 +149,11 @@ final class OverlayView: NSView {
         context.fillPath(using: .evenOdd)
         context.restoreGState()
 
-        toolbar.clear()
         drawAnnotations(in: context)
         if let active {
             if !whiteboard { drawBorder(active, in: context) }
-            if session.selection != nil {
-                if session.settings.showAnchors, session.state == .region { drawAnchors(active, in: context) }
-                if session.toolbarVisible { drawToolbar() }
+            if session.selection != nil, session.settings.showAnchors, session.state == .region {
+                drawAnchors(active, in: context)
             }
             // One label, on the display that holds the top-left corner.
             if !whiteboard, let global = session.activeRect, session.screenFrame(at: global.origin) == displayFrame {
@@ -171,16 +171,16 @@ final class OverlayView: NSView {
     /// A short message near the top of the screen.
     private func drawNotice(_ text: String) {
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.white,
+            .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: Theme.panelText,
         ]
         let string = text as NSString
         let textSize = string.size(withAttributes: attributes)
+        let height = ceil(textSize.height) + 16
         let frame = CGRect(
-            x: bounds.midX - textSize.width / 2 - 14, y: bounds.minY + 48, width: textSize.width + 28,
-            height: textSize.height + 14)
-        Theme.panel.setFill()
-        NSBezierPath(roundedRect: frame, xRadius: 8, yRadius: 8).fill()
-        string.draw(at: CGPoint(x: frame.minX + 14, y: frame.minY + 7), withAttributes: attributes)
+            x: bounds.midX - textSize.width / 2 - 18, y: bounds.minY + 48, width: ceil(textSize.width) + 36,
+            height: height)
+        Theme.fillPanel(frame, radius: height / 2)
+        string.draw(at: CGPoint(x: frame.minX + 18, y: frame.minY + 8), withAttributes: attributes)
     }
 
     private func drawBorder(_ rect: CGRect, in context: CGContext) {
@@ -196,37 +196,72 @@ final class OverlayView: NSView {
         guard rect.width >= 80, rect.height >= 80 else { return }
         for handle in SelectionHandle.allCases {
             let point = SelectionGeometry.point(of: handle, in: rect)
-            let circle = CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)
-            context.setFillColor(Theme.accent.cgColor)
+            let circle = CGRect(x: point.x - 4.5, y: point.y - 4.5, width: 9, height: 9)
+            context.saveGState()
+            context.setShadow(offset: CGSize(width: 0, height: 1), blur: 3, color: NSColor(white: 0, alpha: 0.45).cgColor)
+            context.setFillColor(NSColor.white.cgColor)
             context.fillEllipse(in: circle)
-            context.setStrokeColor(NSColor.white.cgColor)
-            context.setLineWidth(1)
-            context.strokeEllipse(in: circle)
+            context.restoreGState()
+            context.setStrokeColor(Theme.accent.cgColor)
+            context.setLineWidth(1.5)
+            context.strokeEllipse(in: circle.insetBy(dx: 0.75, dy: 0.75))
         }
     }
 
     private func drawSizeLabel(for localRect: CGRect) {
-        let text = "\(Int(localRect.width.rounded())) × \(Int(localRect.height.rounded())) pt" as NSString
-        let attributes: [NSAttributedString.Key: Any] = [.font: Theme.monospaced, .foregroundColor: NSColor.white]
-        let textSize = text.size(withAttributes: attributes)
-        let labelSize = CGSize(width: ceil(textSize.width) + 14, height: ceil(textSize.height) + 6)
-        let origin = SelectionGeometry.sizeLabelOrigin(for: localRect, labelSize: labelSize, gap: 6, within: bounds)
+        let text = NSMutableAttributedString(
+            string: "\(Int(localRect.width.rounded())) × \(Int(localRect.height.rounded()))",
+            attributes: [.font: Theme.monospaced, .foregroundColor: Theme.panelText])
+        text.append(
+            NSAttributedString(
+                string: " pt",
+                attributes: [.font: Theme.rounded(11, weight: .medium), .foregroundColor: Theme.panelSecondaryText]))
+        let textSize = text.size()
+        let labelSize = CGSize(width: ceil(textSize.width) + 20, height: ceil(textSize.height) + 8)
+        let origin = SelectionGeometry.sizeLabelOrigin(for: localRect, labelSize: labelSize, gap: 8, within: bounds)
         let frame = CGRect(origin: origin, size: labelSize)
-        Theme.panel.setFill()
-        NSBezierPath(roundedRect: frame, xRadius: 5, yRadius: 5).fill()
-        text.draw(at: CGPoint(x: frame.minX + 7, y: frame.minY + 3), withAttributes: attributes)
+        Theme.fillPanel(frame, radius: labelSize.height / 2)
+        text.draw(at: CGPoint(x: frame.minX + 10, y: frame.midY - textSize.height / 2))
     }
 
-    private func drawToolbar() {
-        guard let selection = session.selection else { return }
+    override func viewWillDraw() {
+        layoutToolbar()
+        super.viewWillDraw()
+    }
+
+    /// Shows the toolbar next to the selection, or hides it.
+    private func layoutToolbar() {
         // The toolbar belongs to the display that holds the selection's
         // bottom-right corner.
-        let corner = CGPoint(x: selection.maxX - 1, y: selection.maxY - 1)
-        guard session.screenFrame(at: corner) == displayFrame else { return }
+        guard shot != nil, session.toolbarVisible, let selection = session.selection,
+            session.screenFrame(at: CGPoint(x: selection.maxX - 1, y: selection.maxY - 1)) == displayFrame
+        else {
+            if !toolbar.view.isHidden { toolbar.view.isHidden = true }
+            return
+        }
         // Room for the palette row is reserved so it never falls off the screen.
         let origin = SelectionGeometry.toolbarOrigin(
-            for: toLocal(selection), toolbarSize: toolbar.size, gap: 8, within: bounds)
-        toolbar.draw(at: origin, editor: session.editor, pointer: toLocal(session.pointer), limits: bounds)
+            for: toLocal(selection), toolbarSize: toolbar.barsSize, gap: 10, within: bounds)
+        toolbar.update(from: session.editor)
+        toolbar.place(barsAt: origin, limits: bounds)
+        if toolbar.view.isHidden { toolbar.view.isHidden = false }
+    }
+
+    private func perform(_ action: AnnotationToolbar.Action, modifiers: NSEvent.ModifierFlags) {
+        shiftAlone = false
+        switch action {
+        case .tool(let tool): session.selectTool(tool)
+        case .undo: session.undo()
+        case .redo: session.redo()
+        case .cancel: session.cancel()
+        case .output(let output):
+            // Shift on the save button saves without asking (spec 01, 1.2).
+            let quick = output == .fileDialog && modifiers.contains(.shift)
+            session.toolbarAction(quick ? .quickSave : output)
+        case .color(let color): session.setColor(color)
+        case .size(let steps): session.adjustLineWidth(steps: steps)
+        case .done, .none: break
+        }
     }
 
     private func drawAnnotations(in context: CGContext) {
@@ -246,21 +281,34 @@ final class OverlayView: NSView {
         let columns = 23, rows = 15
         let cell: CGFloat = 8
         let viewSize = CGSize(width: CGFloat(columns) * cell, height: CGFloat(rows) * cell)
-        let infoHeight: CGFloat = 96
+        let infoHeight: CGFloat = 92
         let total = CGSize(width: viewSize.width, height: viewSize.height + infoHeight)
+        let radius: CGFloat = 14
 
         // Below and to the right of the pointer, flipping at the screen edges.
-        var origin = CGPoint(x: pointer.x + 8, y: pointer.y + 20)
-        if origin.x + total.width > bounds.maxX { origin.x = pointer.x - 8 - total.width }
-        if origin.y + total.height > bounds.maxY { origin.y = pointer.y - 20 - total.height }
+        var origin = CGPoint(x: pointer.x + 12, y: pointer.y + 22)
+        if origin.x + total.width > bounds.maxX { origin.x = pointer.x - 12 - total.width }
+        if origin.y + total.height > bounds.maxY { origin.y = pointer.y - 22 - total.height }
         origin.x = max(bounds.minX, origin.x)
         origin.y = max(bounds.minY, origin.y)
+        let card = CGRect(origin: origin, size: total)
         let viewRect = CGRect(origin: origin, size: viewSize)
+        let cardPath = CGPath(roundedRect: card, cornerWidth: radius, cornerHeight: radius, transform: nil)
+
+        // The card: a soft shadow, then the panel colour under everything.
+        context.saveGState()
+        context.setShadow(offset: CGSize(width: 0, height: 6), blur: 18, color: NSColor(white: 0, alpha: 0.45).cgColor)
+        context.addPath(cardPath)
+        context.setFillColor(Theme.panel.cgColor)
+        context.fillPath()
+        context.restoreGState()
 
         let px = Int((pointer.x * shot.scale).rounded(.down))
         let py = Int((pointer.y * shot.scale).rounded(.down))
         let source = CGRect(x: px - columns / 2, y: py - rows / 2, width: columns, height: rows)
         context.saveGState()
+        context.addPath(cardPath)
+        context.clip()
         context.clip(to: viewRect)
         context.setFillColor(NSColor.black.cgColor)
         context.fill(viewRect)
@@ -278,11 +326,25 @@ final class OverlayView: NSView {
             context.draw(crop, in: CGRect(origin: .zero, size: target.size))
             context.restoreGState()
         }
+        // A faint pixel grid.
+        context.setStrokeColor(NSColor(white: 1, alpha: 0.07).cgColor)
+        context.setLineWidth(0.5)
+        for column in 1..<columns {
+            let x = viewRect.minX + CGFloat(column) * cell
+            context.move(to: CGPoint(x: x, y: viewRect.minY))
+            context.addLine(to: CGPoint(x: x, y: viewRect.maxY))
+        }
+        for row in 1..<rows {
+            let y = viewRect.minY + CGFloat(row) * cell
+            context.move(to: CGPoint(x: viewRect.minX, y: y))
+            context.addLine(to: CGPoint(x: viewRect.maxX, y: y))
+        }
+        context.strokePath()
         // Cross through the centre cell, with the centre pixel outlined.
         let centre = CGRect(
             x: viewRect.minX + CGFloat(columns / 2) * cell, y: viewRect.minY + CGFloat(rows / 2) * cell,
             width: cell, height: cell)
-        context.setFillColor(Theme.accent.withAlphaComponent(0.35).cgColor)
+        context.setFillColor(Theme.accent.withAlphaComponent(0.30).cgColor)
         context.fill(CGRect(x: viewRect.minX, y: centre.minY, width: viewRect.width, height: cell))
         context.fill(CGRect(x: centre.minX, y: viewRect.minY, width: cell, height: viewRect.height))
         context.setStrokeColor(NSColor.white.cgColor)
@@ -291,24 +353,27 @@ final class OverlayView: NSView {
         context.setStrokeColor(NSColor.black.cgColor)
         context.stroke(centre.insetBy(dx: -0.5, dy: -0.5))
         context.restoreGState()
-        context.setStrokeColor(NSColor(white: 1, alpha: 0.8).cgColor)
+
+        // The outline over both halves.
+        context.addPath(
+            CGPath(roundedRect: card.insetBy(dx: 0.5, dy: 0.5), cornerWidth: radius - 0.5, cornerHeight: radius - 0.5,
+                   transform: nil))
+        context.setStrokeColor(Theme.panelStroke.cgColor)
         context.setLineWidth(1)
-        context.stroke(viewRect.insetBy(dx: 0.5, dy: 0.5))
+        context.strokePath()
 
         // Information panel.
         let info = CGRect(x: viewRect.minX, y: viewRect.maxY, width: viewRect.width, height: infoHeight)
-        Theme.panel.setFill()
-        info.fill()
-        let attributes: [NSAttributedString.Key: Any] = [.font: Theme.monospaced, .foregroundColor: NSColor.white]
-        let hintAttributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor(white: 1, alpha: 0.85),
+        let attributes: [NSAttributedString.Key: Any] = [.font: Theme.monospaced, .foregroundColor: Theme.panelText]
+        let secondary: [NSAttributedString.Key: Any] = [
+            .font: Theme.monospaced, .foregroundColor: Theme.panelSecondaryText,
         ]
         func centred(_ text: String, y: CGFloat, _ attrs: [NSAttributedString.Key: Any]) {
             let string = text as NSString
             let width = string.size(withAttributes: attrs).width
             string.draw(at: CGPoint(x: info.midX - width / 2, y: y), withAttributes: attrs)
         }
-        centred("(\(Int(session.pointer.x)), \(Int(session.pointer.y)))", y: info.minY + 6, attributes)
+        centred("\(Int(session.pointer.x)), \(Int(session.pointer.y))", y: info.minY + 9, secondary)
         if let color = ImageComposer.color(at: session.pointer, in: [shot]) {
             let rgb = PixelColor(red: color.red, green: color.green, blue: color.blue)
             let value = rgb.formatted(
@@ -317,19 +382,56 @@ final class OverlayView: NSView {
                     uppercaseHex: session.settings.uppercaseHex, omitHash: session.settings.omitHexHash))
             let string = value as NSString
             let width = string.size(withAttributes: attributes).width
-            let startX = info.midX - (width + 18) / 2
-            let swatch = CGRect(x: startX, y: info.minY + 28, width: 12, height: 12)
+            let startX = info.midX - (width + 20) / 2
+            let swatch = CGRect(x: startX, y: info.minY + 30, width: 13, height: 13)
             NSColor(
                 srgbRed: CGFloat(color.red) / 255, green: CGFloat(color.green) / 255, blue: CGFloat(color.blue) / 255,
                 alpha: 1
             ).setFill()
-            swatch.fill()
-            NSColor.white.setStroke()
-            NSBezierPath(rect: swatch.insetBy(dx: -0.5, dy: -0.5)).stroke()
-            string.draw(at: CGPoint(x: startX + 18, y: info.minY + 26), withAttributes: attributes)
+            let swatchPath = NSBezierPath(roundedRect: swatch, xRadius: 3.5, yRadius: 3.5)
+            swatchPath.fill()
+            NSColor(white: 1, alpha: 0.5).setStroke()
+            swatchPath.lineWidth = 1
+            swatchPath.stroke()
+            string.draw(at: CGPoint(x: startX + 20, y: info.minY + 28), withAttributes: attributes)
         }
-        centred("C: copy color", y: info.minY + 52, hintAttributes)
-        centred("Shift: switch format", y: info.minY + 70, hintAttributes)
+        drawHint([("C", "Copy color"), ("⇧", "Format")], centredIn: info, y: info.minY + 58)
+    }
+
+    /// One row of key caps with their meaning, centred on `rect`.
+    private func drawHint(_ hints: [(key: String, text: String)], centredIn rect: CGRect, y: CGFloat) {
+        let keyAttributes: [NSAttributedString.Key: Any] = [
+            .font: Theme.rounded(11, weight: .semibold), .foregroundColor: Theme.panelText,
+        ]
+        let textAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11), .foregroundColor: Theme.panelSecondaryText,
+        ]
+        let parts = hints.map { hint -> (CGFloat, CGFloat) in
+            let key = (hint.key as NSString).size(withAttributes: keyAttributes).width
+            let text = (hint.text as NSString).size(withAttributes: textAttributes).width
+            return (max(key + 10, 18), text)
+        }
+        let spacing: CGFloat = 12
+        let total = parts.reduce(0) { $0 + $1.0 + 5 + $1.1 } + spacing * CGFloat(hints.count - 1)
+        var x = rect.midX - total / 2
+        for (hint, part) in zip(hints, parts) {
+            let cap = CGRect(x: x, y: y, width: part.0, height: 18)
+            drawKeyCap(hint.key, in: cap, attributes: keyAttributes)
+            (hint.text as NSString).draw(at: CGPoint(x: cap.maxX + 5, y: y + 2), withAttributes: textAttributes)
+            x = cap.maxX + 5 + part.1 + spacing
+        }
+    }
+
+    private func drawKeyCap(_ key: String, in rect: CGRect, attributes: [NSAttributedString.Key: Any]) {
+        let path = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
+        Theme.keyCap.setFill()
+        path.fill()
+        NSColor(white: 1, alpha: 0.10).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+        let size = (key as NSString).size(withAttributes: attributes)
+        (key as NSString).draw(
+            at: CGPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2), withAttributes: attributes)
     }
 
     private func drawKeyTips() {
@@ -357,29 +459,42 @@ final class OverlayView: NSView {
                 ("Right click", "Choose again"),
             ]
         }
-        let keyAttributes: [NSAttributedString.Key: Any] = [.font: Theme.monospaced, .foregroundColor: NSColor.white]
-        let textAttributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor(white: 1, alpha: 0.9),
+        let keyAttributes: [NSAttributedString.Key: Any] = [
+            .font: Theme.rounded(11.5, weight: .semibold), .foregroundColor: Theme.panelText,
         ]
-        let rowHeight: CGFloat = 22
-        let keyWidth = tips.map { ($0.0 as NSString).size(withAttributes: keyAttributes).width }.max() ?? 0
+        let textAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor(white: 1, alpha: 0.82),
+        ]
+        // Keys separated by two spaces get a cap each.
+        let caps = tips.map { tip in
+            tip.0.components(separatedBy: "  ").map { key -> (String, CGFloat) in
+                (key, ceil((key as NSString).size(withAttributes: keyAttributes).width) + 12)
+            }
+        }
+        let capSpacing: CGFloat = 4
+        let rowHeight: CGFloat = 26
+        let keyWidth = caps.map { row in row.reduce(0) { $0 + $1.1 } + capSpacing * CGFloat(row.count - 1) }.max() ?? 0
         let textWidth = tips.map { ($0.1 as NSString).size(withAttributes: textAttributes).width }.max() ?? 0
-        let size = CGSize(width: keyWidth + textWidth + 40, height: rowHeight * CGFloat(tips.count) + 16)
-        var frame = CGRect(x: 14, y: bounds.maxY - size.height - 14, width: size.width, height: size.height)
+        let size = CGSize(width: ceil(keyWidth + textWidth) + 44, height: rowHeight * CGFloat(tips.count) + 20)
+        var frame = CGRect(x: 16, y: bounds.maxY - size.height - 16, width: size.width, height: size.height)
         // Stay out of the way of the active rectangle's bottom-left corner.
         if let active = session.activeRect.map(toLocal), session.selection != nil, active.intersects(frame),
-            active.maxX < bounds.maxX - size.width - 28
+            active.maxX < bounds.maxX - size.width - 32
         {
-            frame.origin.x = bounds.maxX - size.width - 14
+            frame.origin.x = bounds.maxX - size.width - 16
         }
-        Theme.panel.setFill()
-        NSBezierPath(roundedRect: frame, xRadius: 8, yRadius: 8).fill()
+        Theme.fillPanel(frame, radius: 14)
         for (index, tip) in tips.enumerated() {
-            let y = frame.minY + 8 + rowHeight * CGFloat(index)
-            let key = tip.0 as NSString
-            let width = key.size(withAttributes: keyAttributes).width
-            key.draw(at: CGPoint(x: frame.minX + 12 + keyWidth - width, y: y + 2), withAttributes: keyAttributes)
-            (tip.1 as NSString).draw(at: CGPoint(x: frame.minX + 28 + keyWidth, y: y + 2), withAttributes: textAttributes)
+            let y = frame.minY + 10 + rowHeight * CGFloat(index)
+            // Caps are right-aligned against the text column.
+            let rowWidth = caps[index].reduce(0) { $0 + $1.1 } + capSpacing * CGFloat(caps[index].count - 1)
+            var x = frame.minX + 14 + keyWidth - rowWidth
+            for (key, width) in caps[index] {
+                drawKeyCap(key, in: CGRect(x: x, y: y + 3, width: width, height: 20), attributes: keyAttributes)
+                x += width + capSpacing
+            }
+            (tip.1 as NSString).draw(
+                at: CGPoint(x: frame.minX + 30 + keyWidth, y: y + 5), withAttributes: textAttributes)
         }
     }
 
@@ -394,22 +509,6 @@ final class OverlayView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         shiftAlone = false
-        if let action = toolbar.action(at: localPoint(of: event)) {
-            switch action {
-            case .tool(let tool): session.selectTool(tool)
-            case .undo: session.undo()
-            case .redo: session.redo()
-            case .cancel: session.cancel()
-            case .output(let output):
-                // Shift on the save button saves without asking (spec 01, 1.2).
-                let quick = output == .fileDialog && event.modifierFlags.contains(.shift)
-                session.toolbarAction(quick ? .quickSave : output)
-            case .color(let color): session.setColor(color)
-            case .size(let steps): session.adjustLineWidth(steps: steps)
-            case .done, .none: break
-            }
-            return
-        }
         let point = globalPointer
         if session.state == .editing, session.tool == .text, let selection = session.selection {
             // A click either ends the text being typed (here or on another
