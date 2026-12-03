@@ -149,13 +149,6 @@ struct AppState: Codable {
     }
 }
 
-enum Theme {
-    static var accent: NSColor { NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue }
-    static let mask = NSColor(white: 0, alpha: 0.42)
-    static let panel = NSColor(white: 0.12, alpha: 0.88)
-    static let monospaced = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-}
-
 /// The core colour type. Named apart from QuickDraw's `RGBColor`, which AppKit
 /// still brings into scope.
 typealias PixelColor = ScreenShotXCore.RGBColor

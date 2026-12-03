@@ -28,6 +28,10 @@ cp "$BIN/ScreenShotX" "$APP/Contents/MacOS/ScreenShotX"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 # The icon is drawn by Scripts/make-icon.swift; run that after changing it.
 cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+# Interface translations (spec 05, 5.7); English is in the code.
+for lproj in "$ROOT"/Resources/*.lproj; do
+    cp -R "$lproj" "$APP/Contents/Resources/"
+done
 
 IDENTITY="${SCREENSHOTX_SIGN_IDENTITY:-}"
 if [ -z "$IDENTITY" ]; then
