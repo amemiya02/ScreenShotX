@@ -70,6 +70,9 @@ public struct Settings: Equatable, Codable, Sendable {
 
     // General
     public var checkForUpdates = true
+    /// "system", or a language code of `InterfaceLanguage` (spec 05, 5.7).
+    /// Kept as text so a language added by a newer version survives.
+    public var language = InterfaceLanguage.systemSetting
 
     public static var defaultHotkeys: [String: KeyCombo] {
         var map: [String: KeyCombo] = [:]
@@ -146,6 +149,7 @@ public struct Settings: Equatable, Codable, Sendable {
         hotCorners = value(.hotCorners, d.hotCorners)
         hotCornersEnabled = value(.hotCornersEnabled, d.hotCornersEnabled)
         checkForUpdates = value(.checkForUpdates, d.checkForUpdates)
+        language = value(.language, d.language)
     }
 }
 

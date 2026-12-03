@@ -380,10 +380,10 @@ final class CaptureSession {
         if elementMode {
             elementMode = false
             detector.cancel()
-            showNotice("Detecting windows")
+            showNotice(L("Detecting windows"))
         } else if ElementDetector.isTrusted {
             elementMode = true
-            showNotice("Detecting interface elements")
+            showNotice(L("Detecting interface elements"))
         } else {
             // The system prompt cannot be shown over the capture screen.
             let callback = onNeedsAccessibility
@@ -402,7 +402,7 @@ final class CaptureSession {
         guard mode == .capture else { return }
         // Replaying replaces what is on screen; unsaved drawing would be lost.
         if historyIndex == nil, !editor.document.isEmpty || editor.isDrawing {
-            showNotice("Undo or output the annotations before replaying history")
+            showNotice(L("Undo or output the annotations before replaying history"))
             return
         }
         editor.finishPending()
@@ -415,7 +415,7 @@ final class CaptureSession {
             if let loaded = history.load(names[index]), loaded.record.matches(displays: now) {
                 show(loaded.record, shots: loaded.shots)
                 historyIndex = index
-                showNotice("History \(names.count - index) of \(names.count)")
+                showNotice(L("History %d of %d", names.count - index, names.count))
                 return
             }
             index += delta
@@ -431,9 +431,9 @@ final class CaptureSession {
             editor.document = AnnotationDocument()
             state = .noRegion
             updateCandidate()
-            showNotice("Current screen")
+            showNotice(L("Current screen"))
         } else {
-            showNotice(names.isEmpty ? "No capture history yet" : "No more history")
+            showNotice(names.isEmpty ? L("No capture history yet") : L("No more history"))
         }
     }
 
@@ -631,7 +631,7 @@ final class CaptureSession {
                 let now = ProcessInfo.processInfo.systemUptime
                 if now - lastEscape > 0.7 {
                     lastEscape = now
-                    showNotice("Press Esc again to leave the whiteboard")
+                    showNotice(L("Press Esc again to leave the whiteboard"))
                     return true
                 }
             }
@@ -689,15 +689,15 @@ final class CaptureSession {
             return true
         case (KeyCode.grave, []), (KeyCode.one, [.shift]):
             guard cursorLayer != nil, historyIndex == nil else {
-                showNotice(historyIndex == nil ? "The pointer was not captured" : "A replayed capture has no pointer")
+                showNotice(historyIndex == nil ? L("The pointer was not captured") : L("A replayed capture has no pointer"))
                 return true
             }
             cursorShown.toggle()
-            showNotice(cursorShown ? "Pointer shown" : "Pointer hidden")
+            showNotice(cursorShown ? L("Pointer shown") : L("Pointer hidden"))
         case (KeyCode.v, []):
             guard let selection else { return false }
             Output.copy(text: "\(Int(selection.width.rounded())) × \(Int(selection.height.rounded()))")
-            showNotice("Size copied")
+            showNotice(L("Size copied"))
         case (KeyCode.p, [.command]):
             guard selection != nil else { return false }
             finish(outputs: [.print])
@@ -858,14 +858,14 @@ final class CaptureSession {
             case .ocr:
                 // The first recognition after a restart can take the system a
                 // long time to prepare; say that something is happening.
-                Toast.show("Recognizing text…", seconds: 120)
+                Toast.show(L("Recognizing text…"), seconds: 120)
                 TextRecognizer.recognize(output.image) { text in
                     if text.isEmpty {
                         NSSound.beep()
-                        Toast.show("No text found")
+                        Toast.show(L("No text found"))
                     } else {
                         Output.copy(text: text)
-                        Toast.show("Text copied (\(text.count) characters)")
+                        Toast.show(L("Text copied (%d characters)", text.count))
                     }
                 }
             case .print:
@@ -880,18 +880,18 @@ final class CaptureSession {
                     Log.info("Quick save: \(url.lastPathComponent)")
                     if settings.playSoundOnQuickSave { Sounds.playCapture() }
                     if settings.quickSaveNotification {
-                        Notifier.shared.post(title: "Capture saved", body: url.path, revealPath: url.path)
+                        Notifier.shared.post(title: L("Capture saved"), body: url.path, revealPath: url.path)
                     }
                 } catch {
                     Log.error("Quick save failed: \(error)")
-                    Notifier.shared.post(title: "Quick save failed", body: error.localizedDescription)
+                    Notifier.shared.post(title: L("Quick save failed"), body: error.localizedDescription)
                 }
             case .file(let path):
                 do {
                     try Output.write(output, to: Output.expand(path), quality: settings.imageQuality)
                 } catch {
                     Log.error("Save to file failed: \(error)")
-                    Notifier.shared.post(title: "The capture could not be saved", body: path)
+                    Notifier.shared.post(title: L("The capture could not be saved"), body: path)
                 }
             case .fileDialog:
                 break

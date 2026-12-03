@@ -120,9 +120,13 @@ final class CustomCaptureWindowController {
             guard let request else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { start(request) }
         }
-        let window = NSWindow(contentViewController: NSHostingController(rootView: view))
-        window.title = "Custom Capture"
-        window.styleMask = [.titled, .closable]
+        let hosting = NSHostingController(rootView: view)
+        // The title follows the interface language while the dialog is open.
+        hosting.sceneBridgingOptions = [.title]
+        let window = NSWindow(contentViewController: hosting)
+        window.title = L("Custom Capture")
+        window.styleMask = [.titled, .closable, .fullSizeContentView]
+        window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.level = .floating
         window.center()
@@ -148,8 +152,20 @@ private struct CustomCaptureView: View {
         case full = "All screens"
         case window = "Front window"
         var id: String { rawValue }
+
+        var symbol: String {
+            switch self {
+            case .interactive: return "cursorarrow.and.square.on.square.dashed"
+            case .area: return "square.dashed"
+            case .size: return "arrow.up.left.and.arrow.down.right"
+            case .screen: return "display"
+            case .full: return "rectangle.on.rectangle"
+            case .window: return "macwindow"
+            }
+        }
     }
 
+    @ObservedObject private var localization = Localization.shared
     @State private var kind: Kind = .area
     @State private var x: Double
     @State private var y: Double
@@ -168,43 +184,76 @@ private struct CustomCaptureView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Picker("Region", selection: $kind) {
-                ForEach(Kind.allCases) { Text($0.rawValue).tag($0) }
-            }
-            if kind == .area {
-                HStack {
-                    numberField("X", $x)
-                    numberField("Y", $y)
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    Picker(L("Region"), selection: $kind) {
+                        ForEach(Kind.allCases) { Label(L($0.rawValue), systemImage: $0.symbol).tag($0) }
+                    }
+                    if kind == .area {
+                        numberRow(L("Position"), ("X", $x), ("Y", $y), unit: "pt")
+                    }
+                    if kind == .area || kind == .size {
+                        numberRow(L("Size"), ("W", $width), ("H", $height), unit: "pt")
+                    }
+                } footer: {
+                    Text(L("Positions and sizes are in points, measured from the top-left corner of the main display."))
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Section {
+                    LabeledContent(L("Delay")) {
+                        HStack(spacing: 8) {
+                            TextField(L("Delay"), value: $delay, format: .number.grouping(.never))
+                                .labelsHidden().multilineTextAlignment(.trailing).frame(width: 56)
+                            Text(L("s")).foregroundStyle(.secondary)
+                            Stepper(L("Delay"), value: $delay, in: 0...3600).labelsHidden()
+                        }
+                    }
+                    Toggle(L("Copy at once, without the capture screen"), isOn: $copy).disabled(kind == .interactive)
                 }
             }
-            if kind == .area || kind == .size {
-                HStack {
-                    numberField("Width", $width)
-                    numberField("Height", $height)
+            .formStyle(.grouped)
+            .scrollDisabled(true)
+            .animation(.snappy(duration: 0.2), value: kind)
+            HStack {
+                Spacer()
+                Button(L("Cancel")) { finish(nil) }
+                    .keyboardShortcut(.cancelAction)
+                    .controlSize(.large)
+                Button {
+                    finish(request)
+                } label: {
+                    Label(L("Capture"), systemImage: "camera.viewfinder")
                 }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
             }
-            HStack {
-                numberField("Delay (seconds)", $delay)
-                Spacer()
-            }
-            Toggle("Copy at once, without the capture screen", isOn: $copy).disabled(kind == .interactive)
-            Text("Positions and sizes are in points, measured from the top-left corner of the main display.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button("Cancel") { finish(nil) }.keyboardShortcut(.cancelAction)
-                Button("Capture") { finish(request) }.keyboardShortcut(.defaultAction)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 18)
+        }
+        .frame(width: 440)
+        .fixedSize(horizontal: false, vertical: true)
+        .navigationTitle(L("Custom Capture"))
+    }
+
+    private func numberRow(
+        _ title: String, _ first: (String, Binding<Double>), _ second: (String, Binding<Double>), unit: String
+    ) -> some View {
+        LabeledContent(title) {
+            HStack(spacing: 10) {
+                numberField(first.0, first.1)
+                numberField(second.0, second.1)
+                Text(unit).foregroundStyle(.secondary)
             }
         }
-        .padding(18)
-        .frame(width: 380)
     }
 
     private func numberField(_ title: String, _ value: Binding<Double>) -> some View {
-        HStack(spacing: 6) {
-            Text(title)
-            TextField(title, value: value, format: .number.grouping(.never)).frame(width: 72).labelsHidden()
+        HStack(spacing: 4) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            TextField(title, value: value, format: .number.grouping(.never))
+                .labelsHidden().multilineTextAlignment(.trailing).frame(width: 64)
         }
     }
 
@@ -228,6 +277,9 @@ private struct CustomCaptureView: View {
 /// copied).
 final class ShortcutListWindowController {
     private var window: NSWindow?
+
+    /// The key of the translated list in the strings table.
+    static let textKey = "@shortcut-list"
 
     static let text = """
         Capture screen, before a region is chosen
@@ -282,23 +334,130 @@ final class ShortcutListWindowController {
 
     func show() {
         if window == nil {
-            let scroll = NSTextView.scrollableTextView()
-            scroll.frame = CGRect(x: 0, y: 0, width: 560, height: 520)
-            if let textView = scroll.documentView as? NSTextView {
-                textView.isEditable = false
-                textView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-                textView.textContainerInset = NSSize(width: 12, height: 12)
-                textView.string = Self.text
-            }
-            let window = NSWindow(
-                contentRect: scroll.frame, styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-            window.title = "ScreenShotX Shortcuts"
-            window.contentView = scroll
+            let hosting = NSHostingController(rootView: ShortcutListView())
+            hosting.sceneBridgingOptions = [.toolbars, .title]
+            let window = NSWindow(contentViewController: hosting)
+            window.styleMask = [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView]
+            window.toolbarStyle = .unified
+            window.title = L("ScreenShotX Shortcuts")
+            window.setContentSize(NSSize(width: 620, height: 600))
             window.isReleasedWhenClosed = false
             window.center()
             self.window = window
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// The key list as sections of key caps, filtered by a search field. The plain
+/// text stays the one that is copied.
+private struct ShortcutListView: View {
+    struct Entry: Identifiable {
+        let id: Int
+        let keys: [String]
+        let meaning: String
+    }
+
+    struct Group: Identifiable {
+        let id: Int
+        let title: String
+        let entries: [Entry]
+    }
+
+    @ObservedObject private var localization = Localization.shared
+    @State private var query = ""
+    @State private var copied = false
+
+    /// The list in the interface language; the same layout as the English.
+    private var text: String {
+        Localization.shared.string(ShortcutListWindowController.textKey, default: ShortcutListWindowController.text)
+    }
+
+    private var groups: [Group] { Self.parse(text) }
+
+    /// Section titles start in the first column; entries are indented, with
+    /// the keys and their meaning parted by a run of spaces.
+    static func parse(_ text: String) -> [Group] {
+        var groups: [Group] = []
+        var title = ""
+        var entries: [Entry] = []
+        var counter = 0
+        func flush() {
+            if !title.isEmpty { groups.append(Group(id: groups.count, title: title, entries: entries)) }
+            entries = []
+        }
+        for line in text.components(separatedBy: "\n") {
+            if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+            if !line.hasPrefix(" ") {
+                flush()
+                title = line
+                continue
+            }
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard let gap = trimmed.range(of: "   ") else { continue }
+            let keys = String(trimmed[..<gap.lowerBound])
+            let meaning = trimmed[gap.upperBound...].trimmingCharacters(in: .whitespaces)
+            let parts = keys.components(separatedBy: " / ").flatMap { $0.components(separatedBy: ", ") }
+            entries.append(Entry(id: counter, keys: parts, meaning: meaning))
+            counter += 1
+        }
+        flush()
+        return groups
+    }
+
+    private var filtered: [Group] {
+        let needle = query.trimmingCharacters(in: .whitespaces)
+        guard !needle.isEmpty else { return groups }
+        return groups.compactMap { group in
+            let entries = group.entries.filter {
+                $0.meaning.localizedCaseInsensitiveContains(needle)
+                    || $0.keys.contains { $0.localizedCaseInsensitiveContains(needle) }
+            }
+            return entries.isEmpty ? nil : Group(id: group.id, title: group.title, entries: entries)
+        }
+    }
+
+    var body: some View {
+        List {
+            ForEach(filtered) { group in
+                Section(group.title) {
+                    ForEach(group.entries) { entry in
+                        HStack(alignment: .firstTextBaseline, spacing: 16) {
+                            Text(entry.meaning)
+                            Spacer(minLength: 12)
+                            HStack(spacing: 4) {
+                                ForEach(Array(entry.keys.enumerated()), id: \.offset) { _, key in
+                                    KeyCap(text: key)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+        }
+        .listStyle(.inset(alternatesRowBackgrounds: false))
+        .overlay {
+            if filtered.isEmpty {
+                ContentUnavailableView.search(text: query)
+            }
+        }
+        .searchable(text: $query, placement: .toolbar, prompt: L("Search shortcuts"))
+        .navigationTitle(L("Shortcuts"))
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                } label: {
+                    Label(copied ? "Copied" : "Copy as Text", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .help(L("Copy the whole list as plain text"))
+            }
+        }
     }
 }

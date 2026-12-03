@@ -260,11 +260,11 @@ final class PinManager {
 
     func switchToNextGroup() {
         guard manifest.groups.count > 1 else {
-            Toast.show("There is only one pin group")
+            Toast.show(L("There is only one pin group"))
             return
         }
         switchGroup(manifest.nextGroup)
-        Toast.show("Pin group: \(manifest.currentGroup)")
+        Toast.show(L("Pin group: %@", manifest.currentGroup))
     }
 
     @discardableResult
@@ -349,7 +349,7 @@ final class PinManager {
             target.record.clickThrough.toggle()
             target.apply()
             Toast.show(
-                target.record.clickThrough ? "Click-through on: the pin ignores the mouse" : "Click-through off",
+                target.record.clickThrough ? L("Click-through on: the pin ignores the mouse") : L("Click-through off"),
                 near: pointer)
         } else {
             let affected = windows.filter(\.record.clickThrough)
@@ -357,7 +357,7 @@ final class PinManager {
                 window.record.clickThrough = false
                 window.apply()
             }
-            Toast.show(affected.isEmpty ? "No pin is click-through" : "Click-through off for all pins")
+            Toast.show(affected.isEmpty ? L("No pin is click-through") : L("Click-through off for all pins"))
         }
         persist()
     }
@@ -400,7 +400,10 @@ final class PinManager {
             window.apply()
             moved += 1
         }
-        Toast.show(moved == 0 ? "Every pin is already on a display" : "\(moved) pin\(moved == 1 ? "" : "s") moved back")
+        Toast.show(
+            moved == 0
+                ? L("Every pin is already on a display")
+                : moved == 1 ? L("1 pin moved back") : L("%d pins moved back", moved))
         if moved > 0 { persist() }
     }
 
@@ -550,7 +553,7 @@ final class PinManager {
             Log.info("Quick save: \(url.lastPathComponent)")
             if settings.playSoundOnQuickSave { Sounds.playCapture() }
             if settings.quickSaveNotification {
-                Notifier.shared.post(title: "Pin saved", body: url.path, revealPath: url.path)
+                Notifier.shared.post(title: L("Pin saved"), body: url.path, revealPath: url.path)
             }
         } catch {
             Log.error("Quick save failed: \(error)")
@@ -567,26 +570,26 @@ final class PinManager {
             item.state = checked ? .on : .off
             target.addItem(item)
         }
-        add("Copy Image") { [weak self] in self?.copyImage(window) }
-        if window.record.sourceText != nil { add("Copy Text") { [weak self] in self?.copyText(window) } }
-        add("Save Image As…") { [weak self] in self?.saveWithPanel(window) }
-        add("Quick Save") { [weak self] in self?.quickSave(window) }
-        add("Print…") { Printing.print(window.renderedOutput) }
+        add(L("Copy Image")) { [weak self] in self?.copyImage(window) }
+        if window.record.sourceText != nil { add(L("Copy Text")) { [weak self] in self?.copyText(window) } }
+        add(L("Save Image As…")) { [weak self] in self?.saveWithPanel(window) }
+        add(L("Quick Save")) { [weak self] in self?.quickSave(window) }
+        add(L("Print…")) { Printing.print(window.renderedOutput) }
         menu.addItem(.separator())
         if !window.record.thumbnail {
-            add(window.isAnnotating ? "Finish Annotating" : "Show Toolbar") {
+            add(window.isAnnotating ? L("Finish Annotating") : L("Show Toolbar")) {
                 if window.isAnnotating { window.endAnnotation() } else { window.beginAnnotation() }
             }
         }
-        add("Thumbnail", checked: window.record.thumbnail) { [weak self] in
+        add(L("Thumbnail"), checked: window.record.thumbnail) { [weak self] in
             self?.toggleThumbnail(window, at: nil)
         }
-        add("Shadow", checked: window.record.shadow) { [weak self] in
+        add(L("Shadow"), checked: window.record.shadow) { [weak self] in
             window.record.shadow.toggle()
             window.apply()
             self?.persist()
         }
-        add("Smooth Scaling", checked: window.record.smoothScaling) { [weak self] in
+        add(L("Smooth Scaling"), checked: window.record.smoothScaling) { [weak self] in
             window.record.smoothScaling.toggle()
             window.apply()
             self?.persist()
@@ -602,41 +605,41 @@ final class PinManager {
                 self?.persist()
             }
         }
-        let zoomItem = NSMenuItem(title: "Zoom", action: nil, keyEquivalent: "")
+        let zoomItem = NSMenuItem(title: L("Zoom"), action: nil, keyEquivalent: "")
         zoomItem.submenu = zoomMenu
         menu.addItem(zoomItem)
 
         let processing = NSMenu()
-        add("Rotate Clockwise", to: processing) { [weak self] in self?.rotate(window, clockwise: true) }
-        add("Rotate Counterclockwise", to: processing) { [weak self] in self?.rotate(window, clockwise: false) }
-        add("Flip Horizontally", to: processing) { [weak self] in self?.flip(window, horizontal: true) }
-        add("Flip Vertically", to: processing) { [weak self] in self?.flip(window, horizontal: false) }
-        let processingItem = NSMenuItem(title: "Image Processing", action: nil, keyEquivalent: "")
+        add(L("Rotate Clockwise"), to: processing) { [weak self] in self?.rotate(window, clockwise: true) }
+        add(L("Rotate Counterclockwise"), to: processing) { [weak self] in self?.rotate(window, clockwise: false) }
+        add(L("Flip Horizontally"), to: processing) { [weak self] in self?.flip(window, horizontal: true) }
+        add(L("Flip Vertically"), to: processing) { [weak self] in self?.flip(window, horizontal: false) }
+        let processingItem = NSMenuItem(title: L("Image Processing"), action: nil, keyEquivalent: "")
         processingItem.submenu = processing
         menu.addItem(processingItem)
 
         menu.addItem(.separator())
-        add("Paste") { [weak self] in self?.replaceFromClipboard(window) }
-        add("Replace by File…") { [weak self] in self?.replaceFromFile(window) }
+        add(L("Paste")) { [weak self] in self?.replaceFromClipboard(window) }
+        add(L("Replace by File…")) { [weak self] in self?.replaceFromFile(window) }
         let groupMenu = NSMenu()
         for group in manifest.groups {
             add(group, to: groupMenu, checked: group == window.record.group) { [weak self] in
                 self?.move(window, toGroup: group)
             }
         }
-        let groupItem = NSMenuItem(title: "Move to Group", action: nil, keyEquivalent: "")
+        let groupItem = NSMenuItem(title: L("Move to Group"), action: nil, keyEquivalent: "")
         groupItem.submenu = groupMenu
         menu.addItem(groupItem)
         if settings.autoBackup {
-            add("View in Folder") {
+            add(L("View in Folder")) {
                 NSWorkspace.shared.activateFileViewerSelecting([
                     AppInfo.pinsDirectory.appendingPathComponent(window.record.imageFile)
                 ])
             }
         }
         menu.addItem(.separator())
-        add("Close") { [weak self] in self?.close(window) }
-        add("Destroy") { [weak self] in self?.destroy(window) }
+        add(L("Close")) { [weak self] in self?.close(window) }
+        add(L("Destroy")) { [weak self] in self?.destroy(window) }
         menu.addItem(.separator())
         let size = window.pinFrame.size
         let sizeItem = NSMenuItem(

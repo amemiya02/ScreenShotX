@@ -109,7 +109,7 @@ final class PinWindow: NSPanel {
         let editor = AnnotationEditor()
         editor.onChange = { [weak self] in
             self?.pinView.needsDisplay = true
-            self?.toolbarPanel?.contentView?.needsDisplay = true
+            self?.toolbarPanel?.refresh()
         }
         self.editor = editor
         annotationBase = OutputImage(image: transformedImage, scale: imageScale)
@@ -459,12 +459,13 @@ final class PinView: NSView {
 /// The annotation toolbar of a pin: a small panel that follows the pin and
 /// never takes the keyboard from it.
 final class PinToolbarPanel: NSPanel {
-    private let toolbarView: PinToolbarView
+    private let bars = AnnotationToolbar(items: AnnotationToolbar.pinItems)
+    private let editor: AnnotationEditor
 
     init(pin: PinWindow, editor: AnnotationEditor) {
-        toolbarView = PinToolbarView(pin: pin, editor: editor)
+        self.editor = editor
         super.init(
-            contentRect: CGRect(origin: .zero, size: toolbarView.frame.size),
+            contentRect: CGRect(origin: .zero, size: bars.layout.size),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         isOpaque = false
@@ -476,72 +477,35 @@ final class PinToolbarPanel: NSPanel {
         animationBehavior = .none
         acceptsMouseMovedEvents = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
-        contentView = toolbarView
+        let container = NSView(frame: CGRect(origin: .zero, size: bars.layout.size))
+        container.addSubview(bars.view)
+        contentView = container
+        bars.onAction = { [weak pin] action, _ in pin?.perform(action) }
+        refresh()
     }
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
+    func refresh() { bars.update(from: editor) }
+
     /// Below the pin, right-aligned with it; above when there is no room, and
-    /// always inside the pin's display.
+    /// always inside the pin's display. The panel keeps room for the tooltip
+    /// above and below the bars.
     func place(below pin: CGRect) {
         let size = frame.size
+        let barsSize = bars.barsSize
+        let room = ToolbarLayout.tipRoom
         let screen =
             NSScreen.screens.map(\.cgFrame).first { $0.contains(CGPoint(x: pin.midX, y: pin.midY)) }
             ?? NSScreen.screens.first?.cgFrame ?? pin
-        var origin = CGPoint(x: pin.maxX - size.width, y: pin.maxY + 6)
-        if origin.y + size.height > screen.maxY { origin.y = pin.minY - 6 - size.height }
-        if origin.y < screen.minY { origin.y = max(screen.minY, pin.maxY - size.height - 6) }
-        origin.x = min(max(origin.x, screen.minX + 4), screen.maxX - size.width - 4)
+        var barsOrigin = CGPoint(x: pin.maxX - barsSize.width, y: pin.maxY + 8)
+        if barsOrigin.y + barsSize.height > screen.maxY { barsOrigin.y = pin.minY - 8 - barsSize.height }
+        if barsOrigin.y < screen.minY { barsOrigin.y = max(screen.minY, pin.maxY - barsSize.height - 8) }
+        barsOrigin.x = min(max(barsOrigin.x, screen.minX + 4), screen.maxX - size.width - 4)
+        bars.place(barsAt: CGPoint(x: 0, y: room), limits: CGRect(x: 0, y: 0, width: size.width,
+            height: screen.maxY - barsOrigin.y + room))
+        let origin = CGPoint(x: barsOrigin.x, y: barsOrigin.y - room)
         setFrame(Coordinates.toAppKit(CGRect(origin: origin, size: size)), display: true)
-    }
-}
-
-final class PinToolbarView: NSView {
-    private weak var pin: PinWindow?
-    private let editor: AnnotationEditor
-    private let toolbar = AnnotationToolbar(items: AnnotationToolbar.pinItems)
-    private var pointer: CGPoint?
-
-    init(pin: PinWindow, editor: AnnotationEditor) {
-        self.pin = pin
-        self.editor = editor
-        let size = toolbar.size
-        // Room below the bars for the tooltip.
-        super.init(frame: CGRect(x: 0, y: 0, width: size.width + 4, height: size.height + 30))
-        toolbar.needsRedraw = { [weak self] in self?.needsDisplay = true }
-        addTrackingArea(
-            NSTrackingArea(
-                rect: .zero, options: [.activeAlways, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect], owner: self,
-                userInfo: nil))
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    override var isFlipped: Bool { true }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func draw(_ dirtyRect: NSRect) {
-        toolbar.draw(at: CGPoint(x: 2, y: 2), editor: editor, pointer: pointer, limits: bounds)
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        pointer = convert(event.locationInWindow, from: nil)
-        needsDisplay = true
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        pointer = nil
-        needsDisplay = true
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        guard let action = toolbar.action(at: point) else { return }
-        pin?.perform(action)
-        needsDisplay = true
     }
 }
