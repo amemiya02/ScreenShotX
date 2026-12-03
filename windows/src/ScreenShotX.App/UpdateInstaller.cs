@@ -4,32 +4,40 @@ using Windows.Win32.Storage.FileSystem;
 
 namespace ScreenShotX.App;
 
-/// <summary>A new program file, checked and waiting beside the running one.</summary>
-/// <param name="File">Its path, in the program's own folder.</param>
+/// <summary>One file of a new version, checked and waiting in the staging folder.</summary>
+/// <param name="Path">Where it goes, relative to the program's folder, with the system's separator.</param>
+/// <param name="Staged">Where it is now.</param>
 /// <param name="Hold">
 /// Keeps the file open so that nobody can change it between the check and the moment it is
 /// put in place; renaming it stays possible.
 /// </param>
-internal sealed record PreparedUpdate(string Version, string File, FileStream Hold) : IDisposable
-{
-    public void Dispose() => Hold.Dispose();
+internal sealed record PreparedFile(string Path, string Staged, FileStream Hold);
 
-    /// <summary>Gives the update up: the file is removed.</summary>
+/// <summary>The files of a new version, checked and waiting in a folder of their own beside the running program.</summary>
+internal sealed record PreparedUpdate(string Version, string Folder, IReadOnlyList<PreparedFile> Files) : IDisposable
+{
+    public void Dispose()
+    {
+        foreach (var file in Files) file.Hold.Dispose();
+    }
+
+    /// <summary>Gives the update up: the staging folder is removed.</summary>
     public void Discard()
     {
-        Hold.Dispose();
-        UpdateInstaller.TryDelete(File);
+        Dispose();
+        UpdateInstaller.TryDeleteFolder(Folder);
     }
 }
 
 /// <summary>
-/// Installing a release in place (spec 06 §6.7): download the package, check it, take the one
-/// program file out of it, put it where the running program is and start it.
+/// Installing a release in place (spec 06 §6.7): download the package, check it, unpack its files
+/// into a staging folder beside the program, put them where the running program's are and start it.
 ///
-/// A running program cannot be overwritten on Windows, but it can be renamed: the running file
-/// becomes <c>ScreenShotX.old.exe</c>, the new one takes its name and is started with
-/// <see cref="RestartArgument"/>; it waits for this process to end and removes the old file.
-/// If anything goes wrong, the names are put back and the running copy is as it was.
+/// A running program and its libraries cannot be overwritten on Windows, but they can be renamed:
+/// each file the package replaces is moved into <c>ScreenShotX.previous</c>, the new one takes its
+/// place, and the new program is started with <see cref="RestartArgument"/>; it waits for this
+/// process to end and removes that folder. If anything goes wrong, every step is undone in
+/// reverse and the running copy is as it was.
 /// </summary>
 internal static unsafe class UpdateInstaller
 {
@@ -44,10 +52,11 @@ internal static unsafe class UpdateInstaller
 
     private static string? OwnPath => Environment.ProcessPath;
 
-    /// <summary>The name the running file takes while the new one is tried: <c>NAME.old.exe</c>.</summary>
-    public static string OldPath(string own) => Path.ChangeExtension(own, ".old.exe");
+    /// <summary>Where the files a new version replaces are kept while it is tried: <c>ScreenShotX.previous</c> beside the program.</summary>
+    public static string BackupFolder(string own) => Path.Combine(Path.GetDirectoryName(own)!, Path.GetFileNameWithoutExtension(own) + ".previous");
 
-    private static string FailedPath(string own) => Path.ChangeExtension(own, $".failed-{Environment.ProcessId}-{Environment.TickCount64}.tmp");
+    /// <summary>The staging folder of this process: <c>ScreenShotX.update-PID</c> beside the program.</summary>
+    private static string StagingFolder(string own) => Path.Combine(Path.GetDirectoryName(own)!, $"{Path.GetFileNameWithoutExtension(own)}.update-{Environment.ProcessId}");
 
     private static string StartedEventName(string processId, string secret) => $@"Local\ScreenShotX.Update.{processId}.{secret}";
 
@@ -152,99 +161,119 @@ internal static unsafe class UpdateInstaller
 
         // Before anything of the package is looked at: it must be the file the release lists.
         if (Sha256(package) is not { } hash || !UpdatePackage.DigestMatches(hash, plan.Sha256)) return UpdateProblem.DigestMismatch;
-        if (UpdatePackage.ExtractProgram(package, out var problem) is not { } program) return problem;
+        if (UpdatePackage.ExtractFiles(package, out var problem) is not { } contents) return problem;
         if (cancelled()) return UpdateProblem.Cancelled;
 
-        // The name is ours; nothing from the archive goes into a path.
-        string file = own + $".update-{Environment.ProcessId}.tmp";
-        FileStream? hold = null;
+        // The folder's name is ours; the names from the archive have been checked to be plain
+        // relative paths, and each one is held against the folder once more before it is used.
+        string folder = StagingFolder(own);
+        var files = new List<PreparedFile>(contents.Count);
         bool keep = false;
         try
         {
-            File.Delete(file);
-            using (var writer = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None)) writer.Write(program);
+            TryDeleteFolder(folder);
+            Directory.CreateDirectory(folder);
+            string root = Path.GetFullPath(folder) + Path.DirectorySeparatorChar;
+            foreach (var (name, data) in contents)
+            {
+                string relative = name.Replace('/', Path.DirectorySeparatorChar);
+                string staged = Path.GetFullPath(Path.Combine(folder, relative));
+                if (!staged.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return problem = UpdateProblem.UnsafeName;
+                Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
+                using (var writer = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None)) writer.Write(data);
 
-            // From here on nobody can write to the file; what is checked below is what gets installed.
-            hold = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            byte[] written = new byte[program.Length];
-            if (hold.Length != program.Length || hold.ReadAtLeast(written, written.Length, throwOnEndOfStream: false) != written.Length
-                || !written.AsSpan().SequenceEqual(program))
-                problem = UpdateProblem.NotReplaced;
-            else if (!ReadVersion(file, out uint most, out uint least, out string? product) || product != UpdatePackage.ProductName)
+                // From here on nobody can write to the file; what is checked below is what gets installed.
+                var hold = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                files.Add(new PreparedFile(relative, staged, hold));
+                byte[] written = new byte[data.Length];
+                if (hold.Length != data.Length || hold.ReadAtLeast(written, written.Length, throwOnEndOfStream: false) != written.Length
+                    || !written.AsSpan().SequenceEqual(data))
+                    return problem = UpdateProblem.NotReplaced;
+                if (cancelled()) return problem = UpdateProblem.Cancelled;
+            }
+
+            var program = files.Single(f => f.Path == UpdatePackage.ProgramName);
+            if (!ReadVersion(program.Staged, out uint most, out uint least, out string? product) || product != UpdatePackage.ProductName)
                 problem = UpdateProblem.WrongProgram;
             else if (!VersionNumber.IsFileVersion(plan.Version, most, least))
                 problem = UpdateProblem.WrongVersion;
             // The version was read through the name: it must have been read from the file that is held.
-            else if (!SameFile(hold, file))
+            else if (!SameFile(program.Hold, program.Staged))
                 problem = UpdateProblem.NotReplaced;
             else
             {
-                prepared = new PreparedUpdate(plan.Version, file, hold);
+                prepared = new PreparedUpdate(plan.Version, folder, files);
                 keep = true;
-                Log.Info($"Update: the package of {plan.Version} is checked");
+                Log.Info($"Update: the package of {plan.Version} is checked, {files.Count} files");
                 return UpdateProblem.None;
             }
         }
         catch (Exception ex)
         {
-            Log.Warn($"Update: the new file could not be written: {ex.GetType().Name}");
+            Log.Warn($"Update: the new files could not be written: {ex.GetType().Name}");
             problem = ex is IOException or UnauthorizedAccessException ? UpdateProblem.FolderNotWritable : UpdateProblem.NotReplaced;
         }
         finally
         {
             if (!keep)
             {
-                hold?.Dispose();
-                TryDelete(file);
+                foreach (var file in files) file.Hold.Dispose();
+                TryDeleteFolder(folder);
             }
         }
         return problem;
     }
 
+    /// <summary>One file put in place: where it went, and where the file it replaced was moved, if there was one.</summary>
+    private sealed record Step(PreparedFile File, string Target, string? Backup);
+
     /// <summary>
-    /// Puts the prepared file in place of the running one and starts it. On success the caller
-    /// exits; the new instance takes over when this process has gone. On failure the running
-    /// file has its name back and the prepared file is removed; when even that cannot be done
-    /// the answer is <see cref="UpdateProblem.NotRestored"/> and the program is on disk as NAME.old.exe.
+    /// Puts the prepared files in place of the running copy's and starts the new program. On
+    /// success the caller exits; the new instance takes over when this process has gone. On
+    /// failure every file has its place back and the prepared ones are removed; when even that
+    /// cannot be done the answer is <see cref="UpdateProblem.NotRestored"/> and what could not be
+    /// put back is in <c>ScreenShotX.previous</c>.
     /// </summary>
     /// <param name="configPath">The settings file this instance was started with (<c>--config</c>), or null.</param>
     public static UpdateProblem Commit(PreparedUpdate update, string? configPath)
     {
-        if (OwnPath is not { } own)
+        if (OwnPath is not { } own || Path.GetDirectoryName(own) is not { } folder)
         {
             update.Discard();
             return UpdateProblem.NotReplaced;
         }
-        string old = OldPath(own);
+        string backup = BackupFolder(own), root = Path.GetFullPath(folder) + Path.DirectorySeparatorChar;
+        var steps = new List<Step>(update.Files.Count);
         try
         {
             // Left by an earlier update whose clean-up did not get to it.
-            File.Delete(old);
-            File.Move(own, old);
+            if (Directory.Exists(backup)) Directory.Delete(backup, recursive: true);
+            // The program last: when it is in place, so is everything it needs.
+            foreach (var file in update.Files.OrderBy(f => f.Path == UpdatePackage.ProgramName))
+            {
+                string target = Path.GetFullPath(Path.Combine(folder, file.Path));
+                if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase)) throw new IOException("a path outside the program's folder");
+                string? moved = null;
+                if (File.Exists(target))
+                {
+                    moved = Path.Combine(backup, file.Path);
+                    Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
+                    File.Move(target, moved);
+                }
+                else Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                // Recorded before the new file moves, so that undoing puts the old one back even when that move fails.
+                steps.Add(new Step(file, target, moved));
+                File.Move(file.Staged, target);
+                // What now carries the name must be the file that was checked, and no other.
+                if (!SameFile(file.Hold, target)) throw new IOException("the file put in place is not the one that was checked");
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Log.Warn($"Update: the running file could not be renamed: {ex.GetType().Name}");
-            update.Discard();
-            return UpdateProblem.NotReplaced;
-        }
-        try
-        {
-            File.Move(update.File, own);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Log.Warn($"Update: the new file could not be put in place: {ex.GetType().Name}");
-            bool back = Restore(own, old, removeNew: File.Exists(own));
+            Log.Warn($"Update: the new files could not be put in place: {ex.GetType().Name}");
+            bool back = Undo(steps);
             update.Discard();
             return back ? UpdateProblem.NotReplaced : UpdateProblem.NotRestored;
-        }
-        // What now carries the program's name must be the file that was checked, and no other.
-        if (!SameFile(update.Hold, own))
-        {
-            Log.Warn("Update: the file put in place is not the one that was checked");
-            update.Dispose();
-            return Restore(own, old, removeNew: true) ? UpdateProblem.NotReplaced : UpdateProblem.NotRestored;
         }
 
         // The new instance says "I run" through this before it waits for us to go.
@@ -297,35 +326,44 @@ internal static unsafe class UpdateInstaller
                 // Gone already.
             }
             started?.Dispose();
-            update.Dispose();
-            if (!Restore(own, old, removeNew: true)) return UpdateProblem.NotRestored;
+            bool back = Undo(steps);
+            update.Discard();
+            if (!back) return UpdateProblem.NotRestored;
             Log.Warn("Update: the new version did not start; the previous one is back in place");
             return UpdateProblem.NotStarted;
         }
 
         started?.Dispose();
-        update.Dispose();
-        Log.Info($"Update: {update.Version} is in place and started");
+        // Only empty folders are left of the staging folder.
+        update.Discard();
+        Log.Info($"Update: {update.Version} is in place and started, {update.Files.Count} files");
         return UpdateProblem.None;
     }
 
     /// <summary>
-    /// Gives the running file its name back. Each step is tried for a while on its own, since a
+    /// Undoes the steps of <see cref="Commit"/> in reverse: each new file goes back to the staging
+    /// folder, each old one back to its place. Each move is tried for a while on its own, since a
     /// file that was running a moment ago, or that a virus scanner is reading, is busy for a moment.
     /// </summary>
-    /// <returns>False when the program is still on disk as NAME.old.exe and not under its own name.</returns>
-    private static bool Restore(string own, string old, bool removeNew)
+    /// <returns>False when an old file could not be put back; it is still in <c>ScreenShotX.previous</c>.</returns>
+    private static bool Undo(List<Step> steps)
     {
-        if (removeNew)
+        bool all = true;
+        for (int i = steps.Count - 1; i >= 0; i--)
         {
-            // A file that was just running may not be deletable yet; it can be renamed out of the way.
-            string failed = FailedPath(own);
-            if (Retry(() => File.Move(own, failed))) TryDelete(failed);
-            else Retry(() => File.Delete(own));
+            var (file, target, moved) = steps[i];
+            if (File.Exists(target) && SameFile(file.Hold, target))
+            {
+                // A file that was just running may not be deletable yet; it can be renamed out of the way.
+                if (!Retry(() => File.Move(target, file.Staged))) Retry(() => File.Delete(target));
+            }
+            if (moved is not null && !Retry(() => File.Move(moved, target)))
+            {
+                Log.Warn("Update: a previous file could not be put back: " + file.Path);
+                all = false;
+            }
         }
-        if (Retry(() => File.Move(old, own))) return true;
-        Log.Warn("Update: the previous file could not be put back; it is beside the program as " + Path.GetFileName(old));
-        return false;
+        return all;
     }
 
     private static bool Retry(Action step)
@@ -347,7 +385,9 @@ internal static unsafe class UpdateInstaller
 
     /// <summary>
     /// Removes what an update that was interrupted (the app was ended in the middle) left in the
-    /// program's folder. Only one instance runs, so at its start any such file is stale.
+    /// program's folder: staging folders, and the temporary files of the single-file updater
+    /// before it. Only one instance runs, so at its start any such thing is stale. The folder of
+    /// previous files is left alone: after a failed update it may hold the only copy of one.
     /// </summary>
     public static void Sweep()
     {
@@ -355,6 +395,8 @@ internal static unsafe class UpdateInstaller
         {
             if (OwnPath is not { } own || Path.GetDirectoryName(own) is not { } folder) return;
             string name = Path.GetFileName(own), stem = Path.GetFileNameWithoutExtension(own);
+            foreach (string staging in Directory.EnumerateDirectories(folder, stem + ".update-*"))
+                TryDeleteFolder(staging);
             foreach (string pattern in new[] { name + ".update-*.tmp", stem + ".failed-*.tmp" })
                 foreach (string file in Directory.EnumerateFiles(folder, pattern))
                     TryDelete(file);
@@ -362,6 +404,18 @@ internal static unsafe class UpdateInstaller
         catch (Exception)
         {
             // A folder that cannot be listed has nothing of ours in it.
+        }
+    }
+
+    public static void TryDeleteFolder(string folder)
+    {
+        try
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+        catch (Exception)
+        {
+            // Left behind; it is removed the next time the app starts.
         }
     }
 
@@ -423,12 +477,25 @@ internal static unsafe class UpdateInstaller
         }
     }
 
-    /// <summary>Removes the file of the version that was running before the update.</summary>
+    /// <summary>Removes the files of the version that was running before the update, and what is left of the staging folders.</summary>
     public static void RemoveOldFile()
     {
         if (OwnPath is not { } own) return;
-        string old = OldPath(own);
-        // The file is free a moment after its process has gone.
+        string backup = BackupFolder(own);
+        // The files are free a moment after their process has gone.
+        for (int attempt = 0; attempt < 20 && Directory.Exists(backup); attempt++)
+        {
+            try
+            {
+                Directory.Delete(backup, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(100);
+            }
+        }
+        // An update from the single-file version leaves its program file under this name.
+        string old = Path.ChangeExtension(own, ".old.exe");
         for (int attempt = 0; attempt < 20 && File.Exists(old); attempt++)
         {
             try
@@ -440,7 +507,8 @@ internal static unsafe class UpdateInstaller
                 Thread.Sleep(100);
             }
         }
-        Log.Info(File.Exists(old) ? "Update: the previous version's file could not be removed yet" : $"Updated to {Updater.Version}");
+        Sweep();
+        Log.Info(Directory.Exists(backup) || File.Exists(old) ? "Update: the previous version's files could not be removed yet" : $"Updated to {Updater.Version}");
     }
 
     // ---- Checks that need the system ----

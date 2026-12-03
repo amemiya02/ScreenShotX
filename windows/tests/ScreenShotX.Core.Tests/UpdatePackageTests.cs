@@ -465,6 +465,92 @@ public class ZipReaderTests
                 Assert.Null(ZipReader.Extract(zip.AsSpan(0, length), Program, 1 << 16, out _));
         }
     }
+
+    private static byte[] ProgramBytes(int seed) => Bytes(5000, seed, true);
+
+    [Fact]
+    public void EveryFileOfAPackageIsTakenWithItsFolders()
+    {
+        byte[] program = ProgramBytes(1), library = Bytes(3000, 2, false), text = Bytes(800, 3, true);
+        byte[] zip = RealZip(CompressionLevel.Optimal, (Program, program), ("Microsoft.UI.Xaml.dll", library),
+            ("zh-CN/Microsoft.ui.xaml.dll.mui", text), ("Microsoft.UI.Xaml/Assets/map.html", text), ("LICENSE", text));
+        var files = UpdatePackage.ExtractFiles(zip, out var problem);
+        Assert.Equal(UpdateProblem.None, problem);
+        Assert.NotNull(files);
+        Assert.Equal(["ScreenShotX.exe", "Microsoft.UI.Xaml.dll", "zh-CN/Microsoft.ui.xaml.dll.mui", "Microsoft.UI.Xaml/Assets/map.html", "LICENSE"], files.Select(f => f.Path));
+        Assert.Equal(program, files[0].Data);
+        Assert.Equal(library, files[1].Data);
+        Assert.Equal(text, files[2].Data);
+
+        // Folder entries, as some tools write them, are no files of their own.
+        var withFolders = new Handmade().Add("zh-CN/", []).Add(Program, program).Add("zh-CN/a.mui", text).Build();
+        Assert.Equal(["ScreenShotX.exe", "zh-CN/a.mui"], UpdatePackage.ExtractFiles(withFolders, out _)!.Select(f => f.Path));
+    }
+
+    [Theory]
+    [InlineData("../evil.dll")]
+    [InlineData("..")]
+    [InlineData("a/../../evil.dll")]
+    [InlineData("a/./b.dll")]
+    [InlineData("/evil.dll")]
+    [InlineData(@"\\server\share\evil.dll")]
+    [InlineData(@"..\evil.dll")]
+    [InlineData("C:/Windows/evil.dll")]
+    [InlineData("C:evil.dll")]
+    [InlineData("evil.dll:stream")]
+    [InlineData("a//b.dll")]
+    [InlineData("evil.dll.")]
+    [InlineData(".hidden")]
+    [InlineData("NUL")]
+    [InlineData("con.txt")]
+    [InlineData("sub/COM1.dll")]
+    [InlineData("a b.dll")]
+    [InlineData("a/b/c/d/e.dll")]
+    [InlineData("evil*.dll")]
+    public void APackageWithAnUnsafeNameIsRefusedWhole(string name)
+    {
+        Assert.False(UpdatePackage.IsSafeName(name));
+        byte[] zip = new Handmade().Add(Program, ProgramBytes(1)).Add(name, Bytes(100, 2, true)).Build();
+        Assert.Null(UpdatePackage.ExtractFiles(zip, out var problem));
+        Assert.Equal(UpdateProblem.UnsafeName, problem);
+    }
+
+    [Fact]
+    public void PlainNamesAreSafe()
+    {
+        foreach (string name in new[] { "ScreenShotX.exe", "LICENSE", "zh-CN/Microsoft.ui.xaml.dll.mui", "Microsoft.UI.Xaml/Assets/NoiseAsset_256x256_PNG.png", "a/b/c/d.dll", "console.dll", "CONFIG" })
+            Assert.True(UpdatePackage.IsSafeName(name), name);
+    }
+
+    [Fact]
+    public void NamesThatAreTheSameFileOnWindowsAreRefused()
+    {
+        byte[] program = ProgramBytes(1), other = Bytes(100, 2, true);
+        foreach (var second in new[] { "screenshotx.exe", "LICENSE" })
+        {
+            byte[] zip = new Handmade().Add(Program, program).Add("LICENSE", other).Add(second, other).Build();
+            Assert.Null(UpdatePackage.ExtractFiles(zip, out var problem));
+            Assert.Equal(UpdateProblem.NotAPackage, problem);
+        }
+        // A file where another file needs a folder.
+        byte[] clash = new Handmade().Add(Program, program).Add("zh-CN", other).Add("zh-CN/a.mui", other).Build();
+        Assert.Null(UpdatePackage.ExtractFiles(clash, out var clashed));
+        Assert.Equal(UpdateProblem.NotAPackage, clashed);
+    }
+
+    [Fact]
+    public void APackageWithoutTheProgramAtItsTopOrWithADamagedFileIsRefused()
+    {
+        byte[] program = ProgramBytes(1), other = Bytes(100, 2, true);
+        Assert.Null(UpdatePackage.ExtractFiles(new Handmade().Add("bin/ScreenShotX.exe", program).Add("LICENSE", other).Build(), out var problem));
+        Assert.Equal(UpdateProblem.NoProgram, problem);
+        Assert.Null(UpdatePackage.ExtractFiles(new Handmade().Add(Program, Encoding.ASCII.GetBytes(new string('x', 5000))).Build(), out problem));
+        Assert.Equal(UpdateProblem.WrongProgram, problem);
+        Assert.Null(UpdatePackage.ExtractFiles(new Handmade().Add(Program, program).Add("a.dll", other, crc: 1).Build(), out problem));
+        Assert.Equal(UpdateProblem.Damaged, problem);
+        Assert.Null(UpdatePackage.ExtractFiles([1, 2, 3], out problem));
+        Assert.Equal(UpdateProblem.NotAPackage, problem);
+    }
 }
 
 public class InflaterTests

@@ -55,6 +55,8 @@ public enum UpdateProblem
     NotAPackage,
     /// <summary>The archive does not hold exactly one <c>ScreenShotX.exe</c>.</summary>
     NoProgram,
+    /// <summary>The archive names a file that is not a plain path below the program's folder.</summary>
+    UnsafeName,
     /// <summary>The program inside the archive is damaged.</summary>
     Damaged,
     /// <summary>The file inside the archive is not this program.</summary>
@@ -87,11 +89,22 @@ public static class UpdatePackage
     /// <summary>Every package of the project is served from below this address.</summary>
     public const string DownloadPrefix = UpdateCheck.ReleasesPage + "/download/";
 
-    /// <summary>The package is a few megabytes; a download beyond this is given up.</summary>
-    public const int MaxPackageBytes = 64 * 1024 * 1024;
+    /// <summary>The package is a few dozen megabytes; a download beyond this is given up.</summary>
+    public const int MaxPackageBytes = 160 * 1024 * 1024;
 
     /// <summary>The largest program file that is unpacked.</summary>
     public const int MaxProgramBytes = 128 * 1024 * 1024;
+
+    /// <summary>The most files a package may hold, and the most bytes they may unpack to together.</summary>
+    public const int MaxFiles = 400;
+    public const long MaxUnpackedBytes = 512L * 1024 * 1024;
+
+    /// <summary>How deep below the program's folder a file of the package may lie, and how long its name may be.</summary>
+    private const int MaxDepth = 4, MaxNameLength = 160;
+
+    // Names Windows gives to devices, in any folder and with any extension.
+    private static readonly string[] DeviceNames = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
 
     /// <summary>How many times the download may be sent on to another address.</summary>
     public const int MaxRedirects = 5;
@@ -205,6 +218,89 @@ public static class UpdatePackage
     }
 
     /// <summary>
+    /// Whether an entry's name in the archive is a plain relative path below the program's folder:
+    /// parts separated by "/", each of letters, digits, '.', '-' and '_', starting with a letter or
+    /// digit and not ending with a dot, no device name, at most <see cref="MaxDepth"/> deep. Nothing
+    /// that could leave the folder (no "..", no drive, no root, no backslash, no colon) passes.
+    /// </summary>
+    public static bool IsSafeName(string name)
+    {
+        if (name.Length is 0 or > MaxNameLength) return false;
+        string[] parts = name.Split('/');
+        if (parts.Length > MaxDepth) return false;
+        foreach (string part in parts)
+        {
+            if (part.Length == 0 || !char.IsAsciiLetterOrDigit(part[0]) || part[^1] == '.') return false;
+            foreach (char c in part)
+                if (!(char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_')) return false;
+            string stem = part.Split('.')[0];
+            if (DeviceNames.Contains(stem, StringComparer.OrdinalIgnoreCase)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Every file of a package whose digest has been checked, with its relative path ("/" between
+    /// folders). The whole set is refused when any name is not <see cref="IsSafeName">safe</see>,
+    /// two names are the same file on Windows (case does not count), an entry is damaged, the
+    /// set is larger than <see cref="MaxFiles"/> files or <see cref="MaxUnpackedBytes"/>, or the
+    /// program is not at its top. Folder entries (names ending in "/") are skipped.
+    /// </summary>
+    public static List<(string Path, byte[] Data)>? ExtractFiles(ReadOnlySpan<byte> package, out UpdateProblem problem)
+    {
+        problem = UpdateProblem.NotAPackage;
+        if (ZipReader.Names(package) is not { } names) return null;
+        // First the names, all of them: nothing is unpacked from an archive that is refused.
+        var paths = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string entry in names)
+        {
+            bool folder = entry.EndsWith('/');
+            string name = folder ? entry[..^1] : entry;
+            if (!IsSafeName(name))
+            {
+                problem = UpdateProblem.UnsafeName;
+                return null;
+            }
+            if (folder) folders.Add(name);
+            // Two names for the same file: which one would count is anyone's guess.
+            else if (!seen.Add(name) || paths.Count >= MaxFiles) return null;
+            else paths.Add(name);
+        }
+        // A file and a folder of the same name cannot both be put in place.
+        foreach (string path in paths)
+        {
+            if (folders.Contains(path)) return null;
+            for (int slash = path.IndexOf('/'); slash > 0; slash = path.IndexOf('/', slash + 1))
+                if (seen.Contains(path[..slash])) return null;
+        }
+        if (!paths.Contains(ProgramName))
+        {
+            problem = UpdateProblem.NoProgram;
+            return null;
+        }
+
+        var files = new List<(string, byte[])>(paths.Count);
+        long total = 0;
+        foreach (string path in paths)
+        {
+            byte[]? data = path == ProgramName ? ExtractProgram(package, out problem) : ZipReader.Extract(package, path, MaxProgramBytes, out problem);
+            // An empty file is one ZipReader does not hand out; a package has none.
+            if (data is null) return null;
+            total += data.Length;
+            if (total > MaxUnpackedBytes)
+            {
+                problem = UpdateProblem.TooLarge;
+                return null;
+            }
+            files.Add((path, data));
+        }
+        problem = UpdateProblem.None;
+        return files;
+    }
+
+    /// <summary>
     /// Whether a program file carries a code signature (a certificate table in its header).
     /// </summary>
     /// <param name="start">The beginning of the file; the first 4096 bytes are plenty.</param>
@@ -241,24 +337,7 @@ public static class ZipReader
     public static byte[]? Extract(ReadOnlySpan<byte> zip, string name, int maxSize, out UpdateProblem problem)
     {
         problem = UpdateProblem.NotAPackage;
-
-        // The end record is the last thing in the file; only its comment can follow it.
-        long end = -1;
-        for (long i = zip.Length - EndSize; i >= Math.Max(0, zip.Length - EndSize - 0xFFFF); i--)
-        {
-            if (U32(zip, i) == EndSignature && U16(zip, i + 20) == zip.Length - EndSize - i)
-            {
-                end = i;
-                break;
-            }
-        }
-        if (end < 0) return null;
-        if (U16(zip, end + 4) != 0 || U16(zip, end + 6) != 0) return null;
-        int entries = U16(zip, end + 10);
-        if (U16(zip, end + 8) != entries || entries == 0xFFFF) return null;
-        long directorySize = U32(zip, end + 12), directory = U32(zip, end + 16);
-        // The directory ends where the end record begins: nothing is hidden between them.
-        if (directorySize == 0xFFFFFFFF || directory == 0xFFFFFFFF || directory + directorySize != end) return null;
+        if (!FindDirectory(zip, out long end, out long directory, out int entries)) return null;
 
         long found = -1, at = directory;
         for (int i = 0; i < entries; i++)
@@ -323,6 +402,59 @@ public static class ZipReader
 
         problem = UpdateProblem.None;
         return result;
+    }
+
+    /// <summary>
+    /// The names of all entries, in the archive's order, as ASCII text. Null when the archive is not
+    /// one this reader takes, or a name holds anything but printable ASCII.
+    /// </summary>
+    public static List<string>? Names(ReadOnlySpan<byte> zip)
+    {
+        if (!FindDirectory(zip, out long end, out long directory, out int entries)) return null;
+        var names = new List<string>(entries);
+        long at = directory;
+        for (int i = 0; i < entries; i++)
+        {
+            if (at + DirectorySize > end || U32(zip, at) != DirectorySignature) return null;
+            int nameLength = U16(zip, at + 28);
+            long next = at + DirectorySize + nameLength + U16(zip, at + 30) + U16(zip, at + 32);
+            if (next > end) return null;
+            var bytes = zip.Slice((int)at + DirectorySize, nameLength);
+            var chars = new char[nameLength];
+            for (int c = 0; c < nameLength; c++)
+            {
+                if (bytes[c] is < 0x20 or >= 0x7F) return null;
+                chars[c] = (char)bytes[c];
+            }
+            names.Add(new string(chars));
+            at = next;
+        }
+        return at == end ? names : null;
+    }
+
+    /// <summary>Finds the end record and the central directory it points to; every number is checked against the data.</summary>
+    private static bool FindDirectory(ReadOnlySpan<byte> zip, out long end, out long directory, out int entries)
+    {
+        directory = -1;
+        entries = 0;
+        // The end record is the last thing in the file; only its comment can follow it.
+        end = -1;
+        for (long i = zip.Length - EndSize; i >= Math.Max(0, zip.Length - EndSize - 0xFFFF); i--)
+        {
+            if (U32(zip, i) == EndSignature && U16(zip, i + 20) == zip.Length - EndSize - i)
+            {
+                end = i;
+                break;
+            }
+        }
+        if (end < 0) return false;
+        if (U16(zip, end + 4) != 0 || U16(zip, end + 6) != 0) return false;
+        entries = U16(zip, end + 10);
+        if (U16(zip, end + 8) != entries || entries == 0xFFFF) return false;
+        long directorySize = U32(zip, end + 12);
+        directory = U32(zip, end + 16);
+        // The directory ends where the end record begins: nothing is hidden between them.
+        return directorySize != 0xFFFFFFFF && directory != 0xFFFFFFFF && directory + directorySize == end;
     }
 
     private static bool IsName(ReadOnlySpan<byte> bytes, string name)

@@ -22,6 +22,40 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
+  <!--
+    The ordinary windows (preferences, dialogs) are WinUI 3, unpackaged and self-contained: the
+    Windows App SDK files are published next to the exe, nothing is installed on the machine.
+    WinUI is loaded the first time such a window opens (Fluent/XamlHost.cs), never at startup,
+    so every automatic initializer of the SDK is off and the program keeps its own Main.
+  -->
+  <PropertyGroup>
+    <UseWinUI>true</UseWinUI>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <WindowsAppSdkAutoInitialize>false</WindowsAppSdkAutoInitialize>
+    <WindowsAppSdkBootstrapInitialize>false</WindowsAppSdkBootstrapInitialize>
+    <WindowsAppSdkUndockedRegFreeWinRTInitialize>false</WindowsAppSdkUndockedRegFreeWinRTInitialize>
+    <WindowsAppSdkDeploymentManagerInitialize>false</WindowsAppSdkDeploymentManagerInitialize>
+    <WindowsAppSdkCompatibilityInitialize>false</WindowsAppSdkCompatibilityInitialize>
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <!--
+      CsWinRT1032 flags every collection expression typed as a read-only interface, in case it is
+      handed to WinRT. Only the code under Fluent/ talks to WinRT, and it passes concrete types;
+      the capture, pin and self-test code it flags never reaches WinRT.
+    -->
+    <NoWarn>$(NoWarn);CsWinRT1032</NoWarn>
+  </PropertyGroup>
+
+  <!--
+    The application object must be the ApplicationDefinition: only then does it get the XAML type
+    information, without which not even the Fluent control resources can be read.
+  -->
+  <ItemGroup>
+    <Page Remove="Fluent\FluentApp.xaml" />
+    <ApplicationDefinition Include="Fluent\FluentApp.xaml" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\ScreenShotX.Core\ScreenShotX.Core.csproj" />
   </ItemGroup>
@@ -31,6 +65,8 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
+    <!-- WinUI and what it needs only; the metapackage would bring the AI, ML, search and widget runtimes. -->
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.0" />
   </ItemGroup>
 
 </Project>

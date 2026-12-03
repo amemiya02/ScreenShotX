@@ -1,5 +1,7 @@
-# Builds the release package for Windows: publishes the app and puts ScreenShotX.exe and LICENSE
-# into ScreenShotX-<version>-windows-x64.zip, the name the update check looks for (spec 06 §6.7).
+# Builds the release package for Windows: publishes the app and puts ScreenShotX.exe, the Windows
+# App SDK files it loads for its ordinary windows, and LICENSE into
+# ScreenShotX-<version>-windows-x64.zip, the name the update check looks for (spec 06 §6.7).
+# Unpacked into one folder, the files are the program; nothing is installed on the machine.
 #
 #   pwsh windows/tools/package.ps1 -Out <directory outside the repo>
 #
@@ -36,12 +38,39 @@ if ($built.FileVersion -ne $expected -or $built.ProductName -ne 'ScreenShotX') {
     throw "The built program says '$($built.ProductName)' $($built.FileVersion), expected ScreenShotX $expected."
 }
 
-# Exactly these two files, at the top of the archive.
-Copy-Item $exe, (Join-Path $root 'LICENSE') $stage
-Compress-Archive -Path (Join-Path $stage 'ScreenShotX.exe'), (Join-Path $stage 'LICENSE') -DestinationPath $zip -CompressionLevel Optimal
+# What is published but not needed: debugging symbols, metadata only a compiler reads, and the
+# parts of the Windows App SDK the app does not use (WebView2, restart and push-notification
+# helpers, background tasks). Of the per-language folders only those of the interface's
+# languages stay; the Microsoft.UI.Xaml folder holds assets the controls load.
+$dropFiles = '*.pdb', '*.winmd', 'Microsoft.Web.WebView2.Core.dll', 'WebView2Loader.dll', 'RestartAgent.exe',
+    'PushNotificationsLongRunningTask.ProxyStub.dll', 'Microsoft.Windows.ApplicationModel.Background.UniversalBGTask.dll'
+$keepFolders = 'Microsoft.UI.Xaml', 'en-us', 'zh-CN'
+foreach ($file in Get-ChildItem $publish -File) {
+    if (-not ($dropFiles | Where-Object { $file.Name -like $_ })) { Copy-Item $file.FullName $stage }
+}
+foreach ($folder in $keepFolders) {
+    $from = Join-Path $publish $folder
+    if (-not (Test-Path $from)) { throw "The published app has no $folder folder." }
+    Copy-Item $from (Join-Path $stage $folder) -Recurse
+}
+Copy-Item (Join-Path $root 'LICENSE') $stage
+
+# The app takes only plain names (letters, digits, '.', '-', '_') at most four levels deep, and no
+# empty files: check here what it would refuse later.
+$files = Get-ChildItem $stage -Recurse -File
+foreach ($file in $files) {
+    $name = [IO.Path]::GetRelativePath($stage, $file.FullName).Replace([IO.Path]::DirectorySeparatorChar, '/')
+    if ($name -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*){0,3}$' -or $name.EndsWith('.')) { throw "The file name '$name' would be refused by the app." }
+    if ($file.Length -eq 0) { throw "The file '$name' is empty; the app refuses empty entries." }
+}
+
+# Entry names with "/" between folders, as the zip format has them.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
+$unpacked = ($files | Measure-Object Length -Sum).Sum
 Remove-Item $stage -Recurse -Force
 
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 "Package: $zip"
-"Size:    $((Get-Item $zip).Length) bytes"
+"Size:    $((Get-Item $zip).Length) bytes, $($files.Count) files, $unpacked bytes unpacked"
 "SHA-256: $hash"

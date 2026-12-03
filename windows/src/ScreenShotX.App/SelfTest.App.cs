@@ -63,7 +63,10 @@ internal static unsafe partial class SelfTest
     /// <summary>A picture of one window, for looking at its layout.</summary>
     private static void SaveWindow(string path, HWND window)
     {
-        if (!PInvoke.GetWindowRect(window, out var r)) return;
+        // The visible frame, without the invisible borders that GetWindowRect includes.
+        RECT r;
+        if (PInvoke.DwmGetWindowAttribute(window, global::Windows.Win32.Graphics.Dwm.DWMWINDOWATTRIBUTE.DWMWA_EXTENDED_FRAME_BOUNDS, &r, (uint)sizeof(RECT)).Failed
+            && !PInvoke.GetWindowRect(window, out r)) return;
         var area = RectI.FromEdges(r.left, r.top, r.right, r.bottom).Intersect(Monitors.VirtualBounds(Monitors.Enumerate()));
         if (!area.IsEmpty) SaveScreen(path, area, out _);
     }
@@ -99,6 +102,18 @@ internal static unsafe partial class SelfTest
             }
         }
         Check("preferences: seven pages, each showing only its own rows", window.PageCount == 7 && pagesExclusive, $"{window.PageCount} pages, {window.RowCount} rows");
+
+        // The same pages in the dark theme, for looking at; then back to the system's theme.
+        window.Theme = Microsoft.UI.Xaml.ElementTheme.Dark;
+        for (int page = 0; page < window.PageCount; page++)
+        {
+            window.SelectPage(page);
+            Pump(150);
+            SaveWindow(Path.Combine(directory, $"preferences-{page + 1}-dark.png"), window.Handle);
+        }
+        window.Theme = Microsoft.UI.Xaml.ElementTheme.Default;
+        window.SelectPage(0);
+        Pump(50);
         Check("preferences: every row is bound to a setting this build knows", unbound.Count == 0 && keys.Count >= 30 && keys.Distinct().Count() == keys.Count,
             unbound.Count > 0 ? string.Join(", ", unbound) : $"{keys.Count} settings");
 
@@ -106,8 +121,8 @@ internal static unsafe partial class SelfTest
         var wrong = new List<string>();
         foreach (string key in keys)
         {
+            // Shortcuts with the Windows key ("Meta+Shift+F8" here) are shown like any other.
             string expected = AppSettings.Current.Value(key) is { } value ? (value.GetValueKind() == System.Text.Json.JsonValueKind.String ? value.GetValue<string>() : value.ToJsonString()) : "?";
-            if (key == "hotkeys.togglePins") expected = "";
             if (window.Shown(key) != expected) wrong.Add($"{key}: {window.Shown(key)} instead of {expected}");
         }
         Check("preferences: every control shows the value in effect", wrong.Count == 0, string.Join("; ", wrong));

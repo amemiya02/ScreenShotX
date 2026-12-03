@@ -54,12 +54,13 @@ internal static partial class Strings
         UpdateProblem.DigestMismatch => "下载的文件与发布页列出的校验值不一致。",
         UpdateProblem.NotAPackage => "下载的文件不是可识别的安装包。",
         UpdateProblem.NoProgram => "安装包中没有（唯一的）ScreenShotX.exe。",
-        UpdateProblem.Damaged => "安装包中的程序文件已损坏。",
+        UpdateProblem.UnsafeName => "安装包中有文件名不安全的文件（可能指向程序文件夹之外），已拒绝整个安装包。",
+        UpdateProblem.Damaged => "安装包中的文件已损坏。",
         UpdateProblem.WrongProgram => "安装包中的文件不是 ScreenShotX。",
         UpdateProblem.WrongVersion => "安装包中的程序不是所发布的版本。",
-        UpdateProblem.NotReplaced => "无法替换程序文件，原文件已恢复。",
-        UpdateProblem.NotStarted => "新版本未能启动，原文件已恢复。",
-        UpdateProblem.NotRestored => "更新失败，而且原来的程序文件没能恢复原名：它现在在程序文件夹中，名为 ScreenShotX.old.exe。请退出 ScreenShotX 后把它改回 ScreenShotX.exe。",
+        UpdateProblem.NotReplaced => "无法替换程序文件，原文件均已恢复。",
+        UpdateProblem.NotStarted => "新版本未能启动，原文件均已恢复。",
+        UpdateProblem.NotRestored => "更新失败，而且有些原来的文件没能放回原处：它们在程序文件夹下的 ScreenShotX.previous 文件夹中。请退出 ScreenShotX 后把其中的文件移回程序文件夹（保留其子文件夹结构）。",
         _ => "",
     };
     public const string UpdateUpToDate = "当前版本 {1} 已是最新版本。";
@@ -93,8 +94,10 @@ internal static partial class Strings
     public const string PageUpdates = "更新";
 
     // Preferences: general
-    public const string SettingsAutostartAdmin = "以管理员身份启动（更改时需要确认权限）";
-    public const string SettingsAutoBackup = "自动备份贴图，下次启动时恢复（重启后生效）";
+    public const string SettingsAutostartAdmin = "以管理员身份启动";
+    public const string SettingsAutostartAdminHint = "更改时 Windows 会请求管理员权限；以管理员身份运行的程序前台时，全局快捷键也能响应。";
+    public const string SettingsAutoBackup = "自动备份贴图";
+    public const string SettingsAutoBackupHint = "退出时保存贴图，下次启动时恢复。更改在重新启动后生效。";
     public const string SettingsConfigFile = "配置文件";
     public const string SettingsOpenFolder = "打开配置文件夹";
     public const string SettingsOpenLog = "打开日志文件";
@@ -138,11 +141,12 @@ internal static partial class Strings
     public const string SettingsOpacityRange = "新贴图的不透明度（10–100 %）";
 
     // Preferences: hotkeys
-    public const string SettingsHotkeyHint = "点击输入框后按下新的组合键；按 Backspace 清除。含 Win 键的组合请在配置文件中填写。";
+    public const string SettingsHotkeyHint = "点击铅笔按钮后按下新的组合键，可以包含 Ctrl、Alt、Shift 和 Win 键。";
 
     // Preferences: hot corners
     public const string SettingsCornersEnabled = "鼠标停在屏幕角落时执行命令";
-    public const string SettingsCornerHint = "每个角落填一条命令（与命令行相同，不含程序名），留空表示不使用。例如：toggle-pins、capture、capture --screen -o clipboard、pin。鼠标在角落停留约半秒且未按下按键时执行一次。";
+    public const string SettingsCornerHint = "每个角落填一条命令（与命令行相同，不含程序名），留空表示不使用。鼠标在角落停留约半秒且未按下按键时执行一次。";
+    public const string SettingsCornerPlaceholder = "例如 toggle-pins 或 capture --screen";
     // {0} corner, {1} what is wrong
     public const string SettingsCornerInvalid = "{0}的命令无法识别：\n{1}";
 

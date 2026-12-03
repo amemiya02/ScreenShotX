@@ -75,7 +75,8 @@ internal static partial class Strings
     public const string SettingsBlockWinKey = "截屏时屏蔽单独按下的 Win 键";
     public const string SettingsExcludeProcesses = "不检测窗口的程序";
     public const string SettingsConservativeProcesses = "只检测子窗口的程序";
-    public const string SettingsCaptureListsHint = "颜色格式可填 rgb、hex、hsv、hsl、hsi；程序填文件名，如 app.exe。多项用逗号分隔。";
+    public const string SettingsColorFormatsHint = "可填 rgb、hex、hsv、hsl、hsi，多项用逗号分隔。";
+    public const string SettingsProcessListHint = "填程序的文件名，如 app.exe；多项用逗号分隔。";
 
     // The key hints (spec 01 §1.4): keys on the left, what they do on the right.
     public static readonly (string Keys, string Text)[] TipsNoRegion =

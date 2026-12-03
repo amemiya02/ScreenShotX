@@ -109,6 +109,18 @@ internal sealed unsafe class AppHost : Win32Window
         // The quiet update check, a little after the start and then whenever a day has passed (spec 06 §6.7).
         PInvoke.SetTimer(Handle, UpdateTimer, FirstUpdateCheckDelay, null);
 
+        // While a shortcut field records keys, the keys must reach it and not start a capture.
+        Fluent.HotkeyBox.Suspend = suspend =>
+        {
+            if (!suspend)
+            {
+                ApplyHotkeys(reportFailures: false);
+                return;
+            }
+            foreach (int id in _registeredHotkeys) PInvoke.UnregisterHotKey(Handle, id);
+            _registeredHotkeys.Clear();
+        };
+
         // Hand edits to the settings file take effect without a restart.
         HWND handle = Handle;
         AppSettings.Watch(() => PInvoke.PostMessage(handle, SettingsTouchedMessage, default, default));
@@ -118,11 +130,14 @@ internal sealed unsafe class AppHost : Win32Window
     {
         while (PInvoke.GetMessage(out var msg, default, 0, 0).Value > 0)
         {
-            // Tab, Enter and Esc in the preferences and custom capture windows work the way they do in any dialog.
+            // Keyboard navigation and accelerators of the WinUI windows, once WinUI is loaded.
+            if (Fluent.XamlHost.PreTranslate(&msg)) continue;
+            // Tab, Enter and Esc in the custom capture window work the way they do in any dialog.
             if (FormWindow.HandleDialogMessage(&msg)) continue;
             PInvoke.TranslateMessage(in msg);
             PInvoke.DispatchMessage(in msg);
         }
+        Fluent.XamlHost.Shutdown();
         return 0;
     }
 

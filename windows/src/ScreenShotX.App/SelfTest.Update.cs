@@ -23,6 +23,7 @@ internal static unsafe partial class SelfTest
     /// </summary>
     private const string CopyMarker = "ScreenShotX.selftest-copy";
     private const string PretendVersion = "0.0.1";
+    private const string LibraryName = "Library.dll";
     private const string ApiUrl = "https://" + UpdateCheck.Host + UpdateCheck.Path;
     private const string StoreUrl = "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=abc%2Fdef&sp=r";
 
@@ -258,7 +259,15 @@ internal static unsafe partial class SelfTest
         // The next version: this program with a few bytes added at the end, so the two can be told apart.
         byte[] next = [.. program, .. "\nScreenShotX self-test: the next version"u8];
         byte[] license = "A license text.\n"u8.ToArray();
-        byte[] good = MakeZip(("LICENSE", license, false), (UpdatePackage.ProgramName, next, true));
+        // The program comes with files of its own, in folders too; one of them replaces a file the copy has.
+        byte[] oldLibrary = "the library of this version"u8.ToArray(), newLibrary = "the library of the next version"u8.ToArray();
+        byte[] strings = "localized strings"u8.ToArray(), asset = "an asset"u8.ToArray();
+        (string, byte[], bool)[] nextFiles =
+        [
+            ("LICENSE", license, false), (LibraryName, newLibrary, true), ("zh-CN/Library.dll.mui", strings, true),
+            ("Library/Assets/asset.txt", asset, false), (UpdatePackage.ProgramName, next, true),
+        ];
+        byte[] good = MakeZip(nextFiles);
 
         CaseResult Run(string name, string release, byte[] package, string? digestOf = null, string sendOnTo = StoreUrl, bool oversize = false, int captureOpen = 0, bool lockFolder = false)
         {
@@ -266,7 +275,9 @@ internal static unsafe partial class SelfTest
             Directory.CreateDirectory(folder);
             Directory.CreateDirectory(fixture);
             string exe = Path.Combine(folder, UpdatePackage.ProgramName);
+            // The program alone runs: what WinUI needs is loaded only when an ordinary window opens.
             File.Copy(own, exe);
+            File.WriteAllBytes(Path.Combine(folder, LibraryName), oldLibrary);
             File.WriteAllText(Path.Combine(folder, CopyMarker), "");
 
             string asset = ReleaseInfo.PackageName(release, ReleaseInfo.WindowsPlatform);
@@ -305,15 +316,16 @@ internal static unsafe partial class SelfTest
                 if (lockFolder) Acl(folder, "/remove:d", "*S-1-1-0");
             }
             string result = Path.Combine(output, "result.txt");
-            return new CaseResult(exit, File.Exists(result) ? File.ReadAllText(result) : "no result", File.ReadAllBytes(exe).AsSpan().SequenceEqual(program),
-                [.. Directory.GetFileSystemEntries(folder).Select(f => Path.GetFileName(f)!).Where(f => f != CopyMarker).Order()]);
+            bool untouched = File.ReadAllBytes(exe).AsSpan().SequenceEqual(program) && File.ReadAllBytes(Path.Combine(folder, LibraryName)).AsSpan().SequenceEqual(oldLibrary);
+            return new CaseResult(exit, File.Exists(result) ? File.ReadAllText(result) : "no result", untouched,
+                [.. Directory.GetFileSystemEntries(folder).Select(f => Path.GetFileName(f)!).Where(f => f != CopyMarker).Order(StringComparer.Ordinal)]);
         }
 
         // Every way it must not install: the running copy is as it was, nothing is left beside it, and the user is told why.
         void Refused(string what, CaseResult result, UpdateProblem problem, params string[] requests)
         {
             Check($"update install: {what} leaves the running copy untouched, with a message",
-                result.Exit == 1 && result.Untouched && result.Files is [UpdatePackage.ProgramName] && result.Text.Contains("quit: False")
+                result.Exit == 1 && result.Untouched && result.Files is [LibraryName, UpdatePackage.ProgramName] && result.Text.Contains("quit: False")
                 && result.Text.Contains("shown: ") && result.Text.Contains(Strings.UpdateProblemText(problem)) && result.Requests.SequenceEqual(requests),
                 result.Summary);
         }
@@ -325,6 +337,15 @@ internal static unsafe partial class SelfTest
             UpdateProblem.WrongVersion, ApiUrl, Address("9.9.9"), StoreUrl);
         Refused("a package without the program at its top", Run("noexe", version, MakeZip(("LICENSE", license, false), ("bin/ScreenShotX.exe", next, true), ("screenshotx.exe", next, false))),
             UpdateProblem.NoProgram, ApiUrl, packageUrl, StoreUrl);
+        // A name that would put a file outside the program's folder: the whole package is refused, nothing is written anywhere.
+        var escaping = Run("traversal", version, MakeZip([.. nextFiles, ("../escaped.dll", asset, false)]));
+        Refused("a package with a file name that leads out of the program's folder", escaping, UpdateProblem.UnsafeName, ApiUrl, packageUrl, StoreUrl);
+        Check("update install: no file of a refused package is written anywhere",
+            !File.Exists(Path.Combine(root, "escaped.dll")) && !Directory.EnumerateFileSystemEntries(root, "escaped.dll", SearchOption.AllDirectories).Any());
+        Refused("a package with two names for the same file", Run("twice", version, MakeZip([.. nextFiles, ("library.DLL", asset, false)])),
+            UpdateProblem.NotAPackage, ApiUrl, packageUrl, StoreUrl);
+        Refused("a package with a damaged library", Run("damaged", version, MakeZip([.. nextFiles, ("Broken.dll", asset, true)], damage: "Broken.dll")),
+            UpdateProblem.Damaged, ApiUrl, packageUrl, StoreUrl);
         Refused("a package whose ScreenShotX.exe is not a program", Run("notprogram", version, MakeZip((UpdatePackage.ProgramName, Encoding.ASCII.GetBytes(new string('x', 5000)), true))),
             UpdateProblem.WrongProgram, ApiUrl, packageUrl, StoreUrl);
         Refused("a download that does not stop at the size limit", Run("oversize", version, good, oversize: true),
@@ -338,16 +359,17 @@ internal static unsafe partial class SelfTest
         Check("update install: a copy that cannot replace itself offers the download page instead",
             locked.Text.Contains($"[{Strings.UpdatePageButton}|{Strings.UpdateLaterButton}]") && !locked.Text.Contains(Strings.UpdateInstallButton), locked.Summary);
 
-        // A new version that does not start (here: built for another kind of processor): the old file gets its name back.
+        // A new version that does not start (here: built for another kind of processor): every file
+        // that was put in place is taken out again, and the library it replaced is back.
         byte[] broken = (byte[])next.Clone();
         int header = BitConverter.ToInt32(broken, 0x3C);
         (broken[header + 4], broken[header + 5]) = (0x64, 0xAA);
-        Refused("a new version that does not start", Run("notstarting", version, MakeZip((UpdatePackage.ProgramName, broken, true))),
+        Refused("a new version with its files that does not start", Run("notstarting", version, MakeZip([.. nextFiles[..^1], (UpdatePackage.ProgramName, broken, true)])),
             UpdateProblem.NotStarted, ApiUrl, packageUrl, StoreUrl);
 
         // And the way it must: the right package, with a capture open when the package is ready.
         var done = Run("install", version, good, captureOpen: 1200);
-        string folder = Path.Combine(root, "install"), exe = Path.Combine(folder, UpdatePackage.ProgramName), old = UpdateInstaller.OldPath(exe);
+        string folder = Path.Combine(root, "install"), exe = Path.Combine(folder, UpdatePackage.ProgramName), old = UpdateInstaller.BackupFolder(exe);
         bool deferred = done.Text.Split('\n').Any(l => l.StartsWith("deferred: ", StringComparison.Ordinal) && int.Parse(l["deferred: ".Length..]) >= 1);
         Check("update install: the right package is installed once the capture is closed, and the copy asks to exit",
             done.Exit == 0 && done.Text.Contains("quit: True") && deferred && !done.Text.Contains(Strings.UpdateFailedTitle) && !done.Text.Contains("error: "),
@@ -357,17 +379,21 @@ internal static unsafe partial class SelfTest
 
         // The new instance waits for the old one, removes its file and is then the running app.
         HWND app = default;
-        for (int i = 0; i < 200 && (app.IsNull || File.Exists(old)); i++)
+        for (int i = 0; i < 200 && (app.IsNull || Directory.Exists(old)); i++)
         {
             Thread.Sleep(100);
             app = PInvoke.FindWindow(AppHost.ClassName, null);
         }
         uint processId = 0;
         if (!app.IsNull) PInvoke.GetWindowThreadProcessId(app, &processId);
-        Check("update install: the new version is in place and running, and the old file is gone",
-            !app.IsNull && !File.Exists(old) && File.ReadAllBytes(exe).AsSpan().SequenceEqual(next)
-            && Directory.GetFileSystemEntries(folder).Select(Path.GetFileName).Where(f => f != CopyMarker).SequenceEqual([UpdatePackage.ProgramName]),
-            $"window {!app.IsNull}, files [{string.Join(", ", Directory.GetFileSystemEntries(folder).Select(Path.GetFileName))}]");
+        string[] installed = [.. Directory.GetFileSystemEntries(folder, "*", SearchOption.AllDirectories).Where(File.Exists)
+            .Select(f => Path.GetRelativePath(folder, f).Replace('\\', '/')).Where(f => f != CopyMarker).Order(StringComparer.Ordinal)];
+        Check("update install: every file of the new version is in place and it runs; the previous files and the staging folder are gone",
+            !app.IsNull && !Directory.Exists(old) && File.ReadAllBytes(exe).AsSpan().SequenceEqual(next)
+            && nextFiles.All(f => File.ReadAllBytes(Path.Combine(folder, f.Item1)).AsSpan().SequenceEqual(f.Item2))
+            && installed.SequenceEqual(nextFiles.Select(f => f.Item1).Order(StringComparer.Ordinal))
+            && !Directory.EnumerateDirectories(folder, "ScreenShotX.update-*").Any(),
+            $"window {!app.IsNull}, files [{string.Join(", ", installed)}]");
 
         // The pin that was open before the update is back, in the new process.
         HWND pin = default;
@@ -446,7 +472,10 @@ internal static unsafe partial class SelfTest
     /// A zip archive. "Deflated" entries are written as deflate data made of stored blocks:
     /// valid for any reader, and no compressor is needed here.
     /// </summary>
-    private static byte[] MakeZip(params (string Name, byte[] Data, bool Deflated)[] entries)
+    private static byte[] MakeZip(params (string Name, byte[] Data, bool Deflated)[] entries) => MakeZip(entries, damage: null);
+
+    /// <param name="damage">An entry whose checksum is written wrong.</param>
+    private static byte[] MakeZip((string Name, byte[] Data, bool Deflated)[] entries, string? damage)
     {
         using var file = new MemoryStream();
         using var directory = new MemoryStream();
@@ -467,7 +496,7 @@ internal static unsafe partial class SelfTest
                 }
                 packed = blocks.ToArray();
             }
-            uint offset = (uint)file.Position, checksum = Crc32.Compute(data);
+            uint offset = (uint)file.Position, checksum = Crc32.Compute(data) ^ (name == damage ? 1u : 0u);
             byte[] nameBytes = Encoding.ASCII.GetBytes(name);
             ushort method = (ushort)(deflated ? 8 : 0);
 

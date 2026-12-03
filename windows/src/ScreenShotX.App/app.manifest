@@ -19,6 +19,8 @@
     <application>
       <!-- Windows 10 / 11 -->
       <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+      <!-- WinUI content in the windows of a desktop program needs this on Windows 10. -->
+      <maxversiontested Id="10.0.26100.0"/>
     </application>
   </compatibility>
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
