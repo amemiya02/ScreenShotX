@@ -284,3 +284,10 @@ OpenProcess
 QueryFullProcessImageNameW
 ChooseFontW
 EnumChildWindows
+// The look: light or dark mode, accent colour, high contrast, animation effects
+DwmGetColorizationColor
+SystemParametersInfoW
+GetSysColor
+HIGHCONTRASTW
+ID2D1Layer
+ID2D1RoundedRectangleGeometry

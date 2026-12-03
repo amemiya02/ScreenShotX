@@ -33,6 +33,8 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
         // Letters are commands here (T, B, C, W A S D...). The text edit box is a window of its
         // own and keeps its input method.
         DisableInputMethod();
+        // The look is read now, while idle, so that the first capture does not wait for it.
+        Theme.EnsureLoaded();
         CreateTarget();
     }
 
@@ -55,8 +57,10 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
     public void Refresh(Frame frame)
     {
         UploadBitmap(frame);
-        // The mosaic was made from the old pixels.
+        // The mosaic and the blurred copies were made from the old pixels.
         ReleaseAnnotationResources();
+        ReleaseBackdrop(ref _toolbarBackdrop);
+        ReleaseBackdrop(ref _tipsBackdrop);
         Invalidate();
     }
 
@@ -65,6 +69,10 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
         EndTextInput();
         PInvoke.ShowWindow(Handle, SHOW_WINDOW_CMD.SW_HIDE);
         ReleaseBitmap();
+        // The blurred copies under the toolbar and the hints were made from this frame.
+        ReleaseBackdrop(ref _toolbarBackdrop);
+        ReleaseBackdrop(ref _tipsBackdrop);
+        _toolbarSince = _tooltipSince = 0;
         // The mosaic source belongs to this capture's frame.
         ReleaseAnnotationResources();
     }
@@ -147,7 +155,8 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
                 break;
 
             case PInvoke.WM_TIMER:
-                _session.OnTimer(this, wParam.Value);
+                if (wParam.Value == MotionTimer) OnMotionTimer();
+                else _session.OnTimer(this, wParam.Value);
                 return default;
 
             case PInvoke.WM_SYSCHAR:
@@ -213,6 +222,7 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
         {
             rt->FillRectangle(Graphics.Rect(0, 0, w, h), brush);
             _session.SizeLabel = null;
+            _toolbarSince = 0;
         }
         else
         {
@@ -238,23 +248,29 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
                 float border = OverlayStyle.Px(AppSettings.Current.SelectionBorderWidth, scale);
 
                 // The border sits outside the selection so it never hides selected pixels.
-                _brush->SetColor(Graphics.Color(OverlayStyle.AccentRgb));
+                _brush->SetColor(Graphics.Color(Theme.Accent));
                 rt->DrawRectangle(Graphics.Rect(l - border / 2, t - border / 2, r + border / 2, b + border / 2), brush, border, null);
 
+                // Everything after this is chrome: rounded, so drawn antialiased. Rectangles on
+                // whole pixels stay crisp that way too.
+                rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                 float threshold = OverlayStyle.HandleHideThresholdDip * scale;
                 if (AppSettings.Current.ShowAnchors && sel.Width >= threshold && sel.Height >= threshold)
                     DrawHandles(l, t, r, b, border, scale);
 
                 DrawSizeLabel(sel);
             }
+            rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             DrawToolbar(sel);
         }
 
+        rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         DrawCrossLines();
         DrawKeyTips();
         if (_session.MagnifierVisible) DrawMagnifier(frame);
         DrawMessage();
         DrawTooltip();
+        rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_ALIASED);
 
         var hr = rt->EndDraw();
         if (hr == HRESULT.D2DERR_RECREATE_TARGET)
@@ -270,38 +286,57 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
         }
     }
 
+    /// <summary>Round handles: white, with a ring in the accent colour and a faint dark halo so they read on any picture.</summary>
     private void DrawHandles(float l, float t, float r, float b, float border, float scale)
     {
-        float radius = OverlayStyle.Px(OverlayStyle.HandleDip, scale) / 2f;
-        float ring = OverlayStyle.Px(OverlayStyle.HandleOutlineDip, scale);
+        float radius = OverlayStyle.Px(OverlayStyle.HandleDip, scale) / 2f + scale;
+        float ring = OverlayStyle.HandleRingDip * scale;
         // Handles are centred on the middle line of the border.
         float half = border / 2;
         l -= half; t -= half; r += half; b += half;
         float mx = (l + r) / 2, my = (t + b) / 2;
-        var brush = (ID2D1Brush*)_brush;
 
         ReadOnlySpan<float> xs = [l, mx, r, l, r, l, mx, r];
         ReadOnlySpan<float> ys = [t, t, t, my, my, b, b, b];
-
-        _target->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        var accent = new Ink(Theme.Accent);
         for (int i = 0; i < xs.Length; i++)
         {
-            var centre = new D2D_POINT_2F { x = xs[i], y = ys[i] };
-            _brush->SetColor(Graphics.Color(OverlayStyle.HandleOutlineRgb));
-            _target->FillEllipse(new D2D1_ELLIPSE { point = centre, radiusX = radius + ring, radiusY = radius + ring }, brush);
-            _brush->SetColor(Graphics.Color(OverlayStyle.AccentRgb));
-            _target->FillEllipse(new D2D1_ELLIPSE { point = centre, radiusX = radius, radiusY = radius }, brush);
+            Disc(xs[i], ys[i], radius + scale, new Ink(0x000000, Theme.HighContrast ? 0 : 0.22f));
+            Disc(xs[i], ys[i], radius, accent);
+            Disc(xs[i], ys[i], radius - ring, new Ink(OverlayStyle.HandleOutlineRgb));
         }
-        _target->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_ALIASED);
     }
 
+    // The size label's text is laid out again only when the size changes.
+    private IDWriteTextLayout* _sizeText;
+    private (int W, int H, float Size) _sizeTextOf;
+
+    /// <summary>The size of the selection in a small rounded card: the numbers, then "px" in the secondary colour.</summary>
     private void DrawSizeLabel(RectI sel)
     {
         // Font size and position depend on the monitor holding the selection's top-left corner,
         // so that every window draws the same label when the selection spans monitors.
         var home = _session.MonitorAt(new PointI(sel.Left, sel.Top));
         float scale = home.Scale;
-        var layout = Layout($"{sel.Width} × {sel.Height} px", OverlayStyle.UiFont, OverlayStyle.LabelFontDip * scale, out float textW, out float textH);
+        float fontSize = OverlayStyle.LabelFontDip * scale;
+        if (_sizeText is null || _sizeTextOf != (sel.Width, sel.Height, fontSize))
+        {
+            if (_sizeText is not null) _sizeText->Release();
+            char* text = stackalloc char[32];
+            var span = new Span<char>(text, 32);
+            sel.Width.TryFormat(span, out int n);
+            " × ".AsSpan().CopyTo(span[n..]);
+            n += 3;
+            sel.Height.TryFormat(span[n..], out int m);
+            _sizeText = NewLayout(text, n + m, Theme.UiFont, fontSize, true);
+            _sizeTextOf = (sel.Width, sel.Height, fontSize);
+        }
+        var layout = _sizeText;
+        layout->GetMetrics(out var metrics);
+        float numbersW = MathF.Ceiling(metrics.width), textH = MathF.Ceiling(metrics.height);
+        var unit = Text("px", Theme.UiFont, fontSize, false, out float unitW, out _);
+        float unitGap = OverlayStyle.Px(4f, scale);
+        float textW = numbersW + unitGap + unitW;
 
         float padX = OverlayStyle.Px(OverlayStyle.LabelPadXDip, scale);
         float padY = OverlayStyle.Px(OverlayStyle.LabelPadYDip, scale);
@@ -321,12 +356,12 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
         x -= Bounds.Left;
         y -= Bounds.Top;
 
-        var brush = (ID2D1Brush*)_brush;
-        _brush->SetColor(Graphics.Color(OverlayStyle.PanelBackRgb, OverlayStyle.PanelBackAlpha));
-        _target->FillRectangle(Graphics.Rect(x, y, x + boxW, y + boxH), brush);
-        _brush->SetColor(Graphics.Color(OverlayStyle.PanelTextRgb));
-        _target->DrawTextLayout(new D2D_POINT_2F { x = x + padX, y = y + padY }, layout, brush, D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_NONE);
-        layout->Release();
+        var box = Graphics.Rect(x, y, x + boxW, y + boxH);
+        Elevate(box, Theme.ControlRadiusDip * scale, scale, 0.6f);
+        Fill(box, Theme.ControlRadiusDip * scale, Theme.Surface);
+        Stroke(box, Theme.ControlRadiusDip * scale, Theme.SurfaceStroke, OverlayStyle.Px(Theme.HairlineDip, scale));
+        DrawLayout(layout, x + padX, y + padY, Theme.Text);
+        DrawLayout(unit, x + padX + numbersW + unitGap, y + padY, Theme.TextSecondary);
     }
 
     /// <summary>The magnifier (spec 01 §1.6, §1.13). Drawn only by the window of the monitor the pointer is on.</summary>
@@ -353,12 +388,17 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
 
         var brush = (ID2D1Brush*)_brush;
         var rt = _target;
+        float radius = Theme.OverlayRadiusDip * scale;
+        var card = Graphics.Rect(x, y, x + boxW, y + boxH);
 
-        // Frame and background of the zoomed view.
-        _brush->SetColor(Graphics.Color(0xFFFFFF));
-        rt->FillRectangle(Graphics.Rect(x, y, x + boxW, y + zoomH + line * 2), brush);
+        // A rounded card: everything inside is clipped to its corners.
+        Elevate(card, radius, scale);
+        PushLayer(1f, MagnifierMask(boxW, boxH, radius), x, y);
+        rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_ALIASED);
+
+        // Background of the zoomed view; what lies beyond the screen stays black.
         _brush->SetColor(Graphics.Color(0x000000));
-        rt->FillRectangle(Graphics.Rect(x + line, y + line, x + line + zoomW, y + line + zoomH), brush);
+        rt->FillRectangle(Graphics.Rect(x, y, x + boxW, y + zoomH + line * 2), brush);
 
         // Source pixels around the pointer, clipped to this monitor; the part outside stays black.
         int srcL = cursor.X - cols / 2, srcT = cursor.Y - rows / 2;
@@ -372,9 +412,10 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
             rt->DrawBitmap(_bitmap, dest, 1f, D2D1_BITMAP_INTERPOLATION_MODE.D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, from);
         }
 
-        // Crosshair one magnified pixel wide, and a box around the centre pixel.
+        // A cross one magnified pixel wide through the centre, and a box round the centre pixel:
+        // dark outside, white inside, so it shows on any colour.
         float cx = x + line + (cols / 2) * cell, cy = y + line + (rows / 2) * cell;
-        _brush->SetColor(Graphics.Color(OverlayStyle.AccentRgb, OverlayStyle.MagnifierCrossAlpha));
+        _brush->SetColor(Graphics.Color(Theme.Accent, OverlayStyle.MagnifierCrossAlpha));
         rt->FillRectangle(Graphics.Rect(x + line, cy, cx, cy + cell), brush);
         rt->FillRectangle(Graphics.Rect(cx + cell, cy, x + line + zoomW, cy + cell), brush);
         rt->FillRectangle(Graphics.Rect(cx, y + line, cx + cell, cy), brush);
@@ -384,52 +425,77 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
         _brush->SetColor(Graphics.Color(0xFFFFFF));
         rt->DrawRectangle(Graphics.Rect(cx + line / 2f, cy + line / 2f, cx + cell - line / 2f, cy + cell - line / 2f), brush, line, null);
 
-        // Information area: pointer position, then a swatch and the colour value.
+        // The footer: the pointer position in the secondary colour, then a swatch and the colour value.
         float infoTop = y + zoomH + line * 2;
-        _brush->SetColor(Graphics.Color(OverlayStyle.PanelBackRgb, OverlayStyle.PanelBackAlpha));
+        _brush->SetColor((Theme.Surface with { Alpha = 1f }).D2D);
         rt->FillRectangle(Graphics.Rect(x, infoTop, x + boxW, infoTop + infoH), brush);
+        _brush->SetColor(Theme.Divider.D2D);
+        rt->FillRectangle(Graphics.Rect(x, infoTop, x + boxW, infoTop + line), brush);
+        rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
         float fontSize = OverlayStyle.MagnifierFontDip * scale;
         float rowH = infoH / 2;
 
-        var position = Layout($"({cursor.X}, {cursor.Y})", OverlayStyle.MonoFont, fontSize, out float posW, out float posH);
-        _brush->SetColor(Graphics.Color(OverlayStyle.PanelTextRgb));
-        rt->DrawTextLayout(new D2D_POINT_2F { x = x + (boxW - posW) / 2, y = infoTop + (rowH - posH) / 2 + line }, position, brush, D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_NONE);
+        char* buffer = stackalloc char[48];
+        int length = Coordinates(cursor, new Span<char>(buffer, 48));
+        var position = NewLayout(buffer, length, Theme.MonoFont, fontSize, false);
+        position->GetMetrics(out var pm);
+        float posW = MathF.Ceiling(pm.width), posH = MathF.Ceiling(pm.height);
+        DrawLayout(position, x + MathF.Round((boxW - posW) / 2), infoTop + MathF.Round((rowH - posH) / 2) + line, Theme.TextSecondary);
         position->Release();
 
         uint rgb = _session.ColorAt(cursor);
-        var colour = Layout(_session.FormatColor(rgb), OverlayStyle.MonoFont, fontSize, out float colW, out float colH);
+        var colour = ColourText(rgb, fontSize, out float colW, out float colH);
         float swatch = OverlayStyle.Px(12f, scale), gap = OverlayStyle.Px(6f, scale);
-        float rowX = x + (boxW - (swatch + gap + colW)) / 2;
-        float rowY = infoTop + rowH + (rowH - colH) / 2 - line;
-        float swatchY = infoTop + rowH + (rowH - swatch) / 2 - line;
-        rt->FillRectangle(Graphics.Rect(rowX, swatchY, rowX + swatch, swatchY + swatch), brush);
-        rt->DrawTextLayout(new D2D_POINT_2F { x = rowX + swatch + gap, y = rowY }, colour, brush, D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_NONE);
-        colour->Release();
-        _brush->SetColor(Graphics.Color(rgb));
-        rt->FillRectangle(Graphics.Rect(rowX + line, swatchY + line, rowX + swatch - line, swatchY + swatch - line), brush);
+        float rowX = MathF.Round(x + (boxW - (swatch + gap + colW)) / 2);
+        float rowY = MathF.Round(infoTop + rowH + (rowH - colH) / 2 - line);
+        float swatchY = MathF.Round(infoTop + rowH + (rowH - swatch) / 2 - line);
+        var chip = Graphics.Rect(rowX, swatchY, rowX + swatch, swatchY + swatch);
+        Fill(chip, 2 * scale, new Ink(rgb));
+        Stroke(chip, 2 * scale, Theme.ControlStroke with { Alpha = MathF.Max(0.25f, Theme.ControlStroke.Alpha) }, line);
+        DrawLayout(colour, rowX + swatch + gap, rowY, Theme.Text);
+
+        _target->PopLayer();
+        Stroke(card, radius, Theme.SurfaceStroke, line);
     }
 
-    /// <summary>Lays out one line of text and reports its size. The caller releases the layout.</summary>
-    private IDWriteTextLayout* Layout(string text, string font, float size, out float width, out float height)
+    // "(x, y)" written into buffer; returns its length.
+    private static int Coordinates(PointI p, Span<char> buffer)
     {
-        if (!_formats.TryGetValue((font, size), out nint format))
-        {
-            IDWriteTextFormat* created;
-            Graphics.DWrite->CreateTextFormat(font, null,
-                DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE.DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH.DWRITE_FONT_STRETCH_NORMAL, size, "", &created);
-            format = (nint)created;
-            _formats[(font, size)] = format;
-        }
+        int n = 0;
+        buffer[n++] = '(';
+        p.X.TryFormat(buffer[n..], out int a);
+        n += a;
+        buffer[n++] = ',';
+        buffer[n++] = ' ';
+        p.Y.TryFormat(buffer[n..], out int b);
+        n += b;
+        buffer[n++] = ')';
+        return n;
+    }
 
-        IDWriteTextLayout* layout;
-        Graphics.DWrite->CreateTextLayout(text, (uint)text.Length, (IDWriteTextFormat*)format, 4096, 4096, &layout);
-        layout->GetMetrics(out var metrics);
+    // The colour value of the magnifier, laid out again only when the colour or its format changes.
+    private IDWriteTextLayout* _colourText;
+    private (uint Rgb, int Step, float Size) _colourTextOf;
+
+    private IDWriteTextLayout* ColourText(uint rgb, float size, out float width, out float height)
+    {
+        var of = (rgb, _session.ColorFormatStep, size);
+        if (_colourText is null || _colourTextOf != of)
+        {
+            if (_colourText is not null) _colourText->Release();
+            _colourText = NewLayout(_session.FormatColor(rgb), Theme.MonoFont, size, false);
+            _colourTextOf = of;
+        }
+        _colourText->GetMetrics(out var metrics);
         width = MathF.Ceiling(metrics.width);
         height = MathF.Ceiling(metrics.height);
-        return layout;
+        return _colourText;
     }
+
+    /// <summary>Lays out one line of text and reports its size; kept for the next frame, not to be released.</summary>
+    private IDWriteTextLayout* Layout(string text, string font, float size, out float width, out float height) =>
+        Text(text, font, size, false, out width, out height);
 
     // ---- Device resources ----
 
@@ -493,6 +559,11 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
     {
         ReleaseAnnotationResources();
         ReleaseBitmap();
+        ReleaseChrome();
+        if (_sizeText is not null) _sizeText->Release();
+        _sizeText = null;
+        if (_colourText is not null) _colourText->Release();
+        _colourText = null;
         foreach (nint format in _formats.Values) ((IDWriteTextFormat*)format)->Release();
         _formats.Clear();
         if (_brush is not null) _brush->Release();

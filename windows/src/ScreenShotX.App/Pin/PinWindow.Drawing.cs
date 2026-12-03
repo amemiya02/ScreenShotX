@@ -12,9 +12,8 @@ internal sealed unsafe partial class PinWindow
     private const float CheckerDip = 8f;
     private const double FlashOpacity = 0.35;
     private const byte AcSrcOver = 0, AcSrcAlpha = 1;
-    // The shadow's strength next to the picture, of 255: dark around a pin at rest, and in the
-    // frame's colour, stronger, around the active pin and the selected ones.
-    private const int ShadowAlpha = 96, GlowAlpha = 220;
+    // The shadow's strength next to the picture, of 255.
+    private const int ShadowAlpha = 104;
 
     private bool _alpha;
     // Which of the two ways the window is using now. A layered window cannot change from one
@@ -47,6 +46,13 @@ internal sealed unsafe partial class PinWindow
         _flashing = true;
         Refresh(content: false);
         PInvoke.SetTimer(Handle, FlashTimer, FlashMilliseconds, null);
+    }
+
+    /// <summary>The system's accent colour or mode changed: frames and rings are drawn again in the new colour.</summary>
+    public static void ApplyTheme()
+    {
+        foreach (var pin in Open)
+            if (!pin.Handle.IsNull) pin.Refresh();
     }
 
     private uint FrameRgb => IsSelected ? SelectedFrameRgb : _active ? ActiveFrameRgb : InactiveFrameRgb;
@@ -127,7 +133,7 @@ internal sealed unsafe partial class PinWindow
 
             uint* target = (uint*)_surface.Pixels;
             int stride = bounds.Width;
-            if (_shadow) DrawShadow(target, bounds.Width, bounds.Height, f, showFrame, _active || IsSelected, rgb);
+            if (_shadow) DrawShadow(target, bounds.Width, bounds.Height, f, showFrame, _active || IsSelected, rgb, _line);
             else new Span<uint>(target, bounds.Width * bounds.Height).Fill(frame);
             if (_rendered is not null)
             {
@@ -161,25 +167,22 @@ internal sealed unsafe partial class PinWindow
             Log.Warn($"A pin with transparency could not be drawn, error {System.Runtime.InteropServices.Marshal.GetLastPInvokeError()}");
     }
 
-    // The shadow: strongest at the picture's edge and gone at the window's, round at the corners.
-    // Nothing is drawn around a cut-out picture at rest, as with the frame.
-    private static void DrawShadow(uint* target, int width, int height, int margin, bool show, bool glow, uint rgb)
+    // The shadow: strongest at the picture's edge and gone at the window's, round at the corners,
+    // and a little deeper below the picture than above it, as under a light from above. Around
+    // the active pin and the selected ones a crisp ring of the frame's colour, as wide as the thin
+    // frame, lies along the picture's edge inside the shadow. Nothing is drawn around a cut-out
+    // picture at rest, as with the frame.
+    private static void DrawShadow(uint* target, int width, int height, int margin, bool show, bool ring, uint rgb, int ringWidth)
     {
         new Span<uint>(target, width * height).Clear();
         if (!show) return;
-        // One value per squared distance from the picture, premultiplied.
-        var ramp = new uint[margin * margin + 1];
-        int strength = glow ? GlowAlpha : ShadowAlpha;
-        uint r = glow ? (rgb >> 16) & 0xFF : 0, g = glow ? (rgb >> 8) & 0xFF : 0, b = glow ? rgb & 0xFF : 0;
-        for (int i = 1; i < ramp.Length; i++)
-        {
-            double t = 1 - (Math.Sqrt(i) - 1) / margin;
-            uint a = (uint)Math.Round(strength * t * t);
-            ramp[i] = (a << 24) | ((r * a / 255) << 16) | ((g * a / 255) << 8) | (b * a / 255);
-        }
+        var ramp = ShadowRamp(margin);
+        int lift = Math.Max(0, margin / 8);
+        uint ringPixel = 0xFF000000 | rgb;
         for (int y = 0; y < height; y++)
         {
             int dy = y < margin ? margin - y : y >= height - margin ? y - (height - margin) + 1 : 0;
+            int shadowDy = dy == 0 ? 0 : y < margin ? dy + lift : Math.Max(1, dy - lift);
             uint* row = target + (long)y * width;
             for (int x = 0; x < width; x++)
             {
@@ -190,10 +193,33 @@ internal sealed unsafe partial class PinWindow
                     x = width - margin - 1;
                     continue;
                 }
-                int d = dx * dx + dy * dy;
+                if (ring && dx <= ringWidth && dy <= ringWidth)
+                {
+                    row[x] = ringPixel;
+                    continue;
+                }
+                int d = dx * dx + shadowDy * shadowDy;
                 if (d < ramp.Length) row[x] = ramp[d];
             }
         }
+    }
+
+    private static readonly Dictionary<int, uint[]> ShadowRamps = new();
+
+    // One premultiplied black per squared distance from the picture, made once per width: an
+    // eased fall-off, so the shadow has no visible outer edge.
+    private static uint[] ShadowRamp(int margin)
+    {
+        if (ShadowRamps.TryGetValue(margin, out var ramp)) return ramp;
+        ramp = new uint[margin * margin + 1];
+        for (int i = 1; i < ramp.Length; i++)
+        {
+            double t = Math.Clamp(1 - (Math.Sqrt(i) - 1) / margin, 0, 1);
+            double eased = t * t * (3 - 2 * t) * t;
+            ramp[i] = (uint)Math.Round(ShadowAlpha * eased) << 24;
+        }
+        ShadowRamps[margin] = ramp;
+        return ramp;
     }
 
     // ---- An opaque picture ----

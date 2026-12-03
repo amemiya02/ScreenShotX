@@ -727,13 +727,13 @@ internal static unsafe partial class SelfTest
             SaveScreen(Path.Combine(directory, "border-wide.png"), bounds, out byte[] wide);
             int Screen(int x, int y) => ((y - bounds.Top) * bounds.Width + (x - bounds.Left)) * 4;
             int outer = Math.Max(2, (int)(8 * scale) - 2), midY = selection.Y + selection.Height / 3;
-            bool wideBorder = Is(wide, Screen(selection.X - outer, midY), OverlayStyle.AccentRgb) && Is(wide, Screen(selection.X - 1, midY), OverlayStyle.AccentRgb);
+            bool wideBorder = Is(wide, Screen(selection.X - outer, midY), Theme.Accent) && Is(wide, Screen(selection.X - 1, midY), Theme.Accent);
             settings.SelectionBorderWidth = 1;
             session.InvalidateAll();
             Pump(100);
             SaveScreen(Path.Combine(directory, "border-thin.png"), bounds, out byte[] thin);
             Check("the border of the selection is as wide as the settings say",
-                wideBorder && !Is(thin, Screen(selection.X - outer, midY), OverlayStyle.AccentRgb), $"probe {outer} px out");
+                wideBorder && !Is(thin, Screen(selection.X - outer, midY), Theme.Accent), $"probe {outer} px out");
             settings.ShowAnchors = true;
             session.InvalidateAll();
             Pump(100);

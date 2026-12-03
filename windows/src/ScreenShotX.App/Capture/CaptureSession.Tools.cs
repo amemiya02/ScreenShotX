@@ -343,6 +343,9 @@ internal sealed unsafe partial class CaptureSession
         return true;
     }
 
+    /// <summary>How many times Shift has switched the colour format; the magnifier lays its text out again when it changes.</summary>
+    public int ColorFormatStep => _colorFormat;
+
     /// <summary>The formats Shift goes through, and the one shown now (spec 01 §1.6).</summary>
     private string ColorFormatNow
     {
