@@ -18,6 +18,9 @@ internal static class AppSettings
 
     public static string FilePath { get; private set; } = Path.Combine(DataDirectory, "settings.json");
 
+    /// <summary>True when the settings file was named at startup (<c>--config</c>) instead of being the standard one.</summary>
+    public static bool IsCustomPath { get; private set; }
+
     /// <summary>
     /// True while the file on disk cannot be parsed. It is then left alone, never replaced with
     /// defaults (spec 05 §5.5), so nothing is saved until it has been fixed.
@@ -28,7 +31,11 @@ internal static class AppSettings
     /// <returns>False if the file exists but could not be understood.</returns>
     public static bool Load(string? path = null)
     {
-        if (path is not null) FilePath = Path.GetFullPath(path);
+        if (path is not null)
+        {
+            FilePath = Path.GetFullPath(path);
+            IsCustomPath = true;
+        }
         string text;
         try
         {

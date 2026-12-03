@@ -140,6 +140,8 @@ IWICFormatConverter
 IWICBitmapEncoder
 IWICBitmapFrameEncode
 IWICStream
+IPropertyBag2
+PROPBAG2
 CoCreateInstance
 CLSID_WICImagingFactory
 GUID_WICPixelFormat32bppBGRA
@@ -200,6 +202,7 @@ DWRITE_TEXT_RANGE
 DWRITE_HIT_TEST_METRICS
 // App features: message boxes, sounds, hot corners, forms, the update check
 MessageBeep
+PlaySoundW
 GetAsyncKeyState
 IsWindow
 IsWindowEnabled
@@ -216,6 +219,21 @@ WinHttpReadData
 WinHttpCloseHandle
 WINHTTP_QUERY_STATUS_CODE
 WINHTTP_QUERY_FLAG_NUMBER
+WinHttpSetOption
+WINHTTP_OPTION_DISABLE_FEATURE
+WINHTTP_QUERY_LOCATION
+WINHTTP_QUERY_CONTENT_LENGTH
+// Installing an update: digest, version resource, the question with named buttons
+BCryptOpenAlgorithmProvider
+BCryptHash
+BCryptCloseAlgorithmProvider
+GetFileVersionInfoSizeW
+GetFileVersionInfoW
+VerQueryValueW
+VS_FIXEDFILEINFO
+TaskDialogIndirect
+CreateFileW
+GetFileInformationByHandle
 // The user's identity, for the per-user autostart task
 OpenProcessToken
 GetCurrentProcess

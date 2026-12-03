@@ -46,6 +46,7 @@ public class UpdateCheckTests
         Assert.Equal("v0.3.0", release.TagName);
         Assert.Equal("0.3.0", release.Version);
         Assert.Equal(2, release.AssetNames.Count);
+        Assert.Null(release.Assets[1].DownloadUrl);
         Assert.True(release.HasPackage(ReleaseInfo.WindowsPlatform));
         Assert.True(release.HasPackage("macos"));
         Assert.False(release.HasPackage("linux"));
@@ -372,6 +373,8 @@ public class SettingsByKeyTests
     {
         var s = new Settings();
         Assert.False(s.PlaySoundOnQuickSave);
+        Assert.Equal("", s.SoundFile);
+        Assert.Equal(@"C:\Sounds\click.wav", Settings.FromJson(new Settings { SoundFile = @"C:\Sounds\click.wav" }.ToJson()).SoundFile);
         Assert.Empty(s.HotCorners);
         Assert.True(s.HotCornersEnabled);
         Assert.True(s.CheckForUpdates);

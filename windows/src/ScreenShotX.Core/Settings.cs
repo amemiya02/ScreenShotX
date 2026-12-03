@@ -38,6 +38,8 @@ public sealed class Settings
     public int MaxHistoryAreas { get; set; } = 8;
     public bool PlaySoundOnCopy { get; set; }
     public bool PlaySoundOnQuickSave { get; set; }
+    /// <summary>A .wav file played instead of the system's default sound; empty for the default. Windows only.</summary>
+    public string SoundFile { get; set; } = "";
     public CaptureAction EnterAction { get; set; } = CaptureAction.Copy;
     public CaptureAction DoubleClickAction { get; set; } = CaptureAction.Copy;
     public CaptureAction MiddleClickAction { get; set; } = CaptureAction.Pin;
@@ -128,6 +130,7 @@ public sealed class Settings
         s.MaxHistoryAreas = Int(file, "maxHistoryAreas", s.MaxHistoryAreas, 1, 100);
         s.PlaySoundOnCopy = Bool(file, "playSoundOnCopy", s.PlaySoundOnCopy);
         s.PlaySoundOnQuickSave = Bool(file, "playSoundOnQuickSave", s.PlaySoundOnQuickSave);
+        s.SoundFile = String(file, "soundFile", s.SoundFile);
         s.EnterAction = Action(file, "enterAction", s.EnterAction);
         s.DoubleClickAction = Action(file, "doubleClickAction", s.DoubleClickAction);
         s.MiddleClickAction = Action(file, "middleClickAction", s.MiddleClickAction);
@@ -232,6 +235,7 @@ public sealed class Settings
         ["maxHistoryAreas"] = MaxHistoryAreas,
         ["playSoundOnCopy"] = PlaySoundOnCopy,
         ["playSoundOnQuickSave"] = PlaySoundOnQuickSave,
+        ["soundFile"] = SoundFile,
         ["enterAction"] = ActionName(EnterAction),
         ["doubleClickAction"] = ActionName(DoubleClickAction),
         ["middleClickAction"] = ActionName(MiddleClickAction),

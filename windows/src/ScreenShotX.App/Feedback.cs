@@ -45,6 +45,34 @@ internal static class Feedback
     private static void PlaySound()
     {
         SoundsPlayed++;
-        if (!Mute) PInvoke.MessageBeep((MESSAGEBOX_STYLE)SystemDefaultSound);
+        string? file = ChosenSound(AppSettings.Current.SoundFile);
+        LastSound = file;
+        if (Mute) return;
+        // SND_FILENAME | SND_ASYNC | SND_NODEFAULT: the file and nothing else, without waiting for it to end.
+        if (file is not null && PInvoke.PlaySound(file, default, (Windows.Win32.Media.Audio.SND_FLAGS)(0x00020000 | 0x0001 | 0x0002))) return;
+        PInvoke.MessageBeep((MESSAGEBOX_STYLE)SystemDefaultSound);
+    }
+
+    /// <summary>The file last chosen for a sound; null when it was the system's default sound.</summary>
+    public static string? LastSound { get; private set; }
+
+    /// <summary>
+    /// The sound file of the settings (spec 05 §5.1), when it is one that can be played: a
+    /// <c>.wav</c> file that exists. Otherwise null, and the system's default sound is used.
+    /// </summary>
+    public static string? ChosenSound(string setting)
+    {
+        if (string.IsNullOrWhiteSpace(setting)) return null;
+        try
+        {
+            string file = AppSettings.Folder(setting);
+            // A file on this computer only: a network path would be a connection the user did not ask for.
+            if (!Path.IsPathFullyQualified(file) || file.StartsWith(@"\\", StringComparison.Ordinal) || file.StartsWith("//", StringComparison.Ordinal)) return null;
+            return file.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) && File.Exists(file) ? file : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 }
