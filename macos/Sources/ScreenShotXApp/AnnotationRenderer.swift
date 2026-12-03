@@ -71,10 +71,10 @@ enum AnnotationRenderer {
         case .pencil, .marker:
             guard let first = annotation.points.first else { return }
             if annotation.tool == .marker {
-                // A flat tip reads as a highlighter; multiply keeps the text
-                // underneath legible.
+                // A flat tip reads as a highlighter. Plain translucency rather
+                // than a multiply blend: multiply is invisible on dark
+                // backgrounds, which is where terminals and editors live.
                 context.setLineCap(.butt)
-                context.setBlendMode(.multiply)
             }
             context.move(to: first)
             let points = annotation.points

@@ -41,6 +41,7 @@ final class CaptureSession {
     }
     /// True while a save panel opened by this session is on screen.
     private var awaitingPanel = false
+    private var activationObserver: NSObjectProtocol?
     /// The window under the pointer, offered as the region before one is chosen.
     private(set) var candidate: CGRect?
     private(set) var pointer: CGPoint = .zero
@@ -188,15 +189,24 @@ final class CaptureSession {
         // one that opened a save panel must not cover it.
         if finished || awaitingPanel { return }
         updateCandidate()
-        NSApp.activate(ignoringOtherApps: true)
         for window in overlayWindows { window.orderFrontRegardless() }
+        // The overlay does not activate this app, so "another app became
+        // active" is watched for directly (spec 01, 1.3).
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard app?.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+            self?.applicationDidResignActive()
+        }
         // Key status goes to the display under the pointer so that keyboard
         // shortcuts work immediately.
         let keyWindow = overlayWindows.first { $0.shot.frame.contains(pointer) } ?? overlayWindows.first
         keyWindow?.makeKeyAndOrderFront(nil)
         keyWindow?.makeFirstResponder(keyWindow?.contentView)
         let elapsed = (CFAbsoluteTimeGetCurrent() - startedAt) * 1000
-        Log.info("Capture ready [\(Int(elapsed.rounded())) ms], displays: \(shots.count)")
+        Log.info(
+            "Capture ready [\(Int(elapsed.rounded())) ms], displays: \(shots.count), keyboard: \(keyWindow?.isKeyWindow ?? false)")
     }
 
     private func applyPresetRegion() {
@@ -618,20 +628,24 @@ final class CaptureSession {
     }
 
     private func dismiss(restoreFocus: Bool) {
+        if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
+        activationObserver = nil
         for window in overlayWindows {
             window.orderOut(nil)
             window.close()
         }
         overlayWindows.removeAll()
         // Give focus back to whatever was in front before the capture.
-        if restoreFocus, let previousApp, previousApp.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+        // Only needed when this app did become active, e.g. for a save panel.
+        if restoreFocus, NSApp.isActive, let previousApp, previousApp.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             previousApp.activate()
         }
     }
 
     /// Called when another application takes focus (spec 01, 1.3).
     func applicationDidResignActive() {
-        guard settings.cancelOnDeactivate, !finished else { return }
+        // While a save panel of ours is up, the user may look elsewhere.
+        guard settings.cancelOnDeactivate, !finished, !awaitingPanel else { return }
         // The user went to another app on purpose; do not pull them back.
         cancel(restoreFocus: false)
     }

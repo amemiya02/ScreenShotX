@@ -1,6 +1,6 @@
 # macOS manual test pass
 
-The capture screen needs a person at the keyboard: it takes over the display and the input devices, and the app needs the screen recording permission, which only the user can grant. Nothing in this list has been run yet. Work through it once and note every item that fails.
+The capture screen needs a person at the keyboard: it takes over the display and the input devices, and the app needs the screen recording permission, which only the user can grant. Most of sections 1 to 5 were run once on the development Mac with scripted input and passed; see the status section of [macos.md](macos.md) for what exactly. Sections 6 (displays) and the items below that need real hardware or a person have not been run: a trackpad, an input method, a second display, real function keys. Work through the list once by hand and note every item that fails.
 
 ## Before you start
 

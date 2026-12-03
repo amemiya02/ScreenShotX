@@ -2,13 +2,23 @@ import AppKit
 import ScreenShotXCore
 
 /// One borderless window per display showing that display's frozen frame.
-final class OverlayWindow: NSWindow {
+///
+/// It is a non-activating panel: it takes the keyboard without making this app
+/// the active one. macOS does not reliably let a background app activate
+/// itself (a capture started from the command line would otherwise appear
+/// without keyboard input), and the app in front keeps its state.
+final class OverlayWindow: NSPanel {
     let shot: DisplayShot
 
     init(screen: NSScreen, shot: DisplayShot, session: CaptureSession) {
         self.shot = shot
-        super.init(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        super.init(
+            contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
+        isFloatingPanel = true
+        becomesKeyOnlyIfNeeded = false
+        hidesOnDeactivate = false
+        worksWhenModal = true
         // Above the menu bar and the Dock, so the frozen frame covers them
         // (spec 01, 1.12), but not at the shielding level: input-method
         // candidate windows must be able to appear above it (spec 02, 2.4).
@@ -26,7 +36,29 @@ final class OverlayWindow: NSWindow {
     }
 
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        // Esc while typing an annotation ends the text and nothing else
+        // (spec 02, 2.4). The field editor would otherwise swallow the key and
+        // merely clear the field, leaving it in editing.
+        if event.type == .keyDown, event.keyCode == 53, let view = contentView as? OverlayView, view.isEditingText {
+            view.commitText()
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    // If the first responder ever falls back to the window itself (it does
+    // when a text field is removed while it is ending editing), keys must
+    // still reach the capture view rather than be dropped.
+    override func keyDown(with event: NSEvent) {
+        if firstResponder === self, let view = contentView {
+            view.keyDown(with: event)
+        } else {
+            super.keyDown(with: event)
+        }
+    }
 }
 
 /// Draws one display's part of the capture screen and forwards input to the
@@ -462,12 +494,24 @@ final class OverlayView: NSView {
         session.commitPendingText = { [weak self] in self?.commitText() }
     }
 
+    var isEditingText: Bool { textField != nil }
+
     func commitText() {
         guard let field = textField else { return }
         textField = nil
-        let text = field.stringValue
-        field.removeFromSuperview()
+        // Read the text from the live editor, then end editing explicitly.
+        // Removing a field that is still being edited leaves its field editor
+        // behind as first responder, and every later key press goes nowhere.
+        let text = field.currentEditor()?.string ?? field.stringValue
+        field.abortEditing()
         window?.makeFirstResponder(self)
+        field.removeFromSuperview()
+        // Again on the next turn: when this runs from inside the field's own
+        // command handling, the text system may still adjust the responder.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.textField == nil, self.window?.firstResponder !== self else { return }
+            self.window?.makeFirstResponder(self)
+        }
         if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { session.addText(text, at: textOrigin) }
     }
 

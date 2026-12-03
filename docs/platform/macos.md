@@ -16,18 +16,25 @@ The app builds, is signed with a development identity, and runs as a menu-bar ap
 | Settings | A settings window with capture, pin, output and hotkey pages; hotkeys can be re-recorded. The JSON file stays editable by hand and edits are picked up |
 | Not started | Capture history replay, UI element detection, pin groups, thumbnail mode, click-through hotkey, whiteboard, hot corners, text recognition, update checks, app icon |
 
-What has been verified by running it, and what has not:
+What has been verified by running it on the development Mac (one built-in display, 2x):
 
-- Verified: build, unit tests, launch (about 60 ms to ready), command forwarding to the running instance, pinning text at a given position, pins coming back after a restart, hide-all being lifted by a new pin, clearing pins, toggling hotkeys, the refusal message when the screen recording permission is missing.
-- **Not yet run:** everything behind the capture screen. The development Mac has not granted the app the screen recording permission, and synthetic input was off limits while the code was written, so the overlay, selection, magnifier, annotation, capture output and the settings window have been code-reviewed (an independent review found 31 issues; the serious ones are fixed) but never executed. Treat them as untested until someone grants the permission and walks through the first-milestone checklist below.
+- Build, 322 unit tests, launch (30–60 ms to ready), command forwarding, the refusal message without the screen recording permission.
+- Capture: the frozen frame, window highlighting, the magnifier, drag selection with the size label, keyboard nudging, growing and shrinking, select-all, click-to-take-window, right-click and Esc behavior, color copy, the F1 hotkey.
+- Output: copy (pixel-identical to the screen at 2x), pin at the captured position, quick save, the save panel and returning from it, silent captures from the command line.
+- Annotation: rectangle, circle, line, arrow, pencil, marker, mosaic, blur, text entry with Return and Esc, undo and redo; the copied image matches the preview.
+- Pins: keyboard right after creation, rotate, flip, zoom, opacity, copy (matches what is shown), close and restore, destroy, the context menu, restore after restart, text and clipboard pins, the settings window.
+- Timing: 11 captures, ready in 47–125 ms, median 63 ms. The target is a median of 80 ms.
+
+Not yet exercised: a second display (mixed scale factors, plugging and unplugging), a real trackpad, a Chinese or Japanese input method in the text tool, the remaining items of [macos-manual-test.md](macos-manual-test.md).
+
+Three defects only showed up when the capture screen was first run, and are fixed: a capture started from the command line appeared without keyboard input; the marker was invisible on dark backgrounds; Esc and Return stopped working after typing a text annotation.
 
 Observation of the reference product 2.11.3 free edition is partly done; results are in [observations/macos-reference-2.11.3.md](../observations/macos-reference-2.11.3.md) and folded into the spec. The remaining items are in the observation checklist.
 
 ## Known issues
 
-Found by code review and not fixed yet. None has been confirmed by running the capture screen.
+Found by code review and not fixed yet.
 
-- A capture started from the command line may show the capture screen without giving it the keyboard, because macOS does not always let a background app activate itself. Captures started by hotkey are not affected. The likely fix is to make the overlay a non-activating panel.
 - Any process running as the same user can send commands to the app, including a silent full-screen capture to a file. This is inherent in having a command line that drives a process holding the screen recording permission; the reference product works the same way. It should be stated in user documentation, and silent captures could be made opt-in.
 - Text entry while annotating: ⌘V, ⌘A and ⌘Z do not work inside the text field (the app has no Edit menu), and clicking another display while typing leaves the first field uncommitted.
 - If one display fails to capture, the whole capture fails. Mirrored displays may be captured twice.
@@ -36,6 +43,7 @@ Found by code review and not fixed yet. None has been confirmed by running the c
 - The app's own pins are not offered as window-detection targets.
 - A capture that spans two displays, and a rotated pin when copied or saved, are converted to sRGB; a single-display capture keeps the display's color space.
 - The overlay sits at the pop-up menu window level so that input-method candidate windows can appear above it. Whether they do needs a check with a Chinese or Japanese input method.
+- With the mosaic tool selected, the scroll wheel did not change the strength in one test; the keys 1 and 2 were not tried. Needs a look.
 - Settings window: no control yet for the capture sound, the color format list, or text pin font; edit the JSON file for those.
 
 The manual pass that will confirm or clear these is in [macos-manual-test.md](macos-manual-test.md).
@@ -74,6 +82,7 @@ macos/
 - All model geometry is in one space: global points with a top-left origin, as `CGDisplayBounds` reports them. Conversions to AppKit's bottom-left space live in `Support.swift`.
 - The app target is built in Swift 5 language mode because ScreenCaptureKit and Carbon are not annotated for strict concurrency. The core library is built in Swift 6 mode.
 - Hotkeys use Carbon `RegisterEventHotKey`; no accessibility permission is needed for them.
+- The capture overlay is a non-activating panel. It takes the keyboard without making the app active, so the app in front is left as it was and "another app became active" is detected through `NSWorkspace`.
 - A second process finds the first through an advisory file lock and sends its command as JSON in a distributed notification.
 
 ## Tech stack

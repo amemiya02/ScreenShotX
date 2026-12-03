@@ -9,7 +9,7 @@ The behavior spec is in its first draft. The macOS app exists and runs; the Wind
 | Part | Status |
 |---|---|
 | Behavior spec | First draft complete. Interactive observation on macOS is partly done, with results in [docs/observations/macos-reference-2.11.3.md](docs/observations/macos-reference-2.11.3.md); about 35 items are still `[to verify]`, listed in [docs/observation-checklist.md](docs/observation-checklist.md) |
-| macOS implementation | Builds and runs as a menu-bar app: capture, annotation and pins are implemented. The capture screen has not been exercised end to end yet; see [docs/platform/macos.md](docs/platform/macos.md) |
+| macOS implementation | Builds and runs as a menu-bar app: capture, annotation and pins are implemented. Exercised end to end on a single display; multi-display, trackpad and input-method behavior are not yet checked; see [docs/platform/macos.md](docs/platform/macos.md) |
 | Windows implementation | Not started; handover notes in [docs/platform/windows.md](docs/platform/windows.md) |
 
 ## Layout
