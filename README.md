@@ -101,7 +101,7 @@ The full lists, including what is not done, are in [docs/platform/macos.md](docs
 2. The app is not notarized by Apple yet, so the first launch is blocked. Open System Settings → Privacy & Security, scroll down and choose **Open Anyway**.
 3. Press the capture hotkey and grant the permission described below.
 
-Later versions install themselves: the menu's **Check for Updates…** offers "Install and Restart", which downloads the new version, checks it and starts it. After an update macOS asks for the Screen Recording permission again.
+Later versions install themselves: the menu's **Check for Updates…** offers "Install and Restart", which downloads the new version, checks it and starts it. After an update macOS asks for the Screen Recording permission again. If the switch for ScreenShotX is already on and the app still reports no permission, select ScreenShotX in that list, remove it with −, then add it again with + or grant the permission again on the next capture.
 
 ### Download (Windows)
 
