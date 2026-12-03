@@ -339,6 +339,7 @@ final class ToolbarHostingView: NSHostingView<ToolbarContent> {
 
 struct ToolbarContent: View {
     @ObservedObject var state: ToolbarState
+    @ObservedObject private var localization = Localization.shared
     let layout: ToolbarLayout
 
     private var paletteColors: [PixelColor] {
@@ -443,7 +444,7 @@ struct ToolbarContent: View {
             }
         }()
         return HStack(spacing: 4) {
-            Text(name).foregroundStyle(.secondary)
+            Text(L(name)).foregroundStyle(.secondary)
             Text("\(Int(value))").fontWeight(.semibold).contentTransition(.numericText(value: value))
         }
         .font(.system(size: 11.5, design: .rounded))
@@ -470,7 +471,8 @@ struct ToolbarContent: View {
     @ViewBuilder
     private var tooltip: some View {
         if let hit = state.tooltip, case .item(let index) = hit.kind {
-            let help = layout.items[index].help
+            // Help texts are kept in English and looked up when shown.
+            let help = L(layout.items[index].help)
             let anchor = layout.itemRects[index]
             Text(help)
                 .font(.system(size: 11.5, weight: .medium))

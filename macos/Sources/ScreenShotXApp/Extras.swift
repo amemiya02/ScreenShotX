@@ -120,8 +120,11 @@ final class CustomCaptureWindowController {
             guard let request else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { start(request) }
         }
-        let window = NSWindow(contentViewController: NSHostingController(rootView: view))
-        window.title = "Custom Capture"
+        let hosting = NSHostingController(rootView: view)
+        // The title follows the interface language while the dialog is open.
+        hosting.sceneBridgingOptions = [.title]
+        let window = NSWindow(contentViewController: hosting)
+        window.title = L("Custom Capture")
         window.styleMask = [.titled, .closable, .fullSizeContentView]
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
@@ -162,6 +165,7 @@ private struct CustomCaptureView: View {
         }
     }
 
+    @ObservedObject private var localization = Localization.shared
     @State private var kind: Kind = .area
     @State private var x: Double
     @State private var y: Double
@@ -183,29 +187,29 @@ private struct CustomCaptureView: View {
         VStack(spacing: 0) {
             Form {
                 Section {
-                    Picker("Region", selection: $kind) {
-                        ForEach(Kind.allCases) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
+                    Picker(L("Region"), selection: $kind) {
+                        ForEach(Kind.allCases) { Label(L($0.rawValue), systemImage: $0.symbol).tag($0) }
                     }
                     if kind == .area {
-                        numberRow("Position", ("X", $x), ("Y", $y), unit: "pt")
+                        numberRow(L("Position"), ("X", $x), ("Y", $y), unit: "pt")
                     }
                     if kind == .area || kind == .size {
-                        numberRow("Size", ("W", $width), ("H", $height), unit: "pt")
+                        numberRow(L("Size"), ("W", $width), ("H", $height), unit: "pt")
                     }
                 } footer: {
-                    Text("Positions and sizes are in points, measured from the top-left corner of the main display.")
+                    Text(L("Positions and sizes are in points, measured from the top-left corner of the main display."))
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Section {
-                    LabeledContent("Delay") {
+                    LabeledContent(L("Delay")) {
                         HStack(spacing: 8) {
-                            TextField("Delay", value: $delay, format: .number.grouping(.never))
+                            TextField(L("Delay"), value: $delay, format: .number.grouping(.never))
                                 .labelsHidden().multilineTextAlignment(.trailing).frame(width: 56)
-                            Text("s").foregroundStyle(.secondary)
-                            Stepper("Delay", value: $delay, in: 0...3600).labelsHidden()
+                            Text(L("s")).foregroundStyle(.secondary)
+                            Stepper(L("Delay"), value: $delay, in: 0...3600).labelsHidden()
                         }
                     }
-                    Toggle("Copy at once, without the capture screen", isOn: $copy).disabled(kind == .interactive)
+                    Toggle(L("Copy at once, without the capture screen"), isOn: $copy).disabled(kind == .interactive)
                 }
             }
             .formStyle(.grouped)
@@ -213,13 +217,13 @@ private struct CustomCaptureView: View {
             .animation(.snappy(duration: 0.2), value: kind)
             HStack {
                 Spacer()
-                Button("Cancel") { finish(nil) }
+                Button(L("Cancel")) { finish(nil) }
                     .keyboardShortcut(.cancelAction)
                     .controlSize(.large)
                 Button {
                     finish(request)
                 } label: {
-                    Label("Capture", systemImage: "camera.viewfinder")
+                    Label(L("Capture"), systemImage: "camera.viewfinder")
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
@@ -230,6 +234,7 @@ private struct CustomCaptureView: View {
         }
         .frame(width: 440)
         .fixedSize(horizontal: false, vertical: true)
+        .navigationTitle(L("Custom Capture"))
     }
 
     private func numberRow(
@@ -272,6 +277,9 @@ private struct CustomCaptureView: View {
 /// copied).
 final class ShortcutListWindowController {
     private var window: NSWindow?
+
+    /// The key of the translated list in the strings table.
+    static let textKey = "@shortcut-list"
 
     static let text = """
         Capture screen, before a region is chosen
@@ -326,12 +334,12 @@ final class ShortcutListWindowController {
 
     func show() {
         if window == nil {
-            let hosting = NSHostingController(rootView: ShortcutListView(text: Self.text))
+            let hosting = NSHostingController(rootView: ShortcutListView())
             hosting.sceneBridgingOptions = [.toolbars, .title]
             let window = NSWindow(contentViewController: hosting)
             window.styleMask = [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView]
             window.toolbarStyle = .unified
-            window.title = "ScreenShotX Shortcuts"
+            window.title = L("ScreenShotX Shortcuts")
             window.setContentSize(NSSize(width: 620, height: 600))
             window.isReleasedWhenClosed = false
             window.center()
@@ -357,15 +365,16 @@ private struct ShortcutListView: View {
         let entries: [Entry]
     }
 
-    let groups: [Group]
-    let text: String
+    @ObservedObject private var localization = Localization.shared
     @State private var query = ""
     @State private var copied = false
 
-    init(text: String) {
-        self.text = text
-        groups = Self.parse(text)
+    /// The list in the interface language; the same layout as the English.
+    private var text: String {
+        Localization.shared.string(ShortcutListWindowController.textKey, default: ShortcutListWindowController.text)
     }
+
+    private var groups: [Group] { Self.parse(text) }
 
     /// Section titles start in the first column; entries are indented, with
     /// the keys and their meaning parted by a run of spaces.
@@ -434,8 +443,8 @@ private struct ShortcutListView: View {
                 ContentUnavailableView.search(text: query)
             }
         }
-        .searchable(text: $query, placement: .toolbar, prompt: "Search shortcuts")
-        .navigationTitle("Shortcuts")
+        .searchable(text: $query, placement: .toolbar, prompt: L("Search shortcuts"))
+        .navigationTitle(L("Shortcuts"))
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -447,7 +456,7 @@ private struct ShortcutListView: View {
                     Label(copied ? "Copied" : "Copy as Text", systemImage: copied ? "checkmark" : "doc.on.doc")
                         .contentTransition(.symbolEffect(.replace))
                 }
-                .help("Copy the whole list as plain text")
+                .help(L("Copy the whole list as plain text"))
             }
         }
     }

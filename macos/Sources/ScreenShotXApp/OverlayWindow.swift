@@ -395,7 +395,7 @@ final class OverlayView: NSView {
             swatchPath.stroke()
             string.draw(at: CGPoint(x: startX + 20, y: info.minY + 28), withAttributes: attributes)
         }
-        drawHint([("C", "Copy color"), ("⇧", "Format")], centredIn: info, y: info.minY + 58)
+        drawHint([("C", L("Copy color")), ("⇧", L("Format"))], centredIn: info, y: info.minY + 58)
     }
 
     /// One row of key caps with their meaning, centred on `rect`.
@@ -438,25 +438,25 @@ final class OverlayView: NSView {
         var tips: [(String, String)]
         if session.selection == nil {
             tips = [
-                ("W A S D", "Move the pointer by 1 pixel"),
-                ("Space / click", "Take the highlighted \(session.elementMode ? "element" : "window")"),
-                ("Tab", "Detect \(session.elementMode ? "windows" : "interface elements")"),
-                ("⌘A", "Select this screen / all screens"),
-                ("R  ⇧R", "Reuse a previous region"),
-                (",  .", "Replay capture history"),
-                ("`", "Show / hide the captured pointer"),
-                ("Esc", "Cancel"),
+                ("W A S D", L("Move the pointer by 1 pixel")),
+                (L("Space / click"), session.elementMode ? L("Take the highlighted element") : L("Take the highlighted window")),
+                ("Tab", session.elementMode ? L("Detect windows") : L("Detect interface elements")),
+                ("⌘A", L("Select this screen / all screens")),
+                ("R  ⇧R", L("Reuse a previous region")),
+                (",  .", L("Replay capture history")),
+                ("`", L("Show / hide the captured pointer")),
+                ("Esc", L("Cancel")),
             ]
         } else {
             tips = [
-                ("↑ ↓ ← →", "Move the region by 1 point"),
-                ("⌘ / ⇧ + arrows", "Grow / shrink one edge"),
-                ("↩  ⌘C", "Copy"),
-                ("⌘T", "Pin to screen"),
-                ("⌘S  ⇧⌘S", "Save / quick save"),
-                ("T  B  E", "Text / pencil / eraser"),
-                ("Space", "Hide / show the toolbar"),
-                ("Right click", "Choose again"),
+                ("↑ ↓ ← →", L("Move the region by 1 point")),
+                (L("⌘ / ⇧ + arrows"), L("Grow / shrink one edge")),
+                ("↩  ⌘C", L("Copy")),
+                ("⌘T", L("Pin to screen")),
+                ("⌘S  ⇧⌘S", L("Save / quick save")),
+                ("T  B  E", L("Text / pencil / eraser")),
+                ("Space", L("Hide / show the toolbar")),
+                (L("Right click"), L("Choose again")),
             ]
         }
         let keyAttributes: [NSAttributedString.Key: Any] = [
