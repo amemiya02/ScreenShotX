@@ -699,8 +699,11 @@ internal sealed partial class SettingsWindow
     public bool IsBound(string key) => Find(key) is { } built && IsEnabled(built);
 
     /// <summary>True when the key's control is part of what the window shows right now.</summary>
+    /// <summary>Whether the page in view has been laid out and is on the screen, for the self-test's pictures.</summary>
+    public bool PageReady => !_window.IsClosed && _page >= 0 && _pageContent[_page].IsLoaded && _pageContent[_page].ActualHeight > 0;
+
     public bool IsShown(string key) => Find(key) is { } built && !_window.IsClosed && PInvoke.IsWindowVisible(_window.Handle)
-        && built.Main.IsLoaded && built.Main.XamlRoot is not null;
+        && ReferenceEquals(_scroller.Content, _pageContent[built.Page]) && built.Main.Visibility == Visibility.Visible;
 
     /// <summary>What the key's control shows, in the form the settings file would hold it.</summary>
     public string? Shown(string key)

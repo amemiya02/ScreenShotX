@@ -87,21 +87,29 @@ internal static unsafe partial class SelfTest
         var keys = new List<string>();
         var unbound = new List<string>();
         bool pagesExclusive = true;
+        var misplaced = new List<string>();
         for (int page = 0; page < window.PageCount; page++)
         {
             window.SelectPage(page);
             Pump(150);
+            // A page with many cards takes a few frames more to be drawn the first time.
+            for (int wait = 0; wait < 20 && !window.PageReady; wait++) Pump(50);
+            Pump(100);
             SaveWindow(Path.Combine(directory, $"preferences-{page + 1}.png"), window.Handle);
             for (int other = 0; other < window.PageCount; other++)
                 foreach (string key in window.KeysOn(other))
-                    pagesExclusive &= window.IsShown(key) == (other == page);
+                    if (window.IsShown(key) != (other == page))
+                    {
+                        pagesExclusive = false;
+                        misplaced.Add($"{key} on page {page + 1}");
+                    }
             foreach (string key in window.KeysOn(page))
             {
                 keys.Add(key);
                 if (!window.IsBound(key)) unbound.Add(key);
             }
         }
-        Check("preferences: seven pages, each showing only its own rows", window.PageCount == 7 && pagesExclusive, $"{window.PageCount} pages, {window.RowCount} rows");
+        Check("preferences: seven pages, each showing only its own rows", window.PageCount == 7 && pagesExclusive, $"{window.PageCount} pages, {window.RowCount} rows; {string.Join(", ", misplaced.Take(8))}");
 
         // The same pages in the dark theme, for looking at; then back to the system's theme.
         window.Theme = Microsoft.UI.Xaml.ElementTheme.Dark;
@@ -109,6 +117,9 @@ internal static unsafe partial class SelfTest
         {
             window.SelectPage(page);
             Pump(150);
+            // A page with many cards takes a few frames more to be drawn the first time.
+            for (int wait = 0; wait < 20 && !window.PageReady; wait++) Pump(50);
+            Pump(100);
             SaveWindow(Path.Combine(directory, $"preferences-{page + 1}-dark.png"), window.Handle);
         }
         window.Theme = Microsoft.UI.Xaml.ElementTheme.Default;
@@ -223,7 +234,8 @@ internal static unsafe partial class SelfTest
             Pump(30);
             Check("preferences: when saving fails the user is told, and the change holds for this run",
                 Dialogs.Shown.Count == 1 && Dialogs.Shown[0].Contains(settingsFile) && AppSettings.Current.PinDefaultOpacity == 70
-                && File.ReadAllText(settingsFile) == before && applied == 3, string.Join(" | ", Dialogs.Shown));
+                && File.ReadAllText(settingsFile) == before && applied == 3,
+                $"shown {Dialogs.Shown.Count}, opacity {AppSettings.Current.PinDefaultOpacity}, file kept {File.ReadAllText(settingsFile) == before}, applied {applied}: {string.Join(" | ", Dialogs.Shown).ReplaceLineEndings(" ")}");
         }
         finally
         {

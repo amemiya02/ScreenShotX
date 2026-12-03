@@ -244,6 +244,8 @@ internal static unsafe class UpdateInstaller
         }
         string backup = BackupFolder(own), root = Path.GetFullPath(folder) + Path.DirectorySeparatorChar;
         var steps = new List<Step>(update.Files.Count);
+        // Folders this update made, so that undoing it leaves none behind.
+        var made = new List<string>();
         try
         {
             // Left by an earlier update whose clean-up did not get to it.
@@ -257,10 +259,10 @@ internal static unsafe class UpdateInstaller
                 if (File.Exists(target))
                 {
                     moved = Path.Combine(backup, file.Path);
-                    Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
+                    MakeFolder(Path.GetDirectoryName(moved)!, made);
                     File.Move(target, moved);
                 }
-                else Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                else MakeFolder(Path.GetDirectoryName(target)!, made);
                 // Recorded before the new file moves, so that undoing puts the old one back even when that move fails.
                 steps.Add(new Step(file, target, moved));
                 File.Move(file.Staged, target);
@@ -271,7 +273,7 @@ internal static unsafe class UpdateInstaller
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Log.Warn($"Update: the new files could not be put in place: {ex.GetType().Name}");
-            bool back = Undo(steps);
+            bool back = Undo(steps, made, backup);
             update.Discard();
             return back ? UpdateProblem.NotReplaced : UpdateProblem.NotRestored;
         }
@@ -326,7 +328,7 @@ internal static unsafe class UpdateInstaller
                 // Gone already.
             }
             started?.Dispose();
-            bool back = Undo(steps);
+            bool back = Undo(steps, made, backup);
             update.Discard();
             if (!back) return UpdateProblem.NotRestored;
             Log.Warn("Update: the new version did not start; the previous one is back in place");
@@ -346,7 +348,7 @@ internal static unsafe class UpdateInstaller
     /// file that was running a moment ago, or that a virus scanner is reading, is busy for a moment.
     /// </summary>
     /// <returns>False when an old file could not be put back; it is still in <c>ScreenShotX.previous</c>.</returns>
-    private static bool Undo(List<Step> steps)
+    private static bool Undo(List<Step> steps, List<string> created, string backup)
     {
         bool all = true;
         for (int i = steps.Count - 1; i >= 0; i--)
@@ -363,7 +365,24 @@ internal static unsafe class UpdateInstaller
                 all = false;
             }
         }
-        return all;
+        if (!all) return false;
+        // Everything is back: the folders the update made are empty, the deepest first.
+        foreach (string folder in created.OrderByDescending(f => f.Length))
+        {
+            try { Directory.Delete(folder); }
+            catch (Exception) { /* Not empty after all, or busy: left behind. */ }
+        }
+        TryDeleteFolder(backup);
+        return true;
+    }
+
+    /// <summary>Creates a folder and notes each one that did not exist before.</summary>
+    private static void MakeFolder(string folder, List<string> created)
+    {
+        var missing = new List<string>();
+        for (string? at = folder; at is not null && !Directory.Exists(at); at = Path.GetDirectoryName(at)) missing.Add(at);
+        Directory.CreateDirectory(folder);
+        created.AddRange(missing);
     }
 
     private static bool Retry(Action step)
