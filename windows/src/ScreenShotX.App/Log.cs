@@ -46,7 +46,13 @@ internal static class Log
         {
             try
             {
-                _writer?.WriteLine($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{level}] {message}");
+                if (_writer is null) return;
+                // Another process can write to the same file (the elevated autostart helper, a
+                // second launch handing over its command), and a stream opened for appending only
+                // finds the end once, when it is opened. Without this, the next line here would
+                // overwrite whatever the other one added in the meantime.
+                _writer.BaseStream.Seek(0, SeekOrigin.End);
+                _writer.WriteLine($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{level}] {message}");
             }
             catch (Exception)
             {

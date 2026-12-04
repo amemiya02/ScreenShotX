@@ -220,14 +220,21 @@ internal static unsafe class Autostart
             if (mode != "on") return HelperFailed;
 
             string definition = Path.Combine(Path.GetTempPath(), $"ScreenShotX-autostart-{Guid.NewGuid():N}.xml");
+            byte[] content = [.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes(AutostartTask.Xml(ExePath, forSid))];
             try
             {
-                // The file stays open, readable but not writable or removable by anyone else, until
-                // the task tool has read it: what gets registered is exactly what is written here.
-                using var file = new FileStream(definition, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
-                file.Write(Encoding.Unicode.GetPreamble());
-                file.Write(Encoding.Unicode.GetBytes(AutostartTask.Xml(ExePath, forSid)));
-                file.Flush();
+                using (var written = new FileStream(definition, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    written.Write(content);
+                // The task tool refuses a file that anyone still holds open for writing, so it is
+                // closed first and then held open read-only: from here until the tool has read it,
+                // nobody can change or remove it. What it holds is checked once more, so what gets
+                // registered is exactly what was written above.
+                using var file = new FileStream(definition, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (!ReadAll(file).AsSpan().SequenceEqual(content))
+                {
+                    Log.Warn("Starting as administrator: the task definition was changed before it could be registered");
+                    return HelperFailed;
+                }
                 int created = RunSchTasks(out _, "/Create", "/TN", name, "/XML", definition, "/F");
                 Log.Info($"Starting as administrator: on (schtasks {created})");
                 return created == 0 ? HelperDone : HelperFailed;
@@ -244,7 +251,17 @@ internal static unsafe class Autostart
         }
     }
 
-    /// <summary>Runs the system's task tool without a window. Returns its exit code, or -1.</summary>
+    private static byte[] ReadAll(FileStream file)
+    {
+        using var copy = new MemoryStream();
+        file.CopyTo(copy);
+        return copy.ToArray();
+    }
+
+    /// <summary>
+    /// Runs the system's task tool without a window. Returns its exit code, or -1. When it fails,
+    /// what it said is logged, except for a query: a task that does not exist is the usual answer.
+    /// </summary>
     private static int RunSchTasks(out string output, params string[] arguments)
     {
         output = "";
@@ -263,12 +280,15 @@ internal static unsafe class Autostart
             // Read to the end first: the tool cannot finish while its output has nowhere to go.
             // The tool says little, so the two can be read one after the other.
             output = process.StandardOutput.ReadToEnd();
-            process.StandardError.ReadToEnd();
+            string error = process.StandardError.ReadToEnd();
             if (!process.WaitForExit(10_000))
             {
                 process.Kill();
+                Log.Warn($"The task scheduler did not answer ({arguments[0]})");
                 return -1;
             }
+            if (process.ExitCode != 0 && arguments[0] != "/Query")
+                Log.Warn($"The task scheduler refused ({arguments[0]}, {process.ExitCode}): {string.Join(" ", error.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))}");
             return process.ExitCode;
         }
         catch (Exception ex)
