@@ -55,11 +55,14 @@ internal sealed unsafe class WindowFinder
         if (programs.Count == 0) return 0;
         int removed = 0;
         // The same program usually owns several windows; ask once for each process.
-        var known = new Dictionary<HWND, bool>();
+        var known = new Dictionary<uint, bool>();
         for (int i = _windows.Count - 1; i >= 0; i--)
         {
-            if (!known.TryGetValue(_handles[i], out bool excluded))
-                known[_handles[i]] = excluded = ProcessList.Contains(programs, ElementFinder.ProcessName(_handles[i]));
+            uint pid = 0;
+            PInvoke.GetWindowThreadProcessId(_handles[i], &pid);
+            if (pid == 0) continue;
+            if (!known.TryGetValue(pid, out bool excluded))
+                known[pid] = excluded = ProcessList.Contains(programs, ElementFinder.ProcessName(_handles[i]));
             if (!excluded) continue;
             _windows.RemoveAt(i);
             _handles.RemoveAt(i);

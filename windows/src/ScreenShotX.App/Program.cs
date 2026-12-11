@@ -58,9 +58,20 @@ internal static unsafe class Program
 
             // Single instance (spec 06 §6.6): a later launch hands its command to the running
             // instance and exits.
-            using var mutex = new Mutex(initiallyOwned: true, InstanceMutexName, out bool isFirst);
+            Mutex? mutex = null;
+            bool isFirst;
+            try
+            {
+                mutex = new Mutex(initiallyOwned: true, InstanceMutexName, out isFirst);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // An elevated instance already owns the mutex.
+                isFirst = false;
+            }
+            using var ownedMutex = mutex;
             // The previous version is still shutting down; it holds the lock until its pins are saved.
-            if (!isFirst && afterUpdate) isFirst = UpdateInstaller.WaitForPrevious(mutex);
+            if (!isFirst && afterUpdate && mutex is not null) isFirst = UpdateInstaller.WaitForPrevious(mutex);
             if (!isFirst)
             {
                 if (invocation.ConfigPath is not null)
@@ -118,8 +129,10 @@ internal static unsafe class Program
                 cbData = (uint)(payload.Length * sizeof(char)),
                 lpData = text,
             };
-            var accepted = PInvoke.SendMessage(target, PInvoke.WM_COPYDATA, default, (LPARAM)(nint)(&data));
-            if (accepted.Value != 0) return Accepted;
+            nuint accepted = 0;
+            var sent = PInvoke.SendMessageTimeout(target, PInvoke.WM_COPYDATA, default, (LPARAM)(nint)(&data),
+                SEND_MESSAGE_TIMEOUT_FLAGS.SMTO_ABORTIFHUNG | SEND_MESSAGE_TIMEOUT_FLAGS.SMTO_BLOCK, 5000, &accepted);
+            if (sent.Value != 0 && accepted != 0) return Accepted;
         }
         Print("ScreenShotX: the running instance did not accept the command.", toError: true);
         return Failed;

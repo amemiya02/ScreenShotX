@@ -68,7 +68,6 @@ internal static partial class Strings
     // {0} HTTP status
     public static string UpdateServerError => Lang.T("The release server returned an error ({0}). Try again later.", "发布服务器返回了错误（{0}），请稍后重试。");
     public static string UpdateUnreadable => Lang.T("The answer from the release server could not be read.", "无法读取发布服务器的回应。");
-    public static string UpdateChecking => Lang.T("Checking for updates…", "正在检查更新，请稍候…");
 
     // Sounds and notifications
     public static string QuickSavedTitle => Lang.T("Capture saved", "截图已保存");

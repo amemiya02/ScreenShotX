@@ -76,9 +76,12 @@ internal sealed class AnnotationEditor
     private static bool _stylesDirty;
     private static string? _stylesFile;
 
-    // The reworked copies of the frame, newest last; each is as large as the frame, so only a few are kept.
-    private readonly List<(SourceKey Key, byte[] Pixels)> _sources = new();
+    // The reworked copies of the frame, newest last; scoped to the active selection so blur/mosaic stay fast.
+    private readonly List<(SourceKey Key, RectI Area, byte[] Pixels)> _sources = new();
     private const int MaxSources = 4;
+    private List<PointF2>? _draftPoints;
+    private (RectI Selection, RectI MonitorBounds, float Scale, AnnotationKind? Tool, AnnotationForm Form) _layoutKey;
+    private ToolbarLayout? _layoutCache;
     private bool _polyline;
     private AnnotationGrip _grip;
     private PointI _gripFrom;
@@ -211,10 +214,16 @@ internal sealed class AnnotationEditor
 
     public ToolbarLayout Layout(RectI selection, MonitorInfo monitor)
     {
+        var key = (selection, monitor.Bounds, monitor.Scale, Tool, Style.Form);
+        if (_layoutCache is not null && _layoutKey == key) return _layoutCache;
         float s = monitor.Scale;
         var options = Options;
-        return ToolbarLayout.Compute(selection, monitor.Bounds, Buttons.Length, SwatchCount,
-            OverlayStyle.Px(ButtonDip, s), OverlayStyle.Px(PaddingDip, s), OverlayStyle.Px(GapDip, s), options.Count, [.. options.Select(Span)]);
+        var spans = new int[options.Count];
+        for (int i = 0; i < options.Count; i++) spans[i] = Span(options[i]);
+        _layoutKey = key;
+        _layoutCache = ToolbarLayout.Compute(selection, monitor.Bounds, Buttons.Length, SwatchCount,
+            OverlayStyle.Px(ButtonDip, s), OverlayStyle.Px(PaddingDip, s), OverlayStyle.Px(GapDip, s), options.Count, spans);
+        return _layoutCache;
     }
 
     public static AnnotationKind? ToolOf(ToolbarButton button) => button switch
@@ -348,11 +357,12 @@ internal sealed class AnnotationEditor
         var style = Style;
         var start = new PointF2(p.X, p.Y);
         _polyline = false;
+        _draftPoints = AnnotationGeometry.IsStroke(tool, style.Form) ? [start] : [start, start];
         Draft = new Annotation
         {
             Id = 0,
             Kind = tool,
-            Points = AnnotationGeometry.IsStroke(tool, style.Form) ? [start] : [start, start],
+            Points = _draftPoints,
             Form = AnnotationGeometry.Normalize(tool, style.Form),
             Color = style.Color,
             Opacity = style.Opacity,
@@ -367,20 +377,25 @@ internal sealed class AnnotationEditor
 
     public void UpdateDraft(PointI p, bool constrain)
     {
-        if (Draft is not { } draft) return;
+        if (Draft is not { } draft || _draftPoints is null) return;
         var point = new PointF2(p.X, p.Y);
         if (AnnotationGeometry.IsStroke(draft))
         {
             // Shift keeps the marker straight (spec 02 §2.2).
             if (draft.Kind == AnnotationKind.Marker && constrain)
-                Draft = draft with { Points = [draft.Points[0], AnnotationGeometry.Constrain(draft.Kind, draft.Points[0], point)] };
-            else if (draft.Points[^1] != point) Draft = draft with { Points = [.. draft.Points, point] };
+            {
+                var first = _draftPoints[0];
+                _draftPoints.Clear();
+                _draftPoints.Add(first);
+                _draftPoints.Add(AnnotationGeometry.Constrain(draft.Kind, first, point));
+            }
+            else if (_draftPoints[^1] != point) _draftPoints.Add(point);
             return;
         }
         // The last point follows the pointer; for a polyline the points before it are settled.
-        var from = draft.Points[^2];
+        var from = _draftPoints[^2];
         if (constrain) point = AnnotationGeometry.Constrain(draft.Kind, from, point);
-        Draft = draft with { Points = [.. draft.Points.Take(draft.Points.Count - 1), point] };
+        _draftPoints[^1] = point;
     }
 
     /// <summary>
@@ -390,12 +405,15 @@ internal sealed class AnnotationEditor
     /// </summary>
     public bool EndDraftDrag()
     {
-        if (Draft is not { } draft) return false;
+        if (Draft is not { } draft || _draftPoints is null) return false;
         if (_polyline) return true;
         if (draft.Kind is AnnotationKind.Line or AnnotationKind.Arrow && AnnotationGeometry.IsNegligible(draft))
         {
             _polyline = true;
-            Draft = draft with { Points = [draft.Points[0], draft.Points[0]] };
+            var first = _draftPoints[0];
+            _draftPoints.Clear();
+            _draftPoints.Add(first);
+            _draftPoints.Add(first);
             return true;
         }
         CommitDraft();
@@ -405,22 +423,25 @@ internal sealed class AnnotationEditor
     /// <summary>A click while a polyline is being laid out: the point under the pointer is settled.</summary>
     public void AddPolylinePoint(PointI p, bool constrain)
     {
-        if (!_polyline || Draft is not { } draft) return;
+        if (!_polyline || Draft is null || _draftPoints is null) return;
         UpdateDraft(p, constrain);
-        draft = Draft!;
-        if (draft.Points[^1] != draft.Points[^2] || draft.Points.Count == 2) Draft = draft with { Points = [.. draft.Points, draft.Points[^1]] };
+        if (_draftPoints[^1] != _draftPoints[^2] || _draftPoints.Count == 2) _draftPoints.Add(_draftPoints[^1]);
     }
 
     /// <summary>Ends the polyline being laid out. Returns false if there was none.</summary>
     public bool FinishPolyline()
     {
-        if (!_polyline || Draft is not { } draft) return false;
+        if (!_polyline || Draft is not { } draft || _draftPoints is null) return false;
         _polyline = false;
         // The last point was only following the pointer.
-        var settled = new List<PointF2>();
-        foreach (var p in draft.Points.Take(draft.Points.Count - 1))
-            if (settled.Count == 0 || settled[^1] != p) settled.Add(p);
+        var settled = new List<PointF2>(_draftPoints.Count);
+        for (int i = 0; i < _draftPoints.Count - 1; i++)
+        {
+            var pt = _draftPoints[i];
+            if (settled.Count == 0 || settled[^1] != pt) settled.Add(pt);
+        }
         Draft = null;
+        _draftPoints = null;
         if (settled.Count >= 2) Document.Add(draft with { Points = settled });
         return true;
     }
@@ -429,10 +450,12 @@ internal sealed class AnnotationEditor
     public void CommitDraft()
     {
         if (Draft is not { } draft) return;
+        var points = _draftPoints is not null ? _draftPoints.ToArray() : draft.Points;
         Draft = null;
+        _draftPoints = null;
         _polyline = false;
         if (AnnotationGeometry.IsNegligible(draft)) return;
-        var added = Document.Add(draft);
+        var added = Document.Add(draft with { Points = points });
         // A new shape stays selected so it can be adjusted right away (spec 02 §2.5).
         if (AnnotationGeometry.CanSelect(added) && !AnnotationGeometry.HasForms(added.Kind)) SelectedId = added.Id;
     }
@@ -440,6 +463,7 @@ internal sealed class AnnotationEditor
     public void CancelDraft()
     {
         Draft = null;
+        _draftPoints = null;
         _polyline = false;
     }
 
@@ -633,20 +657,58 @@ internal sealed class AnnotationEditor
     // ---- Pictures ----
 
     /// <summary>
-    /// The copy of the whole frozen frame that an annotation reveals: pixelated, blurred, or
-    /// untouched for the eraser. Made the first time such an annotation is drawn and shared by
-    /// the screen and the final image so both show the same.
+    /// The copy of the frozen frame covering <paramref name="area"/> that an annotation reveals:
+    /// pixelated, blurred, or untouched for the eraser. Computed bit-exact to a full-frame pass
+    /// while touching only the needed slice, and shared by the screen and the final image.
     /// </summary>
-    public byte[] Source(SourceKey key, Frame frame)
+    public (byte[] Pixels, RectI Area) Source(SourceKey key, Frame frame, RectI area)
     {
+        var fb = frame.Bounds;
+        area = area.Intersect(fb);
+        if (area.IsEmpty) return ([], default);
+
         int at = _sources.FindIndex(s => s.Key == key);
-        if (at >= 0) return _sources[at].Pixels;
-        byte[] pixels = frame.CopyOpaque(frame.Bounds);
-        if (key.Kind == AnnotationKind.Blur) pixels = ImageOps.Blur(pixels, frame.Width, frame.Height, Math.Max(1, key.Strength / 2));
-        else if (key.Kind == AnnotationKind.Mosaic) pixels = ImageOps.Pixelate(pixels, frame.Width, frame.Height, Math.Max(2, key.Strength));
+        if (at >= 0)
+        {
+            if (area.Intersect(_sources[at].Area) == area) return (_sources[at].Pixels, _sources[at].Area);
+            area = RectI.Union(_sources[at].Area, area).Intersect(fb);
+            _sources.RemoveAt(at);
+        }
+
+        byte[] pixels;
+        RectI covered = area;
+        if (key.Kind == AnnotationKind.Blur)
+        {
+            int radius = Math.Max(1, key.Strength / 2);
+            // 3 box-blur passes depend only on pixels within 3*radius; padding to that halo is bit-exact with a full-frame blur.
+            long pad = (long)radius * 3;
+            int padL = (int)Math.Min(pad, area.Left - fb.Left);
+            int padT = (int)Math.Min(pad, area.Top - fb.Top);
+            int padR = (int)Math.Min(pad, fb.Right - area.Right);
+            int padB = (int)Math.Min(pad, fb.Bottom - area.Bottom);
+            var padded = RectI.FromEdges(area.Left - padL, area.Top - padT, area.Right + padR, area.Bottom + padB);
+            byte[] slice = frame.CopyOpaque(padded);
+            pixels = ImageOps.BlurRegion(slice, padded.Width, padded.Height, new RectI(padL, padT, area.Width, area.Height), radius);
+        }
+        else if (key.Kind == AnnotationKind.Mosaic)
+        {
+            int block = Math.Max(2, key.Strength);
+            // Snap to the frame's mosaic block grid so blocks match a full-frame pixelation exactly.
+            int left = fb.Left + ((area.Left - fb.Left) / block) * block;
+            int top = fb.Top + ((area.Top - fb.Top) / block) * block;
+            int right = Math.Min(fb.Right, fb.Left + (((area.Right - fb.Left) + block - 1) / block) * block);
+            int bottom = Math.Min(fb.Bottom, fb.Top + (((area.Bottom - fb.Top) + block - 1) / block) * block);
+            covered = RectI.FromEdges(left, top, right, bottom);
+            pixels = ImageOps.Pixelate(frame.CopyOpaque(covered), covered.Width, covered.Height, block);
+        }
+        else
+        {
+            pixels = frame.CopyOpaque(area);
+        }
+
         if (_sources.Count >= MaxSources) _sources.RemoveAt(0);
-        _sources.Add((key, pixels));
-        return pixels;
+        _sources.Add((key, covered, pixels));
+        return (pixels, covered);
     }
 
     /// <summary>The selected part of the frame with the annotations drawn into it, as top-down opaque BGRA.</summary>
@@ -672,7 +734,11 @@ internal sealed class AnnotationEditor
             target->BeginDraw();
             using (var renderer = new AnnotationRenderer((ID2D1RenderTarget*)target) { Origin = new PointI(selection.Left, selection.Top) })
             {
-                foreach (var key in NeededSources()) renderer.SetSource(key, Source(key, frame), frame.Bounds, selection);
+                foreach (var key in NeededSources())
+                {
+                    var (pixels, srcArea) = Source(key, frame, selection);
+                    if (!srcArea.IsEmpty) renderer.SetSource(key, pixels, srcArea, selection);
+                }
                 renderer.Draw(Document.Items, selection);
             }
             var hr = target->EndDraw();

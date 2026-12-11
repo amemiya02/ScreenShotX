@@ -18,6 +18,7 @@ internal sealed class HotkeyBox
     private readonly StackPanel _keys = new() { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _edit;
     private string _value = "";
+    private bool _asking;
 
     /// <summary>Called with true while the dialog is open, so that the app's own hotkeys do not fire instead.</summary>
     public static Action<bool>? Suspend { get; set; }
@@ -32,7 +33,11 @@ internal sealed class HotkeyBox
             Padding = new Thickness(9, 7, 9, 7),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        _edit.Click += async (_, _) => await AskAsync();
+        _edit.Click += async (_, _) =>
+        {
+            try { await AskAsync(); }
+            catch (Exception ex) { Log.Error("Hotkey dialog failed", ex); }
+        };
         var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
         panel.Children.Add(_keys);
         panel.Children.Add(_edit);
@@ -88,7 +93,20 @@ internal sealed class HotkeyBox
 
     private async Task AskAsync()
     {
-        if (Root.XamlRoot is null) return;
+        if (_asking || Root.XamlRoot is null) return;
+        _asking = true;
+        try
+        {
+            await AskCoreAsync();
+        }
+        finally
+        {
+            _asking = false;
+        }
+    }
+
+    private async Task AskCoreAsync()
+    {
         var preview = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center, MinHeight = 44 };
         var content = new StackPanel { Spacing = 16, MinWidth = 380 };
         content.Children.Add(FluentWindow.Text(Strings.HotkeyDialogPrompt, "SsxHeaderStyle"));

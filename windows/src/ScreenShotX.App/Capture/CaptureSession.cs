@@ -45,7 +45,7 @@ internal sealed partial class CaptureSession
             : null;
 
     /// <summary>Scale factor of the primary monitor; sizes that must be the same everywhere in one image use it.</summary>
-    public float PrimaryScale => _monitors.FirstOrDefault(m => m.IsPrimary, _monitors[0]).Scale;
+    public float PrimaryScale => Monitors.Primary(_monitors).Scale;
 
     /// <summary>Pointer position in virtual-screen coordinates, as of the last mouse message.</summary>
     public PointI Cursor { get; private set; }
@@ -117,6 +117,9 @@ internal sealed partial class CaptureSession
         catch (Exception ex)
         {
             Log.Error("Screen grab failed", ex);
+            Frame?.Dispose();
+            Frame = null;
+            ReleasePointer();
             return false;
         }
         long t1 = Stopwatch.GetTimestamp();
@@ -191,6 +194,8 @@ internal sealed partial class CaptureSession
         // The pin itself steps aside; its picture is drawn into the frozen frame instead, so the
         // editor works on the exact pixels whatever the pin's zoom and opacity are.
         PInvoke.ShowWindow(pin.Handle, SHOW_WINDOW_CMD.SW_HIDE);
+        PInvoke.DwmFlush();
+        PInvoke.DwmFlush();
         try
         {
             Frame = ScreenGrabber.Grab(bounds);
@@ -344,7 +349,7 @@ internal sealed partial class CaptureSession
     {
         foreach (var m in _monitors)
             if (m.Bounds.Contains(p)) return m;
-        return _monitors[0];
+        return Monitors.Primary(_monitors);
     }
 
     // ---- Colour under the pointer ----
@@ -403,7 +408,16 @@ internal sealed partial class CaptureSession
     {
         if (Frame is null || Model?.Selection is not { } sel) return;
         var owner = _windows.FirstOrDefault(w => w.Monitor.Bounds.Contains(new PointI(sel.Left, sel.Top))) ?? _windows[0];
-        string? path = ImageOutput.AskSavePath(owner.Handle, _windowTitle);
+        string? path;
+        _inDialog = true;
+        try
+        {
+            path = ImageOutput.AskSavePath(owner.Handle, _windowTitle);
+        }
+        finally
+        {
+            _inDialog = false;
+        }
         if (path is null || !TakeSelection(out var pixels, out sel)) return;
         ImageOutput.SaveInBackground(path, pixels, sel.Width, sel.Height, "Capture succeeded: saved");
     }
@@ -586,7 +600,7 @@ internal sealed partial class CaptureSession
         }
         if (Model is null || Model.Drag == DragKind.None) return;
         Cursor = p;
-        Model.DragTo(p, square: Down(VIRTUAL_KEY.VK_SHIFT));
+        Model.DragTo(p, moveWhole: _spaceDown, square: Down(VIRTUAL_KEY.VK_SHIFT));
         Model.EndDrag();
         _captureOwner = null;
         PInvoke.ReleaseCapture();
@@ -857,8 +871,9 @@ internal sealed partial class CaptureSession
     /// <summary>Another program's window was activated: cancel the capture (spec 01 §1.3).</summary>
     public void OnAppDeactivated()
     {
-        // F5 takes the capture windows away for a moment, which also looks like this.
-        if (_refreshing) return;
+        // F5 takes the capture windows away for a moment, modal dialogs steal focus temporarily,
+        // and a single-screen whiteboard leaves the other monitors usable.
+        if (_refreshing || _inDialog || _singleScreenWhiteboard) return;
         if (AppSettings.Current.CancelOnDeactivate) Cancel("another program was activated");
     }
 

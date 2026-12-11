@@ -85,7 +85,7 @@ internal static unsafe partial class SelfTest
             }
 
             // 2. What the capture UI looks like with a selection, on every monitor.
-            var primary = monitors.FirstOrDefault(m => m.IsPrimary, monitors[0]).Bounds;
+            var primary = Monitors.Primary(monitors).Bounds;
             var selection = new RectI(primary.X + primary.Width / 2 - 300, primary.Y + primary.Height / 2 - 200, 600, 400);
 
             Check("capture starts", session.Start(Stopwatch.GetTimestamp()));
@@ -173,7 +173,7 @@ internal static unsafe partial class SelfTest
                     after.Width > before.Width && after.Height > before.Height && after.X == before.X && after.Y == before.Y,
                     $"{before.Width}x{before.Height} -> {after.Width}x{after.Height}");
 
-                pin.Transform(ImageOps.RotateClockwise(session.Frame is null ? expected : expected, selection.Width, selection.Height), selection.Height, selection.Width);
+                pin.Transform(ImageOps.RotateClockwise(expected, selection.Width, selection.Height), selection.Height, selection.Width);
                 Pump(100);
                 var rotated = pin.WindowBounds;
                 Check("rotating swaps the pin's width and height", pin.ImagePixels == (selection.Height, selection.Width) && rotated.Width < rotated.Height);

@@ -60,8 +60,9 @@ internal sealed unsafe class AppHost : Win32Window
     private int _cornerTicks;
     private Action? _balloonClick;
     private ReleaseInfo? _availableUpdate;
+    private bool _availableUpdateInstallable;
     private volatile UpdateOutcome? _updateOutcome;
-    private bool _checkingUpdates, _updateAnswerWanted;
+    private bool _checkingUpdates, _updateAnswerWanted, _shutDown;
     private readonly UpdateFlow _updateFlow;
     private readonly uint _taskbarCreated;
     private nuint _nextDelayTimer = FirstDelayTimer;
@@ -197,9 +198,7 @@ internal sealed unsafe class AppHost : Win32Window
             case PInvoke.WM_DISPLAYCHANGE:
             case PInvoke.WM_DPICHANGED:
                 // Rebuild immediately so the next capture never uses stale monitor geometry (spec 06 §6.2).
-                SnipHistory.Directory = Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "snips");
-        _session.RegionsFile = Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "regions.txt");
-        _session.Prepare();
+                _session.Prepare();
                 return default;
 
             case PInvoke.WM_SETTINGCHANGE:
@@ -214,6 +213,10 @@ internal sealed unsafe class AppHost : Win32Window
             case PInvoke.WM_THEMECHANGED:
                 ApplyTheme();
                 break;
+
+            case PInvoke.WM_ENDSESSION:
+                if (wParam.Value != 0) Shutdown();
+                return default;
 
             case PInvoke.WM_DESTROY:
                 // Clean up here, while the window handle the tray icon and hotkeys belong to is still valid.
@@ -401,11 +404,14 @@ internal sealed unsafe class AppHost : Win32Window
 
     private bool ReceiveCommands(COPYDATASTRUCT* data)
     {
-        if (data is null || data->dwData != CommandMagic) return false;
+        if (data is null || data->dwData != CommandMagic || data->lpData is null) return false;
+        if (data->cbData < 2 * sizeof(char) || (data->cbData & 1) != 0 || data->cbData > 1024 * 1024) return false;
 
         // The sender's working directory, for relative file paths, then the words, each ended by a
         // NUL so that words containing line breaks (pin --text) arrive intact.
-        string text = new((char*)data->lpData, 0, (int)(data->cbData / sizeof(char)));
+        int chars = (int)(data->cbData / sizeof(char));
+        if (((char*)data->lpData)[chars - 1] != '\0') return false;
+        string text = new((char*)data->lpData, 0, chars);
         string[] words = text.Split('\0');
         if (words.Length < 2) return false;
 
@@ -499,7 +505,10 @@ internal sealed unsafe class AppHost : Win32Window
         bool answer = _updateAnswerWanted;
         // The answer may be a message box; until it is closed no second check is started.
         if (_updateOutcome is { } outcome && Updater.Present(outcome, answer, Updater.Version, Notify, _updateFlow.Offer) is { } changed)
+        {
             _availableUpdate = changed.Release;
+            _availableUpdateInstallable = changed.Release is { } release && UpdateInstaller.Obstacle(release, out _) == UpdateProblem.None;
+        }
         _checkingUpdates = false;
         _updateAnswerWanted = false;
     }
@@ -681,7 +690,7 @@ internal sealed unsafe class AppHost : Win32Window
 
     /// <summary>The tray menu, built anew each time it opens, so it is in the current language (spec 04 §4.5, 05 §5.7).</summary>
     /// <param name="activeKey">The key registered for a hotkey id, or null.</param>
-    internal static HMENU BuildMenu(Func<int, string?> activeKey, bool hotkeysEnabled, ReleaseInfo? availableUpdate)
+    internal static HMENU BuildMenu(Func<int, string?> activeKey, bool hotkeysEnabled, ReleaseInfo? availableUpdate, bool? updateInstallable = null)
     {
         var menu = PInvoke.CreatePopupMenu();
         string Label(string text, int hotkeyId) => activeKey(hotkeyId) is { } key ? $"{text}\t{key}" : text;
@@ -700,8 +709,11 @@ internal sealed unsafe class AppHost : Win32Window
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuPreferences, Strings.MenuPreferences);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuHelp, Strings.MenuHelp);
         if (availableUpdate is { } update)
+        {
+            bool installable = updateInstallable ?? UpdateInstaller.Obstacle(update, out _) == UpdateProblem.None;
             PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuDownloadUpdate, string.Format(
-                UpdateInstaller.Obstacle(update, out _) == UpdateProblem.None ? Strings.MenuInstallUpdate : Strings.MenuDownloadUpdate, update.Version));
+                installable ? Strings.MenuInstallUpdate : Strings.MenuDownloadUpdate, update.Version));
+        }
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuCheckUpdates, Strings.MenuCheckUpdates);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuExit, Strings.MenuExit);
@@ -710,7 +722,7 @@ internal sealed unsafe class AppHost : Win32Window
 
     private void ShowMenu()
     {
-        var menu = BuildMenu(ActiveKey, AppSettings.Current.HotkeysEnabled, _availableUpdate);
+        var menu = BuildMenu(ActiveKey, AppSettings.Current.HotkeysEnabled, _availableUpdate, _availableUpdateInstallable);
 
         // The menu only dismisses on an outside click if its owner is the foreground window.
         PInvoke.SetForegroundWindow(Handle);
@@ -742,6 +754,8 @@ internal sealed unsafe class AppHost : Win32Window
 
     private void Shutdown()
     {
+        if (_shutDown) return;
+        _shutDown = true;
         Lang.Changed -= OnLanguageChanged;
         _session.Cancel("exiting");
         SettingsWindow.CloseIfOpen();

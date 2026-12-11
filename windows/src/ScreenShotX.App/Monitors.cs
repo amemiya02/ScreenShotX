@@ -9,6 +9,8 @@ internal readonly record struct MonitorInfo(nint Handle, RectI Bounds, float Sca
 
 internal static unsafe class Monitors
 {
+    private static readonly MonitorInfo Fallback = new(0, new RectI(0, 0, 1920, 1080), 1f, true);
+
     [ThreadStatic] private static List<MonitorInfo>? _collecting;
 
     /// <summary>Enumerates all current monitors. Fast (well under 1 ms), so every capture re-enumerates instead of caching.</summary>
@@ -27,6 +29,25 @@ internal static unsafe class Monitors
         return list;
     }
 
+    /// <summary>The monitor containing <paramref name="point"/> (or the pointer when null), falling back safely if no monitors are reported.</summary>
+    public static MonitorInfo At(PointI? point = null)
+    {
+        var monitors = Enumerate();
+        if (monitors.Count == 0) return Fallback;
+        PointI target;
+        if (point is { } p) target = p;
+        else
+        {
+            PInvoke.GetCursorPos(out var pt);
+            target = new PointI(pt.X, pt.Y);
+        }
+        return monitors.FirstOrDefault(m => m.Bounds.Contains(target), monitors[0]);
+    }
+
+    /// <summary>The primary monitor from a list, falling back safely when empty.</summary>
+    public static MonitorInfo Primary(IReadOnlyList<MonitorInfo> monitors) =>
+        monitors.Count == 0 ? Fallback : monitors.FirstOrDefault(m => m.IsPrimary, monitors[0]);
+
     public static RectI VirtualBounds(IReadOnlyList<MonitorInfo> monitors)
     {
         RectI all = default;
@@ -44,8 +65,8 @@ internal static unsafe class Monitors
         long bestDistance = long.MaxValue;
         foreach (var m in monitors)
         {
-            long dx = Math.Max(Math.Max(m.Bounds.Left - p.X, 0), p.X - (m.Bounds.Right - 1));
-            long dy = Math.Max(Math.Max(m.Bounds.Top - p.Y, 0), p.Y - (m.Bounds.Bottom - 1));
+            long dx = Math.Max(Math.Max((long)m.Bounds.Left - p.X, 0), (long)p.X - (m.Bounds.Right - 1));
+            long dy = Math.Max(Math.Max((long)m.Bounds.Top - p.Y, 0), (long)p.Y - (m.Bounds.Bottom - 1));
             long d = dx * dx + dy * dy;
             if (d < bestDistance) (bestDistance, best) = (d, m.Scale);
         }

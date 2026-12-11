@@ -5,7 +5,7 @@ internal sealed partial class SettingsWindow
 {
     private const string AutostartKey = "@autostart", AutostartAdminKey = "@autostartAdmin";
 
-    private enum Kind { Check, Number, Text, Folder, Choice, Hotkey, ReadOnly, Note, Warning, Button, Section }
+    private enum Kind { Check, Number, Text, Folder, Choice, Hotkey, ReadOnly, Warning, Button, Section }
 
     /// <summary>One row of a page. <see cref="Key"/> is the setting's name in the file, or empty for rows without a value.</summary>
     private sealed record Row(Kind Kind, string Key, string Label)

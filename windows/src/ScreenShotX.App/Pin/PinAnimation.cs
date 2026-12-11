@@ -186,20 +186,24 @@ internal sealed unsafe class PinAnimation
         try
         {
             fixed (char* text = name) reader->GetMetadataByName(text, &value);
+            // The variant's type is its first two bytes and a number sits at offset 8.
+            byte* raw = (byte*)&value;
+            return *(ushort*)raw switch
+            {
+                VtUi1 => raw[8],
+                VtUi2 => *(ushort*)(raw + 8),
+                VtUi4 => (int)Math.Min(*(uint*)(raw + 8), int.MaxValue),
+                VtBool => *(short*)(raw + 8) != 0 ? 1 : 0,
+                _ => 0,
+            };
         }
         catch (Exception)
         {
             return 0;
         }
-        // The variant's type is its first two bytes and a number sits at offset 8.
-        byte* raw = (byte*)&value;
-        return *(ushort*)raw switch
+        finally
         {
-            VtUi1 => raw[8],
-            VtUi2 => *(ushort*)(raw + 8),
-            VtUi4 => (int)Math.Min(*(uint*)(raw + 8), int.MaxValue),
-            VtBool => *(short*)(raw + 8) != 0 ? 1 : 0,
-            _ => 0,
-        };
+            PInvoke.PropVariantClear(&value);
+        }
     }
 }

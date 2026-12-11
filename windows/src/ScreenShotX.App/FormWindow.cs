@@ -3,10 +3,10 @@ using Windows.Win32.UI.Controls;
 namespace ScreenShotX.App;
 
 /// <summary>
-/// Base of the windows built from standard system controls (preferences, custom capture):
-/// creation at the right scale, the dialog look, and small helpers for the controls. Tab, Enter
-/// and Esc work as in any dialog because the message loop passes its messages through
-/// <see cref="HandleDialogMessage"/> first.
+/// Base of the windows built from standard system controls (custom capture, group manager,
+/// update progress, group name dialog): creation at the right scale, the dialog look, and small
+/// helpers for the controls. Tab, Enter and Esc work as in any dialog because the message loop
+/// passes its messages through <see cref="HandleDialogMessage"/> first.
 /// </summary>
 internal abstract unsafe class FormWindow : Win32Window
 {
@@ -16,7 +16,7 @@ internal abstract unsafe class FormWindow : Win32Window
     protected const uint BmGetCheck = 0x00F0, BmSetCheck = 0x00F1;
     protected const uint CbAddString = 0x0143, CbGetCurSel = 0x0147, CbSetCurSel = 0x014E;
     protected const uint BsAutoCheckBox = 0x0003, BsDefPushButton = 0x0001;
-    protected const uint CbsDropDownList = 0x0003, EsAutoHScroll = 0x0080, EsReadOnly = 0x0800;
+    protected const uint CbsDropDownList = 0x0003, EsAutoHScroll = 0x0080;
     protected const int BnClicked = 0, CbnSelChange = 1;
 
     private static readonly List<FormWindow> OpenForms = new();
@@ -35,30 +35,26 @@ internal abstract unsafe class FormWindow : Win32Window
     }
 
     /// <summary>Creates the window with a client area of the given size, centred on the pointer's screen unless a position is given.</summary>
-    protected void CreateForm(string className, string title, int widthDip, int heightDip, PointI? topLeft = null)
+    protected void CreateForm(string className, string title, int widthDip, int heightDip, PointI? topLeft = null, bool topMost = false)
     {
-        PInvoke.GetCursorPos(out var pt);
-        var monitors = Monitors.Enumerate();
-        var monitor = monitors.FirstOrDefault(m => m.Bounds.Contains(topLeft ?? new PointI(pt.X, pt.Y)), monitors[0]);
+        var monitor = Monitors.At(topLeft);
         _scale = monitor.Scale;
 
         var controls = new INITCOMMONCONTROLSEX
         {
             dwSize = (uint)sizeof(INITCOMMONCONTROLSEX),
-            dwICC = INITCOMMONCONTROLSEX_ICC.ICC_HOTKEY_CLASS | INITCOMMONCONTROLSEX_ICC.ICC_STANDARD_CLASSES | INITCOMMONCONTROLSEX_ICC.ICC_TAB_CLASSES,
+            dwICC = INITCOMMONCONTROLSEX_ICC.ICC_STANDARD_CLASSES | INITCOMMONCONTROLSEX_ICC.ICC_PROGRESS_CLASS,
         };
         PInvoke.InitCommonControlsEx(&controls);
 
         // The size wanted is that of the content; the title bar and borders come on top.
         const WINDOW_STYLE style = WINDOW_STYLE.WS_POPUP | WINDOW_STYLE.WS_CAPTION | WINDOW_STYLE.WS_SYSMENU;
-        const WINDOW_EX_STYLE exStyle = WINDOW_EX_STYLE.WS_EX_CONTROLPARENT | WINDOW_EX_STYLE.WS_EX_DLGMODALFRAME;
+        var exStyle = WINDOW_EX_STYLE.WS_EX_CONTROLPARENT | WINDOW_EX_STYLE.WS_EX_DLGMODALFRAME | (topMost ? WINDOW_EX_STYLE.WS_EX_TOPMOST : 0);
         var frame = new RECT { right = Px(widthDip), bottom = Px(heightDip) };
         PInvoke.AdjustWindowRectExForDpi(&frame, style, false, exStyle, (uint)MathF.Round(96 * _scale));
         int width = frame.right - frame.left, height = frame.bottom - frame.top;
-        var bounds = topLeft is { } at
-            ? new RectI(at.X, at.Y, width, height)
-            : new RectI(monitor.Bounds.X + (monitor.Bounds.Width - width) / 2, monitor.Bounds.Y + (monitor.Bounds.Height - height) / 2, width, height);
-        Create(className, title, style, exStyle, bounds);
+        var corner = topLeft ?? PinPlacement.Centered(monitor.Bounds, width, height);
+        Create(className, title, style, exStyle, new RectI(corner.X, corner.Y, width, height));
         OpenForms.Add(this);
         Lang.Changed += OnLanguageChanged;
 
@@ -67,10 +63,10 @@ internal abstract unsafe class FormWindow : Win32Window
             FONT_QUALITY.CLEARTYPE_QUALITY, 0, "Microsoft YaHei UI");
     }
 
-    /// <summary>As <see cref="CreateForm(string, string, int, int, PointI?)"/>, with a title that follows the interface language.</summary>
-    protected void CreateForm(string className, Func<string> title, int widthDip, int heightDip, PointI? topLeft = null)
+    /// <summary>As <see cref="CreateForm(string, string, int, int, PointI?, bool)"/>, with a title that follows the interface language.</summary>
+    protected void CreateForm(string className, Func<string> title, int widthDip, int heightDip, PointI? topLeft = null, bool topMost = false)
     {
-        CreateForm(className, title(), widthDip, heightDip, topLeft);
+        CreateForm(className, title(), widthDip, heightDip, topLeft, topMost);
         _texts.Add((Handle, title));
     }
 
@@ -160,7 +156,7 @@ internal abstract unsafe class FormWindow : Win32Window
         int length = PInvoke.GetWindowTextLength(control);
         if (length <= 0) return "";
         var buffer = new char[length + 1];
-        fixed (char* p = buffer) return new string(p, 0, PInvoke.GetWindowText(control, p, length + 1));
+        fixed (char* p = buffer) return new string(p, 0, Math.Max(0, PInvoke.GetWindowText(control, p, length + 1)));
     }
 
     protected static void SetEnabled(HWND control, bool enabled) => PInvoke.EnableWindow(control, enabled);
@@ -179,8 +175,6 @@ internal abstract unsafe class FormWindow : Win32Window
     /// <summary>A control was used: a button clicked (code 0), a list's selection changed, and so on.</summary>
     protected abstract void OnCommand(int id, int code);
 
-    protected virtual void OnNotify(NMHDR* header) { }
-
     /// <summary>Esc, Cancel or the close box.</summary>
     protected virtual void OnCancel() => Destroy();
 
@@ -197,14 +191,14 @@ internal abstract unsafe class FormWindow : Win32Window
                 return (LRESULT)1;
 
             case PInvoke.WM_PRINTCLIENT:
-                // Themed check boxes and tabs ask the parent to draw what is behind them.
+                // Themed check boxes and controls ask the parent to draw what is behind them.
                 PInvoke.GetClientRect(Handle, out var area);
                 PInvoke.FillRect((HDC)(nint)wParam.Value, &area, PInvoke.GetSysColorBrush(SYS_COLOR_INDEX.COLOR_3DFACE));
                 return default;
 
             case PInvoke.WM_CTLCOLORBTN:
             case PInvoke.WM_CTLCOLORSTATIC:
-                // Labels, check boxes and read-only fields sit on the window's own background.
+                // Labels and check boxes sit on the window's own background.
                 PInvoke.SetBkMode((HDC)(nint)wParam.Value, BACKGROUND_MODE.TRANSPARENT);
                 return (LRESULT)(nint)PInvoke.GetSysColorBrush(SYS_COLOR_INDEX.COLOR_3DFACE).Value;
 
@@ -213,10 +207,6 @@ internal abstract unsafe class FormWindow : Win32Window
                 if (id == IdCancel && code == BnClicked) OnCancel();
                 else OnCommand(id, code);
                 return default;
-
-            case PInvoke.WM_NOTIFY:
-                OnNotify((NMHDR*)lParam.Value);
-                break;
 
             case PInvoke.WM_CLOSE:
                 OnCancel();

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Windows.Win32.Graphics.Direct2D;
 using Windows.Win32.Graphics.Direct2D.Common;
 using Windows.Win32.Graphics.DirectWrite;
@@ -51,6 +52,7 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
         PInvoke.SetWindowPos(Handle, HWND.HWND_TOPMOST, Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height,
             SET_WINDOW_POS_FLAGS.SWP_SHOWWINDOW | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE);
         Render();
+        PInvoke.ValidateRect(Handle, (RECT*)null);
     }
 
     /// <summary>The frozen frame changed under us: take its pixels again.</summary>
@@ -67,6 +69,7 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
     public void Hide()
     {
         EndTextInput();
+        StopMotionTimer();
         PInvoke.ShowWindow(Handle, SHOW_WINDOW_CMD.SW_HIDE);
         ReleaseBitmap();
         // The blurred copies under the toolbar and the hints were made from this frame.
@@ -81,6 +84,8 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
 
     public void Dispose()
     {
+        EndTextInput();
+        StopMotionTimer();
         ReleaseTarget();
         Destroy();
     }
@@ -90,8 +95,14 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
         switch (msg)
         {
             case PInvoke.WM_PAINT:
-                Render();
-                PInvoke.ValidateRect(Handle, (RECT*)null);
+                try
+                {
+                    Render();
+                }
+                finally
+                {
+                    PInvoke.ValidateRect(Handle, (RECT*)null);
+                }
                 return default;
 
             case PInvoke.WM_ERASEBKGND:
@@ -273,6 +284,12 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
         rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_ALIASED);
 
         var hr = rt->EndDraw();
+        // Flush deferred text cache eviction only after EndDraw() has finished using every layout.
+        if (_evictTexts)
+        {
+            _evictTexts = false;
+            ReleaseTexts();
+        }
         if (hr == HRESULT.D2DERR_RECREATE_TARGET)
         {
             // The graphics device was lost: rebuild the target; the next paint re-uploads the frame.
@@ -536,9 +553,18 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
             throw new InvalidOperationException("The frozen frame does not cover this monitor");
 
         var props = new D2D1_BITMAP_PROPERTIES { pixelFormat = OpaqueBgra, dpiX = 96, dpiY = 96 };
+        var size = new D2D_SIZE_U { width = (uint)Bounds.Width, height = (uint)Bounds.Height };
         ID2D1Bitmap* bitmap;
-        _target->CreateBitmap(new D2D_SIZE_U { width = (uint)Bounds.Width, height = (uint)Bounds.Height },
-            frame.PixelsAt(Bounds), (uint)frame.Stride, in props, &bitmap);
+        try
+        {
+            _target->CreateBitmap(size, frame.PixelsAt(Bounds), (uint)frame.Stride, in props, &bitmap);
+        }
+        catch (COMException ex) when (ex.HResult == HRESULT.D2DERR_RECREATE_TARGET)
+        {
+            ReleaseTarget();
+            CreateTarget();
+            _target->CreateBitmap(size, frame.PixelsAt(Bounds), (uint)frame.Stride, in props, &bitmap);
+        }
         _bitmap = bitmap;
     }
 

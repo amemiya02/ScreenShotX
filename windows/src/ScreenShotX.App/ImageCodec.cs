@@ -1,3 +1,4 @@
+using System.Buffers;
 using Windows.Win32.System.Com.StructuredStorage;
 using Windows.Win32.System.Variant;
 using Windows.Win32.Graphics.Imaging;
@@ -13,6 +14,7 @@ namespace ScreenShotX.App;
 internal static unsafe class ImageCodec
 {
     private const uint GenericWrite = 0x40000000;
+    private const int RpcEChangedMode = unchecked((int)0x80010106);
 
     /// <summary>Extensions the save dialog offers, lower case with the dot. The first is the default.</summary>
     public static readonly string[] SaveExtensions = [".png", ".jpg", ".bmp"];
@@ -25,6 +27,7 @@ internal static unsafe class ImageCodec
     public static byte[]? Load(string path, out int width, out int height, bool keepAlpha = false)
     {
         width = height = 0;
+        bool comInit = EnsureCom();
         IWICImagingFactory* factory = null;
         IWICBitmapDecoder* decoder = null;
         try
@@ -43,6 +46,7 @@ internal static unsafe class ImageCodec
         {
             if (decoder is not null) decoder->Release();
             if (factory is not null) factory->Release();
+            if (comInit) PInvoke.CoUninitialize();
         }
     }
 
@@ -51,6 +55,7 @@ internal static unsafe class ImageCodec
     {
         width = height = 0;
         if (file.IsEmpty) return null;
+        bool comInit = EnsureCom();
         IWICImagingFactory* factory = null;
         IWICStream* stream = null;
         IWICBitmapDecoder* decoder = null;
@@ -75,6 +80,7 @@ internal static unsafe class ImageCodec
             if (decoder is not null) decoder->Release();
             if (stream is not null) stream->Release();
             if (factory is not null) factory->Release();
+            if (comInit) PInvoke.CoUninitialize();
         }
     }
 
@@ -99,15 +105,8 @@ internal static unsafe class ImageCodec
             fixed (byte* p = pixels)
                 converter->CopyPixels(null, w * 4, (uint)pixels.Length, p);
 
-            for (int i = 0; !keepAlpha && i < pixels.Length; i += 4)
-            {
-                int a = pixels[i + 3];
-                if (a == 255) continue;
-                pixels[i] = (byte)((pixels[i] * a + 255 * (255 - a)) / 255);
-                pixels[i + 1] = (byte)((pixels[i + 1] * a + 255 * (255 - a)) / 255);
-                pixels[i + 2] = (byte)((pixels[i + 2] * a + 255 * (255 - a)) / 255);
-                pixels[i + 3] = 255;
-            }
+            if (!keepAlpha && AlphaImage.HasTransparency(pixels))
+                pixels = AlphaImage.Flatten(pixels);
             width = (int)w;
             height = (int)h;
             return pixels;
@@ -135,18 +134,9 @@ internal static unsafe class ImageCodec
 
         // Neither format keeps transparency: write three bytes per pixel.
         int stride = (width * 3 + 3) & ~3;
-        var bgr = new byte[stride * height];
-        for (int y = 0; y < height; y++)
-        {
-            int from = y * width * 4, to = y * stride;
-            for (int x = 0; x < width; x++, from += 4, to += 3)
-            {
-                bgr[to] = bgra[from];
-                bgr[to + 1] = bgra[from + 1];
-                bgr[to + 2] = bgra[from + 2];
-            }
-        }
-
+        int totalBytes = checked(stride * height);
+        byte[] bgr = ArrayPool<byte>.Shared.Rent(totalBytes);
+        bool comInit = EnsureCom();
         IWICImagingFactory* factory = null;
         IWICStream* stream = null;
         IWICBitmapEncoder* encoder = null;
@@ -154,6 +144,22 @@ internal static unsafe class ImageCodec
         IPropertyBag2* options = null;
         try
         {
+            fixed (byte* sBase = bgra)
+            fixed (byte* dBase = bgr)
+            {
+                for (int y = 0; y < height; y++)
+                {
+                    byte* s = sBase + (long)y * width * 4;
+                    byte* d = dBase + (long)y * stride;
+                    for (int x = 0; x < width; x++, s += 4, d += 3)
+                    {
+                        d[0] = s[0];
+                        d[1] = s[1];
+                        d[2] = s[2];
+                    }
+                }
+            }
+
             factory = CreateFactory();
             factory->CreateStream(&stream);
             fixed (char* name = path) stream->InitializeFromFilename(name, GenericWrite);
@@ -175,9 +181,11 @@ internal static unsafe class ImageCodec
             }
             frame->Initialize(options);
             frame->SetSize((uint)width, (uint)height);
-            Guid format = PInvoke.GUID_WICPixelFormat24bppBGR;
+            Guid wanted = PInvoke.GUID_WICPixelFormat24bppBGR;
+            Guid format = wanted;
             frame->SetPixelFormat(&format);
-            fixed (byte* p = bgr) frame->WritePixels((uint)height, (uint)stride, (uint)bgr.Length, p);
+            if (format != wanted) throw new NotSupportedException($"WIC encoder rejected 24bppBGR ({format})");
+            fixed (byte* p = bgr) frame->WritePixels((uint)height, (uint)stride, (uint)totalBytes, p);
             frame->Commit();
             encoder->Commit();
         }
@@ -188,7 +196,16 @@ internal static unsafe class ImageCodec
             if (encoder is not null) encoder->Release();
             if (stream is not null) stream->Release();
             if (factory is not null) factory->Release();
+            if (comInit) PInvoke.CoUninitialize();
+            ArrayPool<byte>.Shared.Return(bgr);
         }
+    }
+
+    // Worker threads (e.g. ImageOutput.SaveInBackground) do not initialize COM by default.
+    private static bool EnsureCom()
+    {
+        var hr = PInvoke.CoInitializeEx(null, COINIT.COINIT_MULTITHREADED);
+        return hr.Succeeded && hr.Value != RpcEChangedMode;
     }
 
     private static IWICImagingFactory* CreateFactory()

@@ -23,6 +23,7 @@ internal static unsafe class PinDrop
         public void** Vtable;
         public nint Pin;   // GCHandle of the PinWindow
         public int References;
+        public byte Accepting;
     }
 
     private static readonly void** Vtable = CreateVtable();
@@ -119,31 +120,32 @@ internal static unsafe class PinDrop
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static int DragEnter(Target* self, IDataObject* data, uint keys, long point, uint* effect)
     {
+        bool accepting = false;
         try
         {
-            // Remembered for DragOver, which is not given the data again.
-            _accepting = data is not null && PinClipboard.HasImage(data);
+            // Remembered per target for DragOver, which is not given the data again.
+            accepting = data is not null && PinClipboard.HasImage(data);
         }
         catch (Exception ex)
         {
             Log.Error("Drag onto a pin failed", ex);
-            _accepting = false;
         }
-        if (effect is not null) *effect = _accepting ? (uint)DROPEFFECT.DROPEFFECT_COPY : (uint)DROPEFFECT.DROPEFFECT_NONE;
+        self->Accepting = accepting ? (byte)1 : (byte)0;
+        if (effect is not null) *effect = accepting ? (uint)DROPEFFECT.DROPEFFECT_COPY : (uint)DROPEFFECT.DROPEFFECT_NONE;
         return SOk;
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static int DragOver(Target* self, uint keys, long point, uint* effect)
     {
-        if (effect is not null) *effect = _accepting ? (uint)DROPEFFECT.DROPEFFECT_COPY : (uint)DROPEFFECT.DROPEFFECT_NONE;
+        if (effect is not null) *effect = self->Accepting != 0 ? (uint)DROPEFFECT.DROPEFFECT_COPY : (uint)DROPEFFECT.DROPEFFECT_NONE;
         return SOk;
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static int DragLeave(Target* self)
     {
-        _accepting = false;
+        self->Accepting = 0;
         return SOk;
     }
 
@@ -170,10 +172,8 @@ internal static unsafe class PinDrop
         {
             Log.Error("Drop on a pin failed", ex);
         }
-        _accepting = false;
+        self->Accepting = 0;
         if (effect is not null) *effect = taken ? (uint)DROPEFFECT.DROPEFFECT_COPY : (uint)DROPEFFECT.DROPEFFECT_NONE;
         return SOk;
     }
-
-    private static bool _accepting;
 }

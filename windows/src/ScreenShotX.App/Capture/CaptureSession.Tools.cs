@@ -114,7 +114,16 @@ internal sealed unsafe partial class CaptureSession
         if (Frame is null || Model?.Selection is not { } sel) return;
         var owner = WindowAt(new PointI(sel.Left, sel.Top));
         float scale = MonitorAt(new PointI(sel.Left, sel.Top)).Scale;
-        var printer = Printing.AskPrinter(owner.Handle);
+        HDC printer;
+        _inDialog = true;
+        try
+        {
+            printer = Printing.AskPrinter(owner.Handle);
+        }
+        finally
+        {
+            _inDialog = false;
+        }
         if (printer.IsNull)
         {
             if (IsActive) PInvoke.SetForegroundWindow(owner.Handle);
@@ -214,7 +223,8 @@ internal sealed unsafe partial class CaptureSession
         }
         var style = editor.Style;
         var font = new LOGFONTW { lfHeight = -(int)style.FontSize, lfWeight = style.Bold ? 700 : 400, lfItalic = (byte)(style.Italic ? 1 : 0), lfCharSet = FONT_CHARSET.DEFAULT_CHARSET };
-        (style.FontName ?? AnnotationRenderer.TextFont).AsSpan().CopyTo(font.lfFaceName.AsSpan()[..31]);
+        var face = (style.FontName ?? AnnotationRenderer.TextFont).AsSpan();
+        face[..Math.Min(face.Length, 31)].CopyTo(font.lfFaceName.AsSpan());
         var dialog = new CHOOSEFONTW
         {
             lStructSize = (uint)sizeof(CHOOSEFONTW),
@@ -223,7 +233,16 @@ internal sealed unsafe partial class CaptureSession
             // The size and the colour have their own controls on the toolbar.
             Flags = CHOOSEFONT_FLAGS.CF_SCREENFONTS | CHOOSEFONT_FLAGS.CF_INITTOLOGFONTSTRUCT | CHOOSEFONT_FLAGS.CF_NOVERTFONTS | CHOOSEFONT_FLAGS.CF_NOSCRIPTSEL,
         };
-        bool ok = PInvoke.ChooseFont(&dialog);
+        bool ok;
+        _inDialog = true;
+        try
+        {
+            ok = PInvoke.ChooseFont(&dialog);
+        }
+        finally
+        {
+            _inDialog = false;
+        }
         if (!IsActive || !ReferenceEquals(Editor, editor)) return;
         if (ok) editor.SetFont(font.lfFaceName.ToString(), font.lfWeight >= 600, font.lfItalic != 0);
         PInvoke.SetForegroundWindow(window.Handle);
@@ -310,8 +329,13 @@ internal sealed unsafe partial class CaptureSession
             int width = s.Width, height = Math.Max(1, (int)Math.Round(width / q));
             if (s.Top + height > model.Bounds.Bottom)
             {
-                height = model.Bounds.Bottom - s.Top;
+                height = Math.Max(1, model.Bounds.Bottom - s.Top);
                 width = Math.Max(1, (int)Math.Round(height * q));
+            }
+            if (s.Left + width > model.Bounds.Right)
+            {
+                width = Math.Max(1, model.Bounds.Right - s.Left);
+                height = Math.Max(1, Math.Min(model.Bounds.Bottom - s.Top, (int)Math.Round(width / q)));
             }
             model.Select(new RectI(s.Left, s.Top, width, height));
         }
@@ -380,6 +404,7 @@ internal static unsafe class WinKeyHook
     public static void Install()
     {
         if (Installed) return;
+        Guard.Reset();
         _hook = PInvoke.SetWindowsHookEx(WINDOWS_HOOK_ID.WH_KEYBOARD_LL, &Callback, PInvoke.GetModuleHandle((PCWSTR)null), 0);
         if (_hook.IsNull) Log.Warn("The Windows key could not be watched");
     }
@@ -389,6 +414,7 @@ internal static unsafe class WinKeyHook
         if (!Installed) return;
         PInvoke.UnhookWindowsHookEx(_hook);
         _hook = default;
+        Guard.Reset();
         if (Masked > _reported) Log.Info($"Windows key held back {Masked - _reported} times");
         _reported = Masked;
     }

@@ -21,9 +21,11 @@ internal sealed unsafe partial class CaptureSession
     private static readonly uint[] CustomColors = new uint[16];
 
     private bool _whiteboard;
+    private bool _singleScreenWhiteboard;
     private bool _toolbarHidden;
     private bool _spaceDown;
     private bool _refreshing;
+    private bool _inDialog;
 
     private ElementFinder? _elements;
     private bool _elementMode;
@@ -66,6 +68,7 @@ internal sealed unsafe partial class CaptureSession
     private void ResetExtras()
     {
         _whiteboard = false;
+        _singleScreenWhiteboard = false;
         _toolbarHidden = false;
         _spaceDown = false;
         _elementRect = null;
@@ -414,6 +417,7 @@ internal sealed unsafe partial class CaptureSession
         }
 
         _whiteboard = true;
+        _singleScreenWhiteboard = options is { CurrentScreen: true };
         _toolbarHidden = true;
         Model = new SelectionModel(bounds);
         Model.Select(bounds);
@@ -486,7 +490,17 @@ internal sealed unsafe partial class CaptureSession
                 lpCustColors = (COLORREF*)custom,
                 Flags = CHOOSECOLOR_FLAGS.CC_RGBINIT | CHOOSECOLOR_FLAGS.CC_FULLOPEN | CHOOSECOLOR_FLAGS.CC_ANYCOLOR,
             };
-            if (!PInvoke.ChooseColor(&dialog) || !IsActive || !ReferenceEquals(Editor, editor)) return;
+            bool ok;
+            _inDialog = true;
+            try
+            {
+                ok = PInvoke.ChooseColor(&dialog);
+            }
+            finally
+            {
+                _inDialog = false;
+            }
+            if (!ok || !IsActive || !ReferenceEquals(Editor, editor)) return;
             uint chosen = dialog.rgbResult.Value;
             editor.SetColor(((chosen & 0xFF) << 16) | (chosen & 0xFF00) | ((chosen >> 16) & 0xFF));
         }

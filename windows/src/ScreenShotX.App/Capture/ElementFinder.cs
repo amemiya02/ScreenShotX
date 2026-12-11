@@ -122,9 +122,10 @@ internal sealed class ElementFinder
         {
             IUIAutomation* automation = null;
             IUIAutomationTreeWalker* walker = null;
+            bool comInit = false;
             try
             {
-                PInvoke.CoInitializeEx(null, COINIT.COINIT_MULTITHREADED);
+                comInit = PInvoke.CoInitializeEx(null, COINIT.COINIT_MULTITHREADED).Succeeded;
                 automation = Create();
                 if (automation is not null) ControlViewWalker(automation, &walker);
                 if (automation is null || walker is null)
@@ -170,6 +171,7 @@ internal sealed class ElementFinder
             {
                 if (walker is not null) walker->Release();
                 if (automation is not null) automation->Release();
+                if (comInit) PInvoke.CoUninitialize();
             }
         }
 
@@ -221,48 +223,59 @@ internal sealed class ElementFinder
             IUIAutomationElement* element = null;
             if (ElementFromHandle(automation, window, &element).Failed || element is null) return;
 
-            long start = Stopwatch.GetTimestamp();
-            bool TimeUp() => Stopwatch.GetElapsedTime(start).TotalMilliseconds > BudgetMilliseconds;
-            for (int depth = 0; depth < MaxDepth && element is not null && !TimeUp(); depth++)
+            IUIAutomationElement* best = null;
+            IUIAutomationElement* child = null;
+            try
             {
-                IUIAutomationElement* best = null;
-                RectI bestRect = default;
-                long bestArea = long.MaxValue;
-
-                IUIAutomationElement* child = null;
-                if (Step(walker, FirstChildSlot, element, &child).Failed) child = null;
-                for (int seen = 0; child is not null; seen++)
+                long start = Stopwatch.GetTimestamp();
+                bool TimeUp() => Stopwatch.GetElapsedTime(start).TotalMilliseconds > BudgetMilliseconds;
+                for (int depth = 0; depth < MaxDepth && element is not null && !TimeUp(); depth++)
                 {
-                    RECT r;
-                    bool inside = false;
-                    if (BoundingRectangle(child, &r).Succeeded)
+                    best = null;
+                    RectI bestRect = default;
+                    long bestArea = long.MaxValue;
+
+                    child = null;
+                    if (Step(walker, FirstChildSlot, element, &child).Failed) child = null;
+                    for (int seen = 0; child is not null; seen++)
                     {
-                        var rect = RectI.FromEdges(r.left, r.top, r.right, r.bottom);
-                        long area = (long)rect.Width * rect.Height;
-                        if (!rect.IsEmpty && rect.Contains(p) && area < bestArea)
+                        RECT r;
+                        bool inside = false;
+                        if (BoundingRectangle(child, &r).Succeeded)
                         {
-                            inside = true;
-                            bestRect = rect;
-                            bestArea = area;
+                            var rect = RectI.FromEdges(r.left, r.top, r.right, r.bottom);
+                            long area = (long)rect.Width * rect.Height;
+                            if (!rect.IsEmpty && rect.Contains(p) && area < bestArea)
+                            {
+                                inside = true;
+                                bestRect = rect;
+                                bestArea = area;
+                            }
                         }
+
+                        IUIAutomationElement* next = null;
+                        if (seen + 1 >= MaxChildren || TimeUp() || Step(walker, NextSiblingSlot, child, &next).Failed) next = null;
+                        if (inside)
+                        {
+                            if (best is not null) best->Release();
+                            best = child;
+                        }
+                        else child->Release();
+                        child = next;
                     }
 
-                    IUIAutomationElement* next = null;
-                    if (seen + 1 >= MaxChildren || TimeUp() || Step(walker, NextSiblingSlot, child, &next).Failed) next = null;
-                    if (inside)
-                    {
-                        if (best is not null) best->Release();
-                        best = child;
-                    }
-                    else child->Release();
-                    child = next;
+                    element->Release();
+                    element = best;
+                    best = null;
+                    if (element is not null) chain.Add(bestRect);
                 }
-
-                element->Release();
-                element = best;
-                if (best is not null) chain.Add(bestRect);
             }
-            if (element is not null) element->Release();
+            finally
+            {
+                if (child is not null) child->Release();
+                if (best is not null) best->Release();
+                if (element is not null) element->Release();
+            }
         }
 
         [ThreadStatic] private static List<RectI>? _children;

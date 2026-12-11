@@ -300,9 +300,12 @@ internal static unsafe class UpdateInstaller
             }
             // A file the system cannot run must not put up the system's own error box, which would
             // sit on the screen while this side waits; the child inherits the mode. Our message follows.
-            var mode = PInvoke.SetErrorMode(global::Windows.Win32.System.Diagnostics.Debug.THREAD_ERROR_MODE.SEM_FAILCRITICALERRORS | global::Windows.Win32.System.Diagnostics.Debug.THREAD_ERROR_MODE.SEM_NOOPENFILEERRORBOX);
+            global::Windows.Win32.System.Diagnostics.Debug.THREAD_ERROR_MODE previousMode = default;
+            bool modeChanged = PInvoke.SetThreadErrorMode(
+                global::Windows.Win32.System.Diagnostics.Debug.THREAD_ERROR_MODE.SEM_FAILCRITICALERRORS | global::Windows.Win32.System.Diagnostics.Debug.THREAD_ERROR_MODE.SEM_NOOPENFILEERRORBOX,
+                &previousMode);
             try { started = Process.Start(start); }
-            finally { PInvoke.SetErrorMode(mode); }
+            finally { if (modeChanged) PInvoke.SetThreadErrorMode(previousMode, null); }
             for (int waited = 0; started is not null && !running && waited < StartTimeout && !started.HasExited; waited += 100)
                 running = signal.WaitOne(100);
         }
@@ -356,8 +359,13 @@ internal static unsafe class UpdateInstaller
             var (file, target, moved) = steps[i];
             if (File.Exists(target) && SameFile(file.Hold, target))
             {
-                // A file that was just running may not be deletable yet; it can be renamed out of the way.
-                if (!Retry(() => File.Move(target, file.Staged))) Retry(() => File.Delete(target));
+                // A file that was just running may not be deletable yet; try moving it back first.
+                // If falling back to Delete, release our own open handle first so Windows does not leave it STATUS_DELETE_PENDING.
+                if (!Retry(() => File.Move(target, file.Staged)))
+                {
+                    file.Hold.Dispose();
+                    Retry(() => File.Delete(target));
+                }
             }
             if (moved is not null && !Retry(() => File.Move(moved, target)))
             {
@@ -385,9 +393,9 @@ internal static unsafe class UpdateInstaller
         created.AddRange(missing);
     }
 
-    private static bool Retry(Action step)
+    private static bool Retry(Action step, int attempts = 30)
     {
-        for (int attempt = 0; attempt < 30; attempt++)
+        for (int attempt = 0; attempt < attempts; attempt++)
         {
             try
             {
@@ -502,30 +510,10 @@ internal static unsafe class UpdateInstaller
         if (OwnPath is not { } own) return;
         string backup = BackupFolder(own);
         // The files are free a moment after their process has gone.
-        for (int attempt = 0; attempt < 20 && Directory.Exists(backup); attempt++)
-        {
-            try
-            {
-                Directory.Delete(backup, recursive: true);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                Thread.Sleep(100);
-            }
-        }
+        if (Directory.Exists(backup)) Retry(() => { if (Directory.Exists(backup)) Directory.Delete(backup, recursive: true); }, attempts: 20);
         // An update from the single-file version leaves its program file under this name.
         string old = Path.ChangeExtension(own, ".old.exe");
-        for (int attempt = 0; attempt < 20 && File.Exists(old); attempt++)
-        {
-            try
-            {
-                File.Delete(old);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                Thread.Sleep(100);
-            }
-        }
+        if (File.Exists(old)) Retry(() => { if (File.Exists(old)) File.Delete(old); }, attempts: 20);
         Sweep();
         Log.Info(Directory.Exists(backup) || File.Exists(old) ? "Update: the previous version's files could not be removed yet" : $"Updated to {Updater.Version}");
     }

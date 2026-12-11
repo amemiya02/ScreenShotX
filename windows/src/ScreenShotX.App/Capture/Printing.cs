@@ -1,10 +1,11 @@
+using System.Buffers;
 using Windows.Win32.Storage.Xps;
 using Windows.Win32.UI.Controls.Dialogs;
 
 namespace ScreenShotX.App.Capture;
 
 /// <summary>
-/// Sends a picture to a printer (spec 04 §4.7, output target <c>print</c>): the system's print
+/// Sends a picture (capture or pin) to a printer (spec 03 §3.3, 04 §4.7): the system's print
 /// dialog chooses the printer, then the picture goes on one page, at its natural size or
 /// smaller, in the middle (<see cref="PrintLayout"/>).
 /// </summary>
@@ -37,14 +38,14 @@ internal static unsafe class Printing
     }
 
     /// <summary>Prints on a worker thread, so a slow printer does not hold the app up. The device context is released there.</summary>
-    public static void PrintInBackground(HDC printer, byte[] bgra, int width, int height, float scale)
+    public static void PrintInBackground(HDC printer, byte[] bgra, int width, int height, float scale, string label = "Capture succeeded")
     {
         ThreadPool.QueueUserWorkItem(_ =>
         {
             try
             {
                 bool ok = Print(printer, bgra, width, height, scale, null);
-                Log.Info(ok ? $"Capture succeeded: printed {width}×{height}" : "Printing failed");
+                Log.Info(ok ? $"{label}: printed {width}×{height}" : "Printing failed");
             }
             catch (Exception ex)
             {
@@ -85,30 +86,44 @@ internal static unsafe class Printing
     /// <summary>
     /// Draws the picture onto a page: a device context whose origin is the top-left corner of
     /// the printable area. Returns where it went, in the page's own dots.
+    /// Bottom-up rows are handed to StretchDIBits so every printer driver accepts them.
     /// </summary>
     /// <param name="scale">Scale factor of the screen the picture came from: 96 × scale of its pixels make an inch.</param>
     public static RectI Render(HDC page, byte[] bgra, int width, int height, float scale, int pageWidth, int pageHeight, int dpiX, int dpiY)
     {
         var place = PrintLayout.Fit(width, height, 96.0 * Math.Max(0.25f, scale), pageWidth, pageHeight, dpiX, dpiY);
         if (place.IsEmpty) return place;
-        var info = new BITMAPINFO
+
+        int rowBytes = checked(width * 4);
+        int total = checked(rowBytes * height);
+        byte[] rows = ArrayPool<byte>.Shared.Rent(total);
+        try
         {
-            bmiHeader =
+            for (int y = 0; y < height; y++)
+                Buffer.BlockCopy(bgra, (height - 1 - y) * rowBytes, rows, y * rowBytes, rowBytes);
+            var info = new BITMAPINFO
             {
-                biSize = (uint)sizeof(BITMAPINFOHEADER),
-                biWidth = width,
-                biHeight = -height, // top-down
-                biPlanes = 1,
-                biBitCount = 32,
-                biCompression = 0, // BI_RGB
-            },
-        };
-        // Averages the pixels when the picture is made smaller, instead of dropping rows and columns.
-        PInvoke.SetStretchBltMode(page, STRETCH_BLT_MODE.HALFTONE);
-        PInvoke.SetBrushOrgEx(page, 0, 0, null);
-        fixed (byte* pixels = bgra)
-            PInvoke.StretchDIBits(page, place.X, place.Y, place.Width, place.Height, 0, 0, width, height, pixels, &info, DIB_USAGE.DIB_RGB_COLORS, ROP_CODE.SRCCOPY);
-        return place;
+                bmiHeader =
+                {
+                    biSize = (uint)sizeof(BITMAPINFOHEADER),
+                    biWidth = width,
+                    biHeight = height, // bottom-up: accepted by every printer driver
+                    biPlanes = 1,
+                    biBitCount = 32,
+                    biCompression = 0, // BI_RGB
+                },
+            };
+            // Averages the pixels when the picture is made smaller, instead of dropping rows and columns.
+            PInvoke.SetStretchBltMode(page, STRETCH_BLT_MODE.HALFTONE);
+            PInvoke.SetBrushOrgEx(page, 0, 0, null);
+            fixed (byte* pixels = rows)
+                PInvoke.StretchDIBits(page, place.X, place.Y, place.Width, place.Height, 0, 0, width, height, pixels, &info, DIB_USAGE.DIB_RGB_COLORS, ROP_CODE.SRCCOPY);
+            return place;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rows);
+        }
     }
 
     /// <summary>A device context for a printer by its name, without any dialog; nothing when there is no such printer.</summary>

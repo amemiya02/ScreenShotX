@@ -46,7 +46,7 @@ internal sealed unsafe partial class PinWindow : Win32Window
     private int _frame;
     private readonly int _line;
     private readonly float _scale;
-    private Frame _image;
+    private Frame? _image;
     private byte[] _pixels;
     private int _width, _height;
     private double _zoom = 1.0;
@@ -83,7 +83,7 @@ internal sealed unsafe partial class PinWindow : Win32Window
         Bottom = 8,
     }
 
-    private PinWindow(string id, byte[] bgra, int width, int height, PointI imageTopLeft, float scale, bool shadow)
+    private PinWindow(string id, byte[] bgra, int width, int height, PointI imageTopLeft, float scale, bool shadow, bool deferRefresh = false)
     {
         Id = id;
         ImageFile = id + ".png";
@@ -94,7 +94,6 @@ internal sealed unsafe partial class PinWindow : Win32Window
         _alpha = AlphaImage.HasTransparency(bgra);
         _shadow = shadow;
         _perPixel = _alpha || _shadow;
-        _image = ToFrame(bgra, width, height);
         _line = Math.Max(1, (int)MathF.Round(FrameDip * scale));
         _frame = Margin(shadow);
         // The frame is drawn outside the image, so the image itself lands on the requested position.
@@ -106,8 +105,10 @@ internal sealed unsafe partial class PinWindow : Win32Window
             bounds, doubleClicks: true);
         DisableInputMethod();
         PinDrop.Register(this);
-        Refresh();
+        if (!deferRefresh) Refresh();
     }
+
+    private Frame EnsureImage() => _image ??= ToFrame(_pixels, _width, _height);
 
     /// <summary>Opens the annotation tools on a pin; set by the app, which owns the editor.</summary>
     public static Action<PinWindow>? Annotate { get; set; }
@@ -166,7 +167,7 @@ internal sealed unsafe partial class PinWindow : Win32Window
     public static PinWindow Create(byte[] bgra, int width, int height, PointI imageTopLeft, float scale, string? sourceText = null,
         PinKind kind = PinKind.Image, PinAnimation? animation = null)
     {
-        var pin = new PinWindow(PinRecord.NewId(), bgra, width, height, imageTopLeft, scale, AppSettings.Current.PinShadow)
+        var pin = new PinWindow(PinRecord.NewId(), bgra, width, height, imageTopLeft, scale, AppSettings.Current.PinShadow, deferRefresh: true)
         {
             SourceText = sourceText,
             Kind = kind,
@@ -231,13 +232,13 @@ internal sealed unsafe partial class PinWindow : Win32Window
         var view = new RectI(origin.X, origin.Y, Math.Max(1, (int)Math.Round(width * zoom)), Math.Max(1, (int)Math.Round(height * zoom)));
         if (!screens.Any(m => !m.Bounds.Intersect(view).IsEmpty))
         {
-            var primary = screens.FirstOrDefault(m => m.IsPrimary, screens[0]);
+            var primary = Monitors.Primary(screens);
             origin = PinPlacement.Centered(primary.Bounds, view.Width, view.Height);
             Log.Info("A restored pin was off every screen and was moved back");
         }
 
         float scale = Monitors.ScaleAt(screens, origin);
-        var pin = new PinWindow(record.Id, bgra, width, height, origin, scale, record.Shadow)
+        var pin = new PinWindow(record.Id, bgra, width, height, origin, scale, record.Shadow, deferRefresh: true)
         {
             ImageFile = record.ImageFile,
             SourceText = record.SourceText,
@@ -347,12 +348,7 @@ internal sealed unsafe partial class PinWindow : Win32Window
         return last;
     }
 
-    private static MonitorInfo CursorMonitor()
-    {
-        PInvoke.GetCursorPos(out var pt);
-        var monitors = Monitors.Enumerate();
-        return monitors.FirstOrDefault(m => m.Bounds.Contains(new PointI(pt.X, pt.Y)), monitors[0]);
-    }
+    private static MonitorInfo CursorMonitor() => Monitors.At();
 
     // ---- All pins ----
 
@@ -704,7 +700,8 @@ internal sealed unsafe partial class PinWindow : Win32Window
                 Selection.Remove(this);
                 LeaveSolo();
                 if (ReferenceEquals(_previousActive, this)) _previousActive = null;
-                _image.Dispose();
+                _image?.Dispose();
+                _image = null;
                 _surface?.Dispose();
                 _surface = null;
                 if (!_keepFile)
@@ -844,9 +841,10 @@ internal sealed unsafe partial class PinWindow : Win32Window
             x = snapped.X - _frame;
             y = snapped.Y - _frame;
         }
-        _moved = true;
         // Every selected pin moves by what this one moved (spec 03 §3.6).
         int movedX = x - _dragOrigin.X, movedY = y - _dragOrigin.Y;
+        if (movedX == 0 && movedY == 0) return;
+        _moved = true;
         foreach (var pin in Targets()) pin.MoveTo(pin._dragOrigin.X + movedX, pin._dragOrigin.Y + movedY);
     }
 
@@ -1041,14 +1039,14 @@ internal sealed unsafe partial class PinWindow : Win32Window
     private void SetImage(byte[] pixels, int width, int height)
     {
         if (_thumbnail) SetThumbnail(false, null, save: false);
-        _image.Dispose();
+        _image?.Dispose();
+        _image = null;
         _pixels = pixels;
         _width = width;
         _height = height;
         _alpha = AlphaImage.HasTransparency(pixels);
         // No longer what was pinned: the same clipboard content may be pinned again.
         _fingerprint = 0;
-        _image = ToFrame(pixels, width, height);
         ResizeToView();
         PinStore.SaveImage(this);
         PinStore.SaveManifest();

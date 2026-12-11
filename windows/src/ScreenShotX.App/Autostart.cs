@@ -241,7 +241,8 @@ internal static unsafe class Autostart
             }
             finally
             {
-                File.Delete(definition);
+                try { File.Delete(definition); }
+                catch (Exception) { }
             }
         }
         catch (Exception ex)
@@ -277,16 +278,22 @@ internal static unsafe class Autostart
             foreach (string argument in arguments) start.ArgumentList.Add(argument);
             using var process = Process.Start(start);
             if (process is null) return -1;
-            // Read to the end first: the tool cannot finish while its output has nowhere to go.
-            // The tool says little, so the two can be read one after the other.
-            output = process.StandardOutput.ReadToEnd();
-            string error = process.StandardError.ReadToEnd();
+            // Drain both pipes on dedicated threads so neither buffer can deadlock and the timeout always applies,
+            // without pulling async stream machinery into the NativeAOT binary.
+            string localOutput = "", error = "";
+            var outReader = new Thread(() => { try { localOutput = process.StandardOutput.ReadToEnd(); } catch { } }) { IsBackground = true };
+            var errReader = new Thread(() => { try { error = process.StandardError.ReadToEnd(); } catch { } }) { IsBackground = true };
+            outReader.Start();
+            errReader.Start();
             if (!process.WaitForExit(10_000))
             {
                 process.Kill();
                 Log.Warn($"The task scheduler did not answer ({arguments[0]})");
                 return -1;
             }
+            outReader.Join(2_000);
+            errReader.Join(2_000);
+            output = localOutput;
             if (process.ExitCode != 0 && arguments[0] != "/Query")
                 Log.Warn($"The task scheduler refused ({arguments[0]}, {process.ExitCode}): {string.Join(" ", error.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))}");
             return process.ExitCode;

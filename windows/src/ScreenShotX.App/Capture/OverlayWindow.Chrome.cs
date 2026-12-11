@@ -26,6 +26,7 @@ internal sealed unsafe partial class OverlayWindow
     // When the toolbar and the tooltip last appeared, for their fade; 0 while they are not up.
     private long _toolbarSince, _tooltipSince;
     private bool _motionTimer;
+    private bool _evictTexts;
 
     /// <summary>A blurred copy of the frozen frame under one floating surface, made when the surface moves.</summary>
     private struct Backdrop
@@ -230,7 +231,8 @@ internal sealed unsafe partial class OverlayWindow
         var key = (text, font, size, strong);
         if (!_texts.TryGetValue(key, out nint cached))
         {
-            if (_texts.Count >= MaxCachedTexts) ReleaseTexts();
+            // Defer eviction until after EndDraw() so layouts already fetched in this frame stay alive.
+            if (_texts.Count >= MaxCachedTexts) _evictTexts = true;
             cached = (nint)NewLayout(text, font, size, strong);
             _texts[key] = cached;
         }
@@ -418,15 +420,22 @@ internal sealed unsafe partial class OverlayWindow
         PInvoke.SetTimer(Handle, MotionTimer, MotionTickMilliseconds, null);
     }
 
-    private void OnMotionTimer()
+    private void StopMotionTimer()
     {
+        if (!_motionTimer) return;
         PInvoke.KillTimer(Handle, MotionTimer);
         _motionTimer = false;
+    }
+
+    private void OnMotionTimer()
+    {
+        StopMotionTimer();
         Invalidate();
     }
 
     private void ReleaseChrome()
     {
+        _evictTexts = false;
         ReleaseTexts();
         ReleaseBackdrop(ref _toolbarBackdrop);
         ReleaseBackdrop(ref _tipsBackdrop);

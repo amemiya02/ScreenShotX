@@ -36,8 +36,16 @@ internal sealed unsafe partial class OverlayWindow
         _annotations ??= new AnnotationRenderer((ID2D1RenderTarget*)_target) { Origin = new PointI(Bounds.Left, Bounds.Top) };
         var needed = editor.NeededSources();
         _annotations.KeepSources(needed);
-        foreach (var key in needed)
-            if (!_annotations.HasSource(key)) _annotations.SetSource(key, editor.Source(key, frame), frame.Bounds, Bounds);
+        var visible = selection.Intersect(Bounds);
+        if (!visible.IsEmpty)
+        {
+            foreach (var key in needed)
+                if (!_annotations.HasSource(key, visible))
+                {
+                    var (pixels, area) = editor.Source(key, frame, selection);
+                    if (!area.IsEmpty) _annotations.SetSource(key, pixels, area, visible);
+                }
+        }
         _annotations.Draw(editor.Visible, selection);
         if (editor.Selected is { } picked) DrawPickedUp(picked);
     }
@@ -175,9 +183,12 @@ internal sealed unsafe partial class OverlayWindow
         string text = "";
         if (length > 0)
         {
-            char* buffer = stackalloc char[length + 1];
-            int read = PInvoke.GetWindowText(edit, buffer, length + 1);
-            text = new string(buffer, 0, read);
+            var buffer = new char[length + 1];
+            fixed (char* p = buffer)
+            {
+                int read = PInvoke.GetWindowText(edit, p, length + 1);
+                text = new string(p, 0, read);
+            }
         }
         PInvoke.GetWindowRect(edit, out var r);
 

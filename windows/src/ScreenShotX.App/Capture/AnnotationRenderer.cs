@@ -84,7 +84,8 @@ internal sealed unsafe class AnnotationRenderer : IDisposable
         }
     }
 
-    public bool HasSource(SourceKey kind) => _sources.ContainsKey(kind);
+    public bool HasSource(SourceKey kind, RectI neededArea) =>
+        _sources.TryGetValue(kind, out var s) && neededArea.Intersect(s.Area) == neededArea;
 
     /// <summary>Lets go of the copies that no annotation shows any more.</summary>
     public void KeepSources(IReadOnlyCollection<SourceKey> needed)

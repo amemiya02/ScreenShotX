@@ -153,8 +153,11 @@ internal sealed unsafe partial class PinWindow
         }
         _frameIndex = (_frameIndex + 1) % animation.Frames.Length;
         _pixels = animation.Frames[_frameIndex];
-        fixed (byte* source = _pixels)
-            Buffer.MemoryCopy(source, _image.Pixels, (long)_image.Stride * _height, (long)_width * _height * 4);
+        if (_image is not null)
+        {
+            fixed (byte* source = _pixels)
+                Buffer.MemoryCopy(source, _image.Pixels, (long)_image.Stride * _height, (long)_width * _height * 4);
+        }
         Refresh();
         PInvoke.SetTimer(Handle, AnimationTimer, (uint)animation.Delays[_frameIndex], null);
     }
@@ -166,9 +169,9 @@ internal sealed unsafe partial class PinWindow
         if (_thumbnail) SetThumbnail(false, null, save: false);
         _animation = animation = animation.Changed(change);
         _orientation = orientation;
-        _image.Dispose();
+        _image?.Dispose();
+        _image = null;
         (_pixels, _width, _height) = (animation.Frames[_frameIndex], animation.Width, animation.Height);
-        _image = ToFrame(_pixels, _width, _height);
         _fingerprint = 0;
         ResizeToView();
         PinStore.SaveManifest();

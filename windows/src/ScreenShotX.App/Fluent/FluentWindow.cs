@@ -16,7 +16,8 @@ namespace ScreenShotX.App.Fluent;
 internal sealed unsafe class FluentWindow
 {
     private const double TitleBarHeight = 48;
-    private static readonly SolidColorBrush LogoBlue = new(WinUiColor.FromArgb(0xFF, 0x2D, 0x7F, 0xF9));
+    private static SolidColorBrush? _logoBlue;
+    private static SolidColorBrush LogoBlue => _logoBlue ??= new(WinUiColor.FromArgb(0xFF, 0x2D, 0x7F, 0xF9));
     private static HICON _icon;
 
     private readonly Grid _root;
@@ -140,9 +141,7 @@ internal sealed unsafe class FluentWindow
     /// <summary>Centred on the pointer's screen, or at the given top-left corner, in that screen's scale.</summary>
     private void Place(int widthDip, int heightDip, PointI? topLeft)
     {
-        PInvoke.GetCursorPos(out var pt);
-        var monitors = Monitors.Enumerate();
-        var monitor = monitors.FirstOrDefault(m => m.Bounds.Contains(topLeft ?? new PointI(pt.X, pt.Y)), monitors[0]);
+        var monitor = Monitors.At(topLeft);
         int width = (int)MathF.Round(widthDip * monitor.Scale), height = (int)MathF.Round(heightDip * monitor.Scale);
         // Never larger than the screen's work area allows.
         width = Math.Min(width, monitor.Bounds.Width - 32);
@@ -151,11 +150,7 @@ internal sealed unsafe class FluentWindow
         AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32(at.X, at.Y, width, height));
     }
 
-    private static float ScaleAt(int x, int y)
-    {
-        var monitors = Monitors.Enumerate();
-        return monitors.FirstOrDefault(m => m.Bounds.Contains(new PointI(x, y)), monitors[0]).Scale;
-    }
+    private static float ScaleAt(int x, int y) => Monitors.At(new PointI(x, y)).Scale;
 
     /// <summary>The minimise, maximise and close glyphs are drawn by the system: they need the theme's colours.</summary>
     private void ColourCaptionButtons()

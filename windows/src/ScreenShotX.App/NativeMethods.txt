@@ -294,3 +294,10 @@ GetSysColor
 HIGHCONTRASTW
 ID2D1Layer
 ID2D1RoundedRectangleGeometry
+// Atomic logging, safe IPC, COM/WinRT cleanup, per-thread error mode
+WriteFile
+SendMessageTimeoutW
+CoUninitialize
+RoUninitialize
+PropVariantClear
+SetThreadErrorMode

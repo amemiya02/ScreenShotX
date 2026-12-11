@@ -69,7 +69,7 @@ internal static unsafe class TextRecognizer
         if (width <= 0 || height <= 0 || bgra.Length < (long)width * height * 4) return new OcrResult(OcrOutcome.Nothing, "");
         long start = Stopwatch.GetTimestamp();
         // Harmless when the thread is already initialized, in whatever way.
-        PInvoke.RoInitialize(RO_INIT_TYPE.RO_INIT_MULTITHREADED);
+        bool roInit = PInvoke.RoInitialize(RO_INIT_TYPE.RO_INIT_MULTITHREADED).Succeeded;
 
         void* statics = null, engine = null, bitmap = null, operation = null, result = null;
         try
@@ -117,13 +117,14 @@ internal static unsafe class TextRecognizer
             Release(bitmap);
             Release(engine);
             Release(statics);
+            if (roInit) PInvoke.RoUninitialize();
         }
     }
 
     /// <summary>True when Windows has at least one recognition language. May be called from any thread.</summary>
     public static bool HasLanguage()
     {
-        PInvoke.RoInitialize(RO_INIT_TYPE.RO_INIT_MULTITHREADED);
+        bool roInit = PInvoke.RoInitialize(RO_INIT_TYPE.RO_INIT_MULTITHREADED).Succeeded;
         void* statics = null, engine = null;
         try
         {
@@ -134,6 +135,7 @@ internal static unsafe class TextRecognizer
         {
             Release(engine);
             Release(statics);
+            if (roInit) PInvoke.RoUninitialize();
         }
     }
 

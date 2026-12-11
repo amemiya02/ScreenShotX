@@ -134,7 +134,7 @@ internal sealed unsafe partial class PinWindow
             uint* target = (uint*)_surface.Pixels;
             int stride = bounds.Width;
             if (_shadow) DrawShadow(target, bounds.Width, bounds.Height, f, showFrame, _active || IsSelected, rgb, _line);
-            else new Span<uint>(target, bounds.Width * bounds.Height).Fill(frame);
+            else FillBorder(target, bounds.Width, bounds.Height, f, frame);
             if (_rendered is not null)
             {
                 fixed (byte* source = _rendered)
@@ -143,14 +143,29 @@ internal sealed unsafe partial class PinWindow
                         Buffer.MemoryCopy(source + (long)y * w * 4, target + (long)(y + f) * stride + f, w * 4L, w * 4L);
                 }
             }
+            else if (!_thumbnail && w == _width && h == _height)
+            {
+                // 1:1 opaque image: copy directly and stamp alpha = 255 without allocating a GDI DIB or flushing GDI.
+                fixed (byte* source = _pixels)
+                {
+                    uint* srcU = (uint*)source;
+                    for (int y = 0; y < h; y++)
+                    {
+                        uint* srcRow = srcU + (long)y * w;
+                        uint* dstRow = target + (long)(y + f) * stride + f;
+                        for (int x = 0; x < w; x++) dstRow[x] = srcRow[x] | 0xFF000000;
+                    }
+                }
+            }
             else
             {
-                // An opaque picture is scaled by GDI, exactly as it is without a shadow; GDI
-                // leaves the alpha bytes undefined, so they are set afterwards.
+                // A scaled or thumbnail opaque picture is scaled by GDI, exactly as it is without a shadow;
+                // GDI leaves the alpha bytes undefined, so they are set afterwards.
                 var area = from.Item2;
+                var image = EnsureImage();
                 PInvoke.SetStretchBltMode(_surface.DC, _smoothScaling ? STRETCH_BLT_MODE.HALFTONE : STRETCH_BLT_MODE.COLORONCOLOR);
                 PInvoke.SetBrushOrgEx(_surface.DC, 0, 0, null);
-                PInvoke.StretchBlt(_surface.DC, f, f, w, h, _image.DC, area.X, area.Y, area.Width, area.Height, ROP_CODE.SRCCOPY);
+                PInvoke.StretchBlt(_surface.DC, f, f, w, h, image.DC, area.X, area.Y, area.Width, area.Height, ROP_CODE.SRCCOPY);
                 PInvoke.GdiFlush();
                 for (int y = 0; y < h; y++)
                 {
@@ -167,6 +182,24 @@ internal sealed unsafe partial class PinWindow
             Log.Warn($"A pin with transparency could not be drawn, error {System.Runtime.InteropServices.Marshal.GetLastPInvokeError()}");
     }
 
+    private static void FillBorder(uint* target, int width, int height, int margin, uint value)
+    {
+        if (margin <= 0) return;
+        int topRows = Math.Min(margin, height);
+        new Span<uint>(target, topRows * width).Fill(value);
+        int bottomStart = Math.Max(topRows, height - margin);
+        if (bottomStart < height)
+            new Span<uint>(target + (long)bottomStart * width, (height - bottomStart) * width).Fill(value);
+        int side = Math.Min(margin, width);
+        int rightStart = Math.Max(side, width - side);
+        for (int y = topRows; y < bottomStart; y++)
+        {
+            uint* row = target + (long)y * width;
+            new Span<uint>(row, side).Fill(value);
+            if (rightStart < width) new Span<uint>(row + rightStart, width - rightStart).Fill(value);
+        }
+    }
+
     // The shadow: strongest at the picture's edge and gone at the window's, round at the corners,
     // and a little deeper below the picture than above it, as under a light from above. Around
     // the active pin and the selected ones a crisp ring of the frame's colour, as wide as the thin
@@ -174,8 +207,11 @@ internal sealed unsafe partial class PinWindow
     // picture at rest, as with the frame.
     private static void DrawShadow(uint* target, int width, int height, int margin, bool show, bool ring, uint rgb, int ringWidth)
     {
-        new Span<uint>(target, width * height).Clear();
-        if (!show) return;
+        if (!show)
+        {
+            FillBorder(target, width, height, margin, 0);
+            return;
+        }
         var ramp = ShadowRamp(margin);
         int lift = Math.Max(0, margin / 8);
         uint ringPixel = 0xFF000000 | rgb;
@@ -199,7 +235,7 @@ internal sealed unsafe partial class PinWindow
                     continue;
                 }
                 int d = dx * dx + shadowDy * shadowDy;
-                if (d < ramp.Length) row[x] = ramp[d];
+                row[x] = d < ramp.Length ? ramp[d] : 0;
             }
         }
     }
@@ -245,9 +281,10 @@ internal sealed unsafe partial class PinWindow
             Fill(dc, brush, w + f, f, f, h);
             PInvoke.DeleteObject(brush);
 
+            var image = EnsureImage();
             if (!_thumbnail && w == _width && h == _height)
             {
-                PInvoke.BitBlt(dc, f, f, w, h, _image.DC, 0, 0, ROP_CODE.SRCCOPY);
+                PInvoke.BitBlt(dc, f, f, w, h, image.DC, 0, 0, ROP_CODE.SRCCOPY);
                 return;
             }
 
@@ -255,7 +292,7 @@ internal sealed unsafe partial class PinWindow
             // Without smoothing each pixel becomes a block, which keeps enlarged text sharp.
             PInvoke.SetStretchBltMode(dc, _smoothScaling ? STRETCH_BLT_MODE.HALFTONE : STRETCH_BLT_MODE.COLORONCOLOR);
             PInvoke.SetBrushOrgEx(dc, 0, 0, null);
-            PInvoke.StretchBlt(dc, f, f, w, h, _image.DC, source.X, source.Y, source.Width, source.Height, ROP_CODE.SRCCOPY);
+            PInvoke.StretchBlt(dc, f, f, w, h, image.DC, source.X, source.Y, source.Width, source.Height, ROP_CODE.SRCCOPY);
         }
         finally
         {

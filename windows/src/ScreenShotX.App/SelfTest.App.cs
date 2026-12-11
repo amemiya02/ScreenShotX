@@ -135,7 +135,7 @@ internal static unsafe partial class SelfTest
         Check("preferences: every row is bound to a setting this build knows", unbound.Count == 0 && keys.Count >= 30 && keys.Distinct().Count() == keys.Count,
             unbound.Count > 0 ? string.Join(", ", unbound) : $"{keys.Count} settings");
 
-        // The controls show what is in effect. A hotkey with the Windows key cannot be shown by the system's field.
+        // The controls show what is in effect.
         var wrong = new List<string>();
         foreach (string key in keys)
         {

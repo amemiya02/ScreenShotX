@@ -75,7 +75,7 @@ internal sealed partial class SettingsWindow
         _navigation = BuildNavigation();
         _window.Body = _navigation;
         Build();
-        ApplyTexts();
+        ApplyTexts(rebuild: false);
 
         Show(AppSettings.Current, _rows);
         _autostartWas = Autostart.Current;
@@ -292,7 +292,6 @@ internal sealed partial class SettingsWindow
                 stack.Children.Add(built.LabelText = FluentWindow.Text("", "SsxHeaderStyle"));
                 stack.Children.Add(value);
                 built.Main = value;
-                ApplyTexts(built);
                 return new Border { Style = FluentWindow.Style("SsxCardStyle"), Child = stack };
             default:
                 throw new InvalidOperationException(row.Kind.ToString());
@@ -305,7 +304,6 @@ internal sealed partial class SettingsWindow
         layout.Children.Add(side);
         built.Layout = layout;
         built.Side = side;
-        ApplyTexts(built);
         return new Border { Style = FluentWindow.Style("SsxCardStyle"), Child = layout };
     }
 
@@ -328,9 +326,9 @@ internal sealed partial class SettingsWindow
     /// Puts every text of the window in place: called when the window is built, and again with a
     /// table made anew when the interface language changes while it is open.
     /// </summary>
-    private void ApplyTexts()
+    private void ApplyTexts(bool rebuild = true)
     {
-        _pages = BuildPages();
+        if (rebuild) _pages = BuildPages();
         _window.Title = Strings.SettingsTitle;
         for (int i = 0; i < _navigationItems.Count; i++) _navigationItems[i].Content = _pages[i].Title;
         if (_page >= 0) _pageTitle.Text = _pages[_page].Title;
@@ -494,7 +492,8 @@ internal sealed partial class SettingsWindow
                     changes[row.Key] = toggle.IsOn;
                     break;
                 case NumberBox number:
-                    if (int.TryParse(NumberText(number).Trim(), out int value)) changes[row.Key] = value;
+                    if (int.TryParse(NumberText(number).Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int value))
+                        changes[row.Key] = value;
                     break;
                 case TextBox box:
                     string text = box.Text.Trim();
@@ -516,7 +515,7 @@ internal sealed partial class SettingsWindow
     /// <summary>A choice's value in the JSON type the setting has.</summary>
     private static JsonNode? Typed(string value, JsonNode like) => like.GetValueKind() switch
     {
-        JsonValueKind.Number when int.TryParse(value, out int number) => number,
+        JsonValueKind.Number when int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int number) => number,
         JsonValueKind.True or JsonValueKind.False => value == "true",
         _ => value,
     };
