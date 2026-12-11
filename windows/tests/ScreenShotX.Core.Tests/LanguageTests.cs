@@ -87,6 +87,60 @@ public class LanguageTests
         Assert.True(count > 300, $"only {count} texts found");
     }
 
+    /// <summary>
+    /// Historical Bug #29: no hardcoded CJK UI strings outside Strings*.cs (excluding SelfTest*.cs and comments),
+    /// and every Lang.T(en, zh) format string must format cleanly without FormatException.
+    /// </summary>
+    [Fact]
+    public void NoHardcodedCjkInNonStringAppCode_AndAllFormatStringsWork()
+    {
+        string folder = AppSourceFolder();
+        var cjk = new Regex(@"[\u3000-\u303F\u4E00-\u9FFF\uFF00-\uFFEF]");
+        var stringLiteral = new Regex(@"@""(?:""""|[^""])*""|""(?:\\.|[^""\\])*""");
+        var offenders = new List<string>();
+
+        foreach (string file in Directory.GetFiles(folder, "*.cs", SearchOption.AllDirectories))
+        {
+            string name = Path.GetFileName(file);
+            if (name.StartsWith("Strings", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("SelfTest", StringComparison.OrdinalIgnoreCase)) continue;
+            string source = File.ReadAllText(file);
+            // Strip /* ... */ and // ... comments before scanning string literals.
+            source = Regex.Replace(source, @"/\*[\s\S]*?\*/", "");
+            int lineNo = 0;
+            foreach (string rawLine in source.Split('\n'))
+            {
+                lineNo++;
+                string line = Regex.Replace(rawLine, @"//.*$", "");
+                foreach (Match m in stringLiteral.Matches(line))
+                {
+                    if (cjk.IsMatch(m.Value))
+                        offenders.Add($"{Path.GetRelativePath(folder, file)}:{lineNo}: {m.Value}");
+                }
+            }
+        }
+        Assert.Empty(offenders);
+
+        // Verify every Lang.T format string formats cleanly with dummy arguments.
+        var pair = new Regex(@"Lang\.T\(\s*""((?:[^""\\]|\\.)*)""\s*,\s*""((?:[^""\\]|\\.)*)""\s*\)");
+        var placeholderIndex = new Regex(@"\{(\d+)(?::[^}]*)?\}");
+        foreach (string file in Directory.GetFiles(folder, "Strings*.cs"))
+        {
+            foreach (Match m in pair.Matches(File.ReadAllText(file)))
+            {
+                foreach (string raw in new[] { m.Groups[1].Value, m.Groups[2].Value })
+                {
+                    string unescaped = Regex.Unescape(raw);
+                    var indices = placeholderIndex.Matches(unescaped).Select(x => int.Parse(x.Groups[1].Value)).ToArray();
+                    if (indices.Length == 0) continue;
+                    object[] args = Enumerable.Range(0, indices.Max() + 1).Select(i => (object)$"arg{i}").ToArray();
+                    string formatted = string.Format(System.Globalization.CultureInfo.InvariantCulture, unescaped, args);
+                    Assert.True(formatted.Length > 0);
+                }
+            }
+        }
+    }
+
     private static string Placeholders(string text) =>
         string.Join(",", Regex.Matches(text, @"\{\d+(:[^}]*)?\}").Select(m => m.Value).Order(StringComparer.Ordinal));
 
