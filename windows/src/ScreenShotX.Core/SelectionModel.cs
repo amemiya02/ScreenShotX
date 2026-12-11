@@ -49,12 +49,18 @@ public sealed class SelectionModel
 
     public bool HasSelection => Selection is not null;
 
+    private double? _ratio;
+
     /// <summary>
     /// Width divided by height that the selection keeps while it is drawn or resized (spec 01
     /// §1.4, fixed aspect ratio); null when it is free. Setting the selection directly, or moving
-    /// it, is not affected.
+    /// it, is not affected. Non-finite or non-positive values are ignored (treated as free).
     /// </summary>
-    public double? Ratio { get; set; }
+    public double? Ratio
+    {
+        get => _ratio;
+        set => _ratio = value is { } q && double.IsFinite(q) && q > 0 ? q : null;
+    }
 
     /// <summary>Sets the selection directly (preset region, full screen, etc.); anything outside Bounds is clipped off.</summary>
     public void Select(RectI rect)
@@ -128,6 +134,12 @@ public sealed class SelectionModel
         return true;
     }
 
+    private static double? ValidRatio(double? ratio) =>
+        ratio is { } r && double.IsFinite(r) && r > 0 ? r : null;
+
+    private static int RoundSide(double value, int max) =>
+        double.IsFinite(value) ? (int)Math.Clamp(Math.Round(value), 1, max) : max;
+
     /// <param name="p">Where the pointer is now.</param>
     /// <param name="moveWhole">
     /// Space is held (spec 01 §1.4): while a selection is being drawn or resized, the pointer
@@ -137,7 +149,7 @@ public sealed class SelectionModel
     /// <param name="square">Shift is held: a selection being drawn is a square (spec 01 §1.4).</param>
     public void DragTo(PointI p, bool moveWhole = false, bool square = false)
     {
-        double? ratio = square && Drag == DragKind.Create ? 1 : Ratio;
+        double? ratio = square && Drag == DragKind.Create ? 1 : ValidRatio(Ratio);
         if (moveWhole && Drag is DragKind.Create or DragKind.Resize && Selection is { } current)
         {
             var to = ClampPoint(p);
@@ -145,7 +157,7 @@ public sealed class SelectionModel
             int my = Math.Clamp(to.Y - _last.Y, Bounds.Top - current.Top, Bounds.Bottom - current.Bottom);
             _anchor = new PointI(_anchor.X + mx, _anchor.Y + my);
             _origin = _origin.Offset(mx, my);
-            _last = new PointI(_last.X + mx, _last.Y + my);
+            _last = to;
             Selection = current.Offset(mx, my);
             return;
         }
@@ -218,7 +230,7 @@ public sealed class SelectionModel
     public void MoveEdge(HitZone edge, int delta)
     {
         if (Selection is not { } s || Drag != DragKind.None) return;
-        int l = s.Left, t = s.Top, r = s.Right, b = s.Bottom;
+        long l = s.Left, t = s.Top, r = s.Right, b = s.Bottom;
         switch (edge)
         {
             case HitZone.Left: l = Math.Clamp(l - delta, Bounds.Left, r - 1); break;
@@ -227,14 +239,23 @@ public sealed class SelectionModel
             case HitZone.Bottom: b = Math.Clamp(b + delta, t + 1, Bounds.Bottom); break;
             default: return;
         }
-        if (Ratio is { } q)
+        if (ValidRatio(Ratio) is { } q)
         {
             // The other side follows from the top-left corner; a step that would leave the screens is not taken.
-            if (edge is HitZone.Left or HitZone.Right) b = t + Math.Max(1, (int)Math.Round((r - l) / q));
-            else r = l + Math.Max(1, (int)Math.Round((b - t) * q));
-            if (b > Bounds.Bottom || r > Bounds.Right) return;
+            if (edge is HitZone.Left or HitZone.Right)
+            {
+                double nextH = (r - l) / q;
+                if (!double.IsFinite(nextH) || t + Math.Max(1, Math.Round(nextH)) > Bounds.Bottom) return;
+                b = t + Math.Max(1, (long)Math.Round(nextH));
+            }
+            else
+            {
+                double nextW = (b - t) * q;
+                if (!double.IsFinite(nextW) || l + Math.Max(1, Math.Round(nextW)) > Bounds.Right) return;
+                r = l + Math.Max(1, (long)Math.Round(nextW));
+            }
         }
-        Selection = RectI.FromEdges(l, t, r, b);
+        Selection = RectI.FromEdges((int)l, (int)t, (int)r, (int)b);
     }
 
     /// <summary>
@@ -247,17 +268,14 @@ public sealed class SelectionModel
         int dirX = p.X >= corner.X ? 1 : -1, dirY = p.Y >= corner.Y ? 1 : -1;
         int roomX = dirX > 0 ? Bounds.Right - corner.X : corner.X - Bounds.Left + 1;
         int roomY = dirY > 0 ? Bounds.Bottom - corner.Y : corner.Y - Bounds.Top + 1;
-        int w = Math.Max(Math.Abs(p.X - corner.X) + 1, (int)Math.Round((Math.Abs(p.Y - corner.Y) + 1) * ratio));
-        int h = Math.Max(1, (int)Math.Round(w / ratio));
-        if (w > roomX)
-        {
-            w = roomX;
-            h = Math.Max(1, (int)Math.Round(w / ratio));
-        }
-        if (h > roomY)
+        double fromY = (Math.Abs((long)p.Y - corner.Y) + 1) * ratio;
+        int w = (int)Math.Min(roomX, Math.Max(Math.Abs((long)p.X - corner.X) + 1, double.IsFinite(fromY) ? Math.Round(fromY) : roomX));
+        w = Math.Max(1, w);
+        int h = RoundSide(w / ratio, roomY);
+        if (h >= roomY && w / ratio > roomY)
         {
             h = roomY;
-            w = Math.Clamp((int)Math.Round(h * ratio), 1, roomX);
+            w = RoundSide(h * ratio, roomX);
         }
         var (l, r) = Along(corner.X, dirX, w);
         var (t, b) = Along(corner.Y, dirY, h);
@@ -286,11 +304,13 @@ public sealed class SelectionModel
                 {
                     int fixedX = _zone == HitZone.Left ? r - 1 : l, dir = p.X >= fixedX ? 1 : -1;
                     int room = dir > 0 ? Bounds.Right - fixedX : fixedX - Bounds.Left + 1;
-                    int w = Math.Min(Math.Abs(p.X - fixedX) + 1, room), h = Math.Max(1, (int)Math.Round(w / q));
-                    if (t + h > Bounds.Bottom)
+                    int maxH = Bounds.Bottom - t;
+                    int w = Math.Min(Math.Abs(p.X - fixedX) + 1, room);
+                    int h = RoundSide(w / q, maxH);
+                    if (w / q > maxH)
                     {
-                        h = Bounds.Bottom - t;
-                        w = Math.Clamp((int)Math.Round(h * q), 1, room);
+                        h = maxH;
+                        w = RoundSide(h * q, room);
                     }
                     var (left, right) = Along(fixedX, dir, w);
                     return RectI.FromEdges(left, t, right, t + h);
@@ -299,11 +319,13 @@ public sealed class SelectionModel
                 {
                     int fixedY = _zone == HitZone.Top ? b - 1 : t, dir = p.Y >= fixedY ? 1 : -1;
                     int room = dir > 0 ? Bounds.Bottom - fixedY : fixedY - Bounds.Top + 1;
-                    int h = Math.Min(Math.Abs(p.Y - fixedY) + 1, room), w = Math.Max(1, (int)Math.Round(h * q));
-                    if (l + w > Bounds.Right)
+                    int maxW = Bounds.Right - l;
+                    int h = Math.Min(Math.Abs(p.Y - fixedY) + 1, room);
+                    int w = RoundSide(h * q, maxW);
+                    if (h * q > maxW)
                     {
-                        w = Bounds.Right - l;
-                        h = Math.Clamp((int)Math.Round(w / q), 1, room);
+                        w = maxW;
+                        h = RoundSide(w / q, room);
                     }
                     var (top, bottom) = Along(fixedY, dir, h);
                     return RectI.FromEdges(l, top, l + w, bottom);

@@ -58,13 +58,18 @@ public sealed class RegionHistory
     public RectI? Step(bool backward, RectI bounds)
     {
         int count = _regions.Count;
+        int pos = _position;
         for (int i = 0; i < count; i++)
         {
-            _position = _position < 0
+            pos = pos < 0
                 ? (backward ? count - 1 : 0)
-                : ((_position + (backward ? -1 : 1)) % count + count) % count;
-            var region = _regions[_position];
-            if (region.Intersect(bounds) == region) return region;
+                : ((pos + (backward ? -1 : 1)) % count + count) % count;
+            var region = _regions[pos];
+            if (region.Intersect(bounds) == region)
+            {
+                _position = pos;
+                return region;
+            }
         }
         return null;
     }

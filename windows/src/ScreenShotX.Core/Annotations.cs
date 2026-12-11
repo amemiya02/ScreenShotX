@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace ScreenShotX.Core;
 
 public readonly record struct PointF2(float X, float Y);
@@ -93,6 +95,7 @@ public sealed record Annotation
     /// <summary>Axis-aligned box through the first two points, with left ≤ right and top ≤ bottom.</summary>
     public (float Left, float Top, float Right, float Bottom) Box()
     {
+        if (Points.Count == 0) return default;
         var a = Points[0];
         var b = Points.Count > 1 ? Points[1] : a;
         return (MathF.Min(a.X, b.X), MathF.Min(a.Y, b.Y), MathF.Max(a.X, b.X), MathF.Max(a.Y, b.Y));
@@ -274,8 +277,8 @@ public static class AnnotationGeometry
     {
         int highest = 0;
         foreach (var a in annotations)
-            if (a.Kind == AnnotationKind.Number && int.TryParse(a.Text, out int n) && n > highest) highest = n;
-        return highest + 1;
+            if (a.Kind == AnnotationKind.Number && int.TryParse(a.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) && n > highest) highest = n;
+        return highest < int.MaxValue ? highest + 1 : int.MaxValue;
     }
 
     /// <summary>
@@ -321,6 +324,7 @@ public static class AnnotationGeometry
     /// <summary>The box around an annotation. textSize is the measured size of a Text annotation.</summary>
     public static (float Left, float Top, float Right, float Bottom) Bounds(Annotation a, (float Width, float Height) textSize = default)
     {
+        if (a.Points.Count == 0) return default;
         var p = a.Points[0];
         switch (a.Kind)
         {
@@ -345,31 +349,38 @@ public static class AnnotationGeometry
     {
         if (a.Points.Count == 0) return false;
         float reach = tolerance + a.StrokeWidth / 2;
-        var (l, t, r, b) = Bounds(a, textSize);
         switch (a.Kind)
         {
-            case AnnotationKind.Rectangle:
-                if (p.X < l - reach || p.X > r + reach || p.Y < t - reach || p.Y > b + reach) return false;
-                return a.Filled || !(p.X > l + reach && p.X < r - reach && p.Y > t + reach && p.Y < b - reach);
-
-            case AnnotationKind.Ellipse:
+            case AnnotationKind.Number:
             {
-                float cx = (l + r) / 2, cy = (t + b) / 2, rx = (r - l) / 2, ry = (b - t) / 2;
-                if (!InEllipse(p, cx, cy, rx + reach, ry + reach)) return false;
-                return a.Filled || rx <= reach || ry <= reach || !InEllipse(p, cx, cy, rx - reach, ry - reach);
+                float r = BadgeRadius(a.StrokeWidth) + tolerance;
+                return DistanceSquared(a.Points[0], p) <= r * r;
             }
             case AnnotationKind.Line or AnnotationKind.Arrow or AnnotationKind.Pen:
             case AnnotationKind.Marker or AnnotationKind.Eraser or AnnotationKind.Mosaic or AnnotationKind.Blur when IsStroke(a):
-                if (a.Points.Count == 1) return Distance(a.Points[0], p) <= reach;
+            {
+                float reachSq = reach * reach;
+                if (a.Points.Count == 1) return DistanceSquared(a.Points[0], p) <= reachSq;
                 for (int i = 1; i < a.Points.Count; i++)
-                    if (DistanceToSegment(p, a.Points[i - 1], a.Points[i]) <= reach) return true;
+                    if (DistanceToSegmentSquared(p, a.Points[i - 1], a.Points[i]) <= reachSq) return true;
                 return false;
-
-            case AnnotationKind.Number:
-                return Distance(a.Points[0], p) <= BadgeRadius(a.StrokeWidth) + tolerance;
-
+            }
             default:
+            {
+                var (l, t, r, b) = Bounds(a, textSize);
+                if (a.Kind == AnnotationKind.Rectangle)
+                {
+                    if (p.X < l - reach || p.X > r + reach || p.Y < t - reach || p.Y > b + reach) return false;
+                    return a.Filled || !(p.X > l + reach && p.X < r - reach && p.Y > t + reach && p.Y < b - reach);
+                }
+                if (a.Kind == AnnotationKind.Ellipse)
+                {
+                    float cx = (l + r) / 2, cy = (t + b) / 2, rx = (r - l) / 2, ry = (b - t) / 2;
+                    if (!InEllipse(p, cx, cy, rx + reach, ry + reach)) return false;
+                    return a.Filled || rx <= reach || ry <= reach || !InEllipse(p, cx, cy, rx - reach, ry - reach);
+                }
                 return p.X >= l - tolerance && p.X <= r + tolerance && p.Y >= t - tolerance && p.Y <= b + tolerance;
+            }
         }
     }
 
@@ -425,6 +436,7 @@ public static class AnnotationGeometry
             }
             default:
             {
+                if (original.Points.Count == 0) return original;
                 var (l, t, r, b) = original.Box();
                 if (grip is AnnotationGrip.TopLeft or AnnotationGrip.Left or AnnotationGrip.BottomLeft) l += dx;
                 if (grip is AnnotationGrip.TopRight or AnnotationGrip.Right or AnnotationGrip.BottomRight) r += dx;
@@ -442,7 +454,7 @@ public static class AnnotationGeometry
     /// </summary>
     public static Annotation Scale(Annotation a, float factor)
     {
-        if (a.Points.Count == 0 || factor <= 0 || factor == 1f) return a;
+        if (a.Points.Count == 0 || !float.IsFinite(factor) || factor <= 0 || factor == 1f) return a;
         switch (a.Kind)
         {
             case AnnotationKind.Text:
@@ -463,14 +475,16 @@ public static class AnnotationGeometry
         return x * x + y * y <= 1f;
     }
 
-    private static float Distance(PointF2 a, PointF2 b) => MathF.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
+    private static float DistanceSquared(PointF2 a, PointF2 b) => (a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y);
 
-    private static float DistanceToSegment(PointF2 p, PointF2 a, PointF2 b)
+    private static float Distance(PointF2 a, PointF2 b) => MathF.Sqrt(DistanceSquared(a, b));
+
+    private static float DistanceToSegmentSquared(PointF2 p, PointF2 a, PointF2 b)
     {
         float dx = b.X - a.X, dy = b.Y - a.Y;
         float lengthSquared = dx * dx + dy * dy;
-        if (lengthSquared == 0) return Distance(p, a);
+        if (lengthSquared == 0) return DistanceSquared(p, a);
         float t = Math.Clamp(((p.X - a.X) * dx + (p.Y - a.Y) * dy) / lengthSquared, 0f, 1f);
-        return Distance(p, new PointF2(a.X + dx * t, a.Y + dy * t));
+        return DistanceSquared(p, new PointF2(a.X + dx * t, a.Y + dy * t));
     }
 }

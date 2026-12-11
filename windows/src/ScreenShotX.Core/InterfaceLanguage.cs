@@ -33,8 +33,9 @@ public static class InterfaceLanguages
     }
 
     /// <summary>The interface language a preferred-language tag asks for, if this build has it.</summary>
-    public static InterfaceLanguage? Matching(string tag)
+    public static InterfaceLanguage? Matching(string? tag)
     {
+        if (string.IsNullOrEmpty(tag)) return null;
         string[] parts = tag.Replace('_', '-').ToLowerInvariant().Split('-', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0) return null;
         switch (parts[0])

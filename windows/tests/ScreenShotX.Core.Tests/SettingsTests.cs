@@ -257,7 +257,7 @@ public class SettingsFolderTests
     {
         string? Known(string name) => name.Equals("Desktop", StringComparison.OrdinalIgnoreCase) ? @"D:\OneDrive\Desktop" : null;
         Assert.Equal(@"D:\OneDrive\Desktop", SettingsFolder.Resolve("~/Desktop", Home, Known));
-        Assert.Equal(Home + @"\Desktop\sub", SettingsFolder.Resolve("~/Desktop/sub", Home, Known));
+        Assert.Equal(@"D:\OneDrive\Desktop\sub", SettingsFolder.Resolve("~/Desktop/sub", Home, Known));
         Assert.Equal(Home + @"\Music", SettingsFolder.Resolve("~/Music", Home, Known));
     }
 }

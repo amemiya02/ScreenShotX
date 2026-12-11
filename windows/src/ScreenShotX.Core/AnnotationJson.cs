@@ -15,22 +15,37 @@ public static class AnnotationJson
 {
     public const int CurrentVersion = 1;
 
-    private static readonly (AnnotationKind Kind, string Name)[] Tools =
-    [
-        (AnnotationKind.Rectangle, "rectangle"), (AnnotationKind.Ellipse, "ellipse"), (AnnotationKind.Line, "line"),
-        (AnnotationKind.Arrow, "arrow"), (AnnotationKind.Pen, "pencil"), (AnnotationKind.Marker, "marker"),
-        (AnnotationKind.Mosaic, "mosaic"), (AnnotationKind.Blur, "blur"), (AnnotationKind.Text, "text"),
-        (AnnotationKind.Eraser, "eraser"), (AnnotationKind.Number, "number"),
-    ];
-
-    public static string ToolName(AnnotationKind kind) => Tools.First(t => t.Kind == kind).Name;
-
-    public static AnnotationKind? ToolOf(string? name)
+    public static string ToolName(AnnotationKind kind) => kind switch
     {
-        foreach (var (kind, toolName) in Tools)
-            if (toolName == name) return kind;
-        return null;
-    }
+        AnnotationKind.Rectangle => "rectangle",
+        AnnotationKind.Ellipse => "ellipse",
+        AnnotationKind.Line => "line",
+        AnnotationKind.Arrow => "arrow",
+        AnnotationKind.Pen => "pencil",
+        AnnotationKind.Marker => "marker",
+        AnnotationKind.Mosaic => "mosaic",
+        AnnotationKind.Blur => "blur",
+        AnnotationKind.Text => "text",
+        AnnotationKind.Eraser => "eraser",
+        AnnotationKind.Number => "number",
+        _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+    };
+
+    public static AnnotationKind? ToolOf(string? name) => name switch
+    {
+        "rectangle" => AnnotationKind.Rectangle,
+        "ellipse" => AnnotationKind.Ellipse,
+        "line" => AnnotationKind.Line,
+        "arrow" => AnnotationKind.Arrow,
+        "pencil" => AnnotationKind.Pen,
+        "marker" => AnnotationKind.Marker,
+        "mosaic" => AnnotationKind.Mosaic,
+        "blur" => AnnotationKind.Blur,
+        "text" => AnnotationKind.Text,
+        "eraser" => AnnotationKind.Eraser,
+        "number" => AnnotationKind.Number,
+        _ => null,
+    };
 
     /// <param name="annotations">The annotations, in drawing order.</param>
     /// <param name="origin">Top-left corner of the picture, in the annotations' coordinates.</param>
@@ -76,12 +91,15 @@ public static class AnnotationJson
         var result = new List<Annotation>();
         foreach (var node in list)
         {
-            if (node is not JsonObject item || ToolOf(Text(item["tool"])) is not { } kind) continue;
+            if (node is not JsonObject item || ToolOf(Json.String(item["tool"])) is not { } kind) continue;
             if (item["points"] is not JsonArray pointList) continue;
             var points = new List<PointF2>();
             foreach (var point in pointList)
-                if (point is JsonArray { Count: >= 2 } pair && Float(pair[0]) is { } x && Float(pair[1]) is { } y)
-                    points.Add(new PointF2(x + origin.X, y + origin.Y));
+                if (point is JsonArray { Count: >= 2 } pair && Json.Float(pair[0]) is { } x && Json.Float(pair[1]) is { } y)
+                {
+                    float px = x + origin.X, py = y + origin.Y;
+                    if (float.IsFinite(px) && float.IsFinite(py)) points.Add(new PointF2(px, py));
+                }
             var style = ReadStyle(item["style"] as JsonObject, ToolStyle.Default(kind));
             var form = AnnotationGeometry.Normalize(kind, style.Form);
             bool twoCorners = AnnotationGeometry.HasForms(kind) ? !AnnotationGeometry.IsStroke(kind, form) : AnnotationGeometry.IsBox(kind);
@@ -105,9 +123,9 @@ public static class AnnotationJson
                 Italic = style.Italic,
                 Outline = style.Outline,
                 FontName = style.FontName,
-                Text = Text(item["text"]),
+                Text = Json.String(item["text"]),
             };
-            if (Text(item["id"]) is { Length: > 0 } id) annotation = annotation with { Uuid = id };
+            if (Json.String(item["id"]) is { Length: > 0 } id) annotation = annotation with { Uuid = id };
             result.Add(annotation);
         }
         return result;
@@ -140,36 +158,28 @@ public static class AnnotationJson
     {
         if (style is null) return standard;
         uint color = standard.Color;
-        if (style["color"] is JsonObject c && Float(c["red"]) is { } r && Float(c["green"]) is { } g && Float(c["blue"]) is { } b)
+        if (style["color"] is JsonObject c && Json.Float(c["red"]) is { } r && Json.Float(c["green"]) is { } g && Json.Float(c["blue"]) is { } b)
             color = ((uint)Math.Clamp(r, 0, 255) << 16) | ((uint)Math.Clamp(g, 0, 255) << 8) | (uint)Math.Clamp(b, 0, 255);
         return new ToolStyle
         {
             Color = color,
-            Opacity = Math.Clamp(Float(style["opacity"]) ?? standard.Opacity, 0f, 1f),
-            LineWidth = MathF.Max(0.5f, Float(style["lineWidth"]) ?? standard.LineWidth),
-            FontSize = MathF.Max(1f, Float(style["fontSize"]) ?? standard.FontSize),
-            Strength = MathF.Max(1f, Float(style["strength"]) ?? standard.Strength),
-            Line = Text(style["lineStyle"]) switch { "dashed" => LineStyle.Dashed, "dotted" => LineStyle.Dotted, _ => LineStyle.Solid },
-            Filled = True(style["filled"]),
-            CornerRadius = MathF.Max(0f, Float(style["cornerRadius"]) ?? 0f),
-            Form = Text(style["mode"]) switch { "brush" => AnnotationForm.Stroke, "rectangle" => AnnotationForm.Box, _ => AnnotationForm.Auto },
-            Bold = True(style["bold"]),
-            Italic = True(style["italic"]),
-            Outline = True(style["outline"]),
-            FontName = Text(style["fontName"]) is { } font && font.Trim().Length > 0 ? font.Trim() : null,
+            Opacity = Math.Clamp(Json.Float(style["opacity"]) ?? standard.Opacity, 0f, 1f),
+            LineWidth = MathF.Max(0.5f, Json.Float(style["lineWidth"]) ?? standard.LineWidth),
+            FontSize = MathF.Max(1f, Json.Float(style["fontSize"]) ?? standard.FontSize),
+            Strength = MathF.Max(1f, Json.Float(style["strength"]) ?? standard.Strength),
+            Line = Json.String(style["lineStyle"]) switch { "dashed" => LineStyle.Dashed, "dotted" => LineStyle.Dotted, _ => LineStyle.Solid },
+            Filled = Json.True(style["filled"]),
+            CornerRadius = MathF.Max(0f, Json.Float(style["cornerRadius"]) ?? 0f),
+            Form = Json.String(style["mode"]) switch { "brush" => AnnotationForm.Stroke, "rectangle" => AnnotationForm.Box, _ => AnnotationForm.Auto },
+            Bold = Json.True(style["bold"]),
+            Italic = Json.True(style["italic"]),
+            Outline = Json.True(style["outline"]),
+            FontName = Json.String(style["fontName"]) is { } font && font.Trim().Length > 0 ? font.Trim() : null,
         };
     }
 
-    private static bool True(JsonNode? node) => node is JsonValue v && v.GetValueKind() == JsonValueKind.True;
-
     // Two decimals are plenty for a pixel position and keep the text short.
-    private static JsonNode Number(float value) => JsonValue.Create(Math.Round((double)value, 2));
-
-    private static float? Float(JsonNode? node) =>
-        node is JsonValue v && v.GetValueKind() == JsonValueKind.Number && v.GetValue<double>() is var d && double.IsFinite(d) ? (float)d : null;
-
-    private static string? Text(JsonNode? node) =>
-        node is JsonValue v && v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : null;
+    private static JsonNode Number(float value) => JsonValue.Create(float.IsFinite(value) ? Math.Round((double)value, 2) : 0.0);
 }
 
 /// <summary>What a tool draws with: the <c>style</c> object of spec 02 §2.8.</summary>
@@ -233,7 +243,7 @@ public sealed record ToolStyle
     public ToolStyle WithStrengthStep(int steps) => this with { Strength = Math.Clamp(Strength + steps, MinStrength, MaxStrength) };
 
     /// <summary>Opacity moves in steps of 5 % and never reaches nothing at all.</summary>
-    public ToolStyle WithOpacity(float opacity) => this with { Opacity = Math.Clamp(MathF.Round(opacity * 20f) / 20f, MinOpacity, 1f) };
+    public ToolStyle WithOpacity(float opacity) => this with { Opacity = float.IsFinite(opacity) ? Math.Clamp(MathF.Round(opacity * 20f) / 20f, MinOpacity, 1f) : Opacity };
 }
 
 /// <summary>Which number the size control of the toolbar stands for.</summary>
@@ -266,7 +276,7 @@ public sealed class ToolStyles
             if (!_styles.TryGetValue(kind, out var s) || s == ToolStyle.Default(kind)) continue;
             styles[AnnotationJson.ToolName(kind)] = AnnotationJson.WriteStyle(s);
         }
-        return new JsonObject { ["version"] = 1, ["styles"] = styles }.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+        return new JsonObject { ["version"] = 1, ["styles"] = styles }.ToJsonString(Json.WriteOptions);
     }
 
     /// <summary>Reads what <see cref="ToJson"/> wrote. Anything unreadable just leaves the defaults.</summary>
@@ -275,7 +285,7 @@ public sealed class ToolStyles
         var result = new ToolStyles();
         try
         {
-            if (JsonNode.Parse(json) is JsonObject file && file["styles"] is JsonObject styles)
+            if (JsonNode.Parse(json, documentOptions: Json.ReadOptions) is JsonObject file && file["styles"] is JsonObject styles)
                 foreach (var (name, value) in styles)
                     if (AnnotationJson.ToolOf(name) is { } kind && value is JsonObject style)
                         result[kind] = AnnotationJson.ReadStyle(style, ToolStyle.Default(kind));

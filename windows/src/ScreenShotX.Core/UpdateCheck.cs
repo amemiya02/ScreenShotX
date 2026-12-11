@@ -94,7 +94,8 @@ public sealed record ReleaseInfo(string TagName, string? HtmlUrl, IReadOnlyList<
     /// </summary>
     public string PageUrl =>
         HtmlUrl is { } url && url.StartsWith(UpdateCheck.ReleasesPage + "/", StringComparison.Ordinal)
-        && !url.Contains("..", StringComparison.Ordinal) && url.All(c => c is > ' ' and < (char)127 and not '"' and not '\'' and not '<' and not '>')
+        && !url.Contains("..", StringComparison.Ordinal)
+        && url.All(c => c is > ' ' and < (char)127 and not '"' and not '\'' and not '<' and not '>' and not '%' and not '\\')
             ? url
             : UpdateCheck.ReleasesPage;
 
@@ -116,7 +117,7 @@ public sealed record ReleaseInfo(string TagName, string? HtmlUrl, IReadOnlyList<
                     if (asset.ValueKind == JsonValueKind.Object && asset.TryGetProperty("name", out var name)
                         && name.ValueKind == JsonValueKind.String && name.GetString() is { } text)
                         assets.Add(new ReleaseAsset(text, Text(asset, "browser_download_url"), Text(asset, "digest"),
-                            asset.TryGetProperty("size", out var size) && size.ValueKind == JsonValueKind.Number && size.TryGetInt64(out long bytes) ? bytes : -1));
+                            asset.TryGetProperty("size", out var size) && size.ValueKind == JsonValueKind.Number && size.TryGetInt64(out long bytes) && bytes >= 0 ? bytes : -1));
             return new ReleaseInfo(tagName, page, assets);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)

@@ -54,7 +54,7 @@ public static class ColorFormats
                 return Triple("hsi", h, s, i);
             }
             default:
-                return $"{r}, {g}, {b}";
+                return string.Create(CultureInfo.InvariantCulture, $"{r}, {g}, {b}");
         }
     }
 
@@ -96,8 +96,13 @@ public static class PrintLayout
     public static RectI Fit(int imageWidth, int imageHeight, double imageDpi, int pageWidth, int pageHeight, int printerDpiX, int printerDpiY)
     {
         if (imageWidth <= 0 || imageHeight <= 0 || pageWidth <= 0 || pageHeight <= 0 || printerDpiX <= 0 || printerDpiY <= 0) return default;
-        if (!(imageDpi > 0)) imageDpi = 96;
+        if (!double.IsFinite(imageDpi) || imageDpi <= 0) imageDpi = 96;
         double width = imageWidth / imageDpi * printerDpiX, height = imageHeight / imageDpi * printerDpiY;
+        if (!double.IsFinite(width) || !double.IsFinite(height) || width <= 0 || height <= 0)
+        {
+            width = imageWidth / 96.0 * printerDpiX;
+            height = imageHeight / 96.0 * printerDpiY;
+        }
         double shrink = Math.Min(1, Math.Min(pageWidth / width, pageHeight / height));
         int w = Math.Clamp((int)Math.Round(width * shrink), 1, pageWidth), h = Math.Clamp((int)Math.Round(height * shrink), 1, pageHeight);
         return new RectI((pageWidth - w) / 2, (pageHeight - h) / 2, w, h);
@@ -130,23 +135,47 @@ public static class OcrText
     {
         line = line.Trim();
         var result = new StringBuilder(line.Length);
-        for (int i = 0; i < line.Length; i++)
+        Rune? lastRune = null;
+        int i = 0;
+        while (i < line.Length)
         {
-            char c = line[i];
-            if (c == ' ' && result.Length > 0 && i + 1 < line.Length && (Unspaced(result[^1]) && Unspaced(line[i + 1]))) continue;
-            // Never two spaces in a row.
-            if (c == ' ' && result.Length > 0 && result[^1] == ' ') continue;
-            result.Append(c);
+            if (line[i] == ' ')
+            {
+                while (i < line.Length && line[i] == ' ') i++;
+                if (lastRune is { } prev && i < line.Length
+                    && Rune.DecodeFromUtf16(line.AsSpan(i), out var next, out _) == System.Buffers.OperationStatus.Done
+                    && Unspaced(prev) && Unspaced(next))
+                    continue;
+                if (result.Length > 0 && i < line.Length)
+                {
+                    result.Append(' ');
+                    lastRune = new Rune(' ');
+                }
+                continue;
+            }
+            if (Rune.DecodeFromUtf16(line.AsSpan(i), out var rune, out int consumed) == System.Buffers.OperationStatus.Done)
+            {
+                result.Append(line, i, consumed);
+                lastRune = rune;
+                i += consumed;
+            }
+            else
+            {
+                result.Append(line[i]);
+                lastRune = null;
+                i++;
+            }
         }
         return result.ToString();
     }
 
     /// <summary>Characters of scripts that do not put spaces between words, and their punctuation.</summary>
-    private static bool Unspaced(char c) =>
-        c is >= '⺀' and <= '鿿'      // CJK radicals, kana, CJK punctuation, ideographs
-            or >= '가' and <= '힯'    // Hangul syllables
-            or >= '豈' and <= '﫿'    // compatibility ideographs
-            or >= '＀' and <= '￯';   // full-width forms
+    private static bool Unspaced(Rune r) =>
+        r.Value is >= 0x2E80 and <= 0x9FFF      // CJK radicals, kana, CJK punctuation, ideographs
+            or >= 0xAC00 and <= 0xD7AF          // Hangul syllables
+            or >= 0xF900 and <= 0xFAFF          // compatibility ideographs
+            or >= 0xFF00 and <= 0xFFEF          // full-width forms
+            or >= 0x20000 and <= 0x323AF;       // CJK Unified Ideographs Extensions B–H
 }
 
 /// <summary>A size typed for the selection (spec 01 §1.4, "Size and shape").</summary>
@@ -160,12 +189,53 @@ public static class RegionSize
     {
         width = height = 0;
         if (text is null) return false;
-        var parts = text.ToLowerInvariant().Replace("px", " ")
-            .Split(['×', 'x', '*', ',', ';', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        return parts.Length == 2 &&
-               int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out width) &&
-               int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out height) &&
-               width is >= 1 and <= RegionPreset.MaxSide && height is >= 1 and <= RegionPreset.MaxSide;
+        ReadOnlySpan<char> s = text.AsSpan().Trim();
+        int i = 0;
+        if (!ReadNumber(s, ref i, out width)) return false;
+        int beforeSpace = i;
+        SkipSpace(s, ref i);
+        bool hadSep = i > beforeSpace;
+        if (TrySkipPx(s, ref i))
+        {
+            int afterPx = i;
+            SkipSpace(s, ref i);
+            hadSep = i > afterPx;
+        }
+        if (i < s.Length && s[i] is '×' or 'x' or 'X' or '*' or ',' or ';')
+        {
+            i++;
+            hadSep = true;
+            SkipSpace(s, ref i);
+        }
+        if (!hadSep) return false;
+        if (!ReadNumber(s, ref i, out height)) return false;
+        SkipSpace(s, ref i);
+        TrySkipPx(s, ref i);
+        SkipSpace(s, ref i);
+        return i == s.Length && width is >= 1 and <= RegionPreset.MaxSide && height is >= 1 and <= RegionPreset.MaxSide;
+    }
+
+    private static bool ReadNumber(ReadOnlySpan<char> s, ref int i, out int value)
+    {
+        int start = i;
+        while (i < s.Length && char.IsAsciiDigit(s[i])) i++;
+        if (i == start) { value = 0; return false; }
+        return int.TryParse(s[start..i], NumberStyles.None, CultureInfo.InvariantCulture, out value);
+    }
+
+    private static void SkipSpace(ReadOnlySpan<char> s, ref int i)
+    {
+        while (i < s.Length && s[i] is ' ' or '\t') i++;
+    }
+
+    private static bool TrySkipPx(ReadOnlySpan<char> s, ref int i)
+    {
+        if (i + 2 <= s.Length && s[i] is 'p' or 'P' && s[i + 1] is 'x' or 'X')
+        {
+            i += 2;
+            return true;
+        }
+        return false;
     }
 }
 
@@ -178,7 +248,7 @@ public static class StrokeSmoothing
     /// </summary>
     public static IReadOnlyList<PointF2> Thin(IReadOnlyList<PointF2> points, float minDistance)
     {
-        if (points.Count <= 2 || minDistance <= 0) return points;
+        if (points.Count <= 2 || !float.IsFinite(minDistance) || minDistance <= 0) return points;
         var kept = new List<PointF2>(points.Count) { points[0] };
         float min = minDistance * minDistance;
         for (int i = 1; i < points.Count - 1; i++)
@@ -246,7 +316,7 @@ public static class ElementSteps
         if (current is { } now)
             for (int i = 0; i < chain.Count; i++)
                 if (chain[i] == now) index = i;
-        return chain[Math.Clamp(index - notches, 0, chain.Count - 1)];
+        return chain[(int)Math.Clamp((long)index - notches, 0, chain.Count - 1)];
     }
 }
 
@@ -270,6 +340,8 @@ public sealed class WinKeyGuard
         _down = down;
         return first;
     }
+
+    public void Reset() => _down = false;
 }
 
 /// <summary>Where the label with a toolbar button's name goes (spec 02 §2.7).</summary>
@@ -309,7 +381,7 @@ public static class ProcessList
     private static string Name(string? program)
     {
         if (string.IsNullOrWhiteSpace(program)) return "";
-        string name = program.Trim().Trim('"');
+        string name = program.Trim().Trim('"').Trim();
         int slash = name.LastIndexOfAny(['\\', '/']);
         if (slash >= 0) name = name[(slash + 1)..];
         return name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;

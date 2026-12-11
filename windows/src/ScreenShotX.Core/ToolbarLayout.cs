@@ -34,6 +34,11 @@ public sealed class ToolbarLayout
     public static ToolbarLayout Compute(RectI selection, RectI screen, int buttonCount, int swatchCount,
         int button, int padding, int gap, int optionCount = 0, IReadOnlyList<int>? optionSpans = null)
     {
+        buttonCount = Math.Max(0, buttonCount);
+        swatchCount = Math.Max(0, swatchCount);
+        optionCount = Math.Max(0, optionCount);
+        button = Math.Max(1, button);
+        padding = Math.Max(0, padding);
         int Span(int i) => optionSpans is not null && i < optionSpans.Count ? Math.Max(1, optionSpans[i]) : 1;
         int optionCells = 0;
         for (int i = 0; i < optionCount; i++) optionCells += Span(i);

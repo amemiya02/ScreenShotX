@@ -17,7 +17,8 @@ public static class HotCorner
     /// <summary>How long the pointer must rest in a corner.</summary>
     public const int DwellMilliseconds = 500;
 
-    public static string Name(ScreenCorner corner) => Names[(int)corner];
+    public static string Name(ScreenCorner corner) =>
+        (uint)corner < (uint)Names.Length ? Names[(int)corner] : throw new ArgumentOutOfRangeException(nameof(corner));
 
     /// <summary>
     /// The corner the point is in: on one of the screens and within <paramref name="tolerance"/>

@@ -32,20 +32,22 @@ public static class ColorText
 
         if (parts.All(p => p.All(char.IsAsciiDigit) && p.Length <= 3))
         {
-            int[] v = parts.Select(int.Parse).ToArray();
-            if (v.Any(c => c > 255)) return false;
-            rgb = (uint)((v[0] << 16) | (v[1] << 8) | v[2]);
+            int r = int.Parse(parts[0], CultureInfo.InvariantCulture);
+            int g = int.Parse(parts[1], CultureInfo.InvariantCulture);
+            int b = int.Parse(parts[2], CultureInfo.InvariantCulture);
+            if (r > 255 || g > 255 || b > 255) return false;
+            rgb = (uint)((r << 16) | (g << 8) | b);
             return true;
         }
 
         // Decimals: every part must be written with a decimal point, or "1 0 0" would be ambiguous
         // (already handled above as integers).
-        var d = new double[3];
+        Span<double> d = stackalloc double[3];
         for (int i = 0; i < 3; i++)
         {
             if (!parts[i].Contains('.') ||
                 !double.TryParse(parts[i], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out d[i]) ||
-                d[i] < 0 || d[i] > 1) return false;
+                !double.IsFinite(d[i]) || d[i] < 0 || d[i] > 1) return false;
         }
         rgb = (uint)(((int)Math.Round(d[0] * 255) << 16) | ((int)Math.Round(d[1] * 255) << 8) | (int)Math.Round(d[2] * 255));
         return true;
@@ -62,25 +64,42 @@ public static class Snapping
     /// </summary>
     public static PointI Snap(RectI moving, IEnumerable<RectI> others, int distance)
     {
-        int bestDx = 0, bestDy = 0, bestX = distance + 1, bestY = distance + 1;
+        if (distance < 0) return new PointI(moving.X, moving.Y);
+        long dist = distance;
+        long bestDx = 0, bestDy = 0, bestX = dist + 1, bestY = dist + 1;
+        long ml = moving.X, mr = ml + moving.Width, mt = moving.Y, mb = mt + moving.Height;
+
+        static void Check(long delta, ref long bestAbs, ref long bestDelta)
+        {
+            long abs = Math.Abs(delta);
+            if (abs < bestAbs) (bestAbs, bestDelta) = (abs, delta);
+        }
+
         foreach (var o in others)
         {
-            bool nearVertically = moving.Top <= o.Bottom + distance && moving.Bottom >= o.Top - distance;
-            bool nearHorizontally = moving.Left <= o.Right + distance && moving.Right >= o.Left - distance;
+            long ol = o.X, or = ol + o.Width, ot = o.Y, ob = ot + o.Height;
+            bool nearVertically = mt <= ob + dist && mb >= ot - dist;
+            bool nearHorizontally = ml <= or + dist && mr >= ol - dist;
 
             if (nearVertically)
             {
                 // Outer edges meeting, and same-side edges aligning.
-                foreach (int delta in (int[])[o.Left - moving.Right, o.Right - moving.Left, o.Left - moving.Left, o.Right - moving.Right])
-                    if (Math.Abs(delta) < bestX) (bestX, bestDx) = (Math.Abs(delta), delta);
+                Check(ol - mr, ref bestX, ref bestDx);
+                Check(or - ml, ref bestX, ref bestDx);
+                Check(ol - ml, ref bestX, ref bestDx);
+                Check(or - mr, ref bestX, ref bestDx);
             }
             if (nearHorizontally)
             {
-                foreach (int delta in (int[])[o.Top - moving.Bottom, o.Bottom - moving.Top, o.Top - moving.Top, o.Bottom - moving.Bottom])
-                    if (Math.Abs(delta) < bestY) (bestY, bestDy) = (Math.Abs(delta), delta);
+                Check(ot - mb, ref bestY, ref bestDy);
+                Check(ob - mt, ref bestY, ref bestDy);
+                Check(ot - mt, ref bestY, ref bestDy);
+                Check(ob - mb, ref bestY, ref bestDy);
             }
         }
-        return new PointI(moving.X + (bestX <= distance ? bestDx : 0), moving.Y + (bestY <= distance ? bestDy : 0));
+        return new PointI(
+            (int)Math.Clamp(ml + (bestX <= dist ? bestDx : 0), int.MinValue, int.MaxValue),
+            (int)Math.Clamp(mt + (bestY <= dist ? bestDy : 0), int.MinValue, int.MaxValue));
     }
 }
 
@@ -106,35 +125,24 @@ public sealed class PinManifest
     /// <summary>How many entries <see cref="FromJson"/> had to skip. Not part of the file.</summary>
     public int Skipped { get; private set; }
 
-    private static readonly JsonDocumentOptions ReadOptions = new()
-    {
-        CommentHandling = JsonCommentHandling.Skip,
-        AllowTrailingCommas = true,
-    };
-
-    private static readonly JsonSerializerOptions WriteOptions = new()
-    {
-        WriteIndented = true,
-        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-    };
-
     /// <summary>
     /// Reads a manifest. A pin entry that cannot be read is skipped; the call throws
     /// <see cref="JsonException"/> only when the text is not a manifest at all.
     /// </summary>
     public static PinManifest FromJson(string json)
     {
-        if (JsonNode.Parse(json, documentOptions: ReadOptions) is not JsonObject file || file["pins"] is not JsonArray pins)
+        if (JsonNode.Parse(json, documentOptions: Json.ReadOptions) is not JsonObject file || file["pins"] is not JsonArray pins)
             throw new JsonException("Not a pin manifest");
 
+        string currentGroup = NormalizeGroupName(Json.String(file["currentGroup"]));
         var manifest = new PinManifest
         {
-            CurrentGroup = Json.String(file["currentGroup"]) is { Length: > 0 } current ? current : DefaultGroup,
+            CurrentGroup = currentGroup.Length > 0 ? currentGroup : DefaultGroup,
             AllHidden = Json.Bool(file["allHidden"]) ?? false,
         };
         if (file["groups"] is JsonArray groups)
         {
-            var names = groups.Select(Json.String).OfType<string>().Where(g => g.Length > 0).Distinct().ToList();
+            var names = groups.Select(g => NormalizeGroupName(Json.String(g))).Where(g => g.Length > 0).Distinct().ToList();
             if (names.Count > 0) manifest.Groups = names;
         }
         foreach (var entry in pins)
@@ -237,7 +245,7 @@ public sealed class PinManifest
             ["allHidden"] = AllHidden,
             ["pins"] = new JsonArray([.. Pins.Select(p => (JsonNode?)p.ToJson())]),
         };
-        return file.ToJsonString(WriteOptions);
+        return file.ToJsonString(Json.WriteOptions);
     }
 }
 
@@ -260,6 +268,7 @@ public static class PinPlacement
     /// </summary>
     public static bool IsReachable(RectI pin, IEnumerable<RectI> screens, int reach)
     {
+        if (pin.IsEmpty) return false;
         int needWidth = Math.Min(reach, pin.Width), needHeight = Math.Min(reach, pin.Height);
         foreach (var screen in screens)
         {
@@ -358,20 +367,38 @@ public sealed class PinRecord
     public static string NewId() => Guid.NewGuid().ToString("D").ToUpperInvariant();
 
     /// <summary>
+    /// True when <paramref name="name"/> is a plain file name safe on Windows: no path separators,
+    /// no drive/stream colons, no control chars, no trailing dot/space, not "."/"..", not a device name.
+    /// </summary>
+    private static bool IsSafeFileName(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) return false;
+        if (name[^1] is ' ' or '.') return false;
+        foreach (char c in name)
+            if (c < ' ' || c is '/' or '\\' or ':' or '<' or '>' or '"' or '|' or '?' or '*') return false;
+        string trimmed = name.Trim(' ', '.');
+        if (trimmed.Length == 0) return false;
+        return !UpdatePackage.IsReservedDeviceName(name);
+    }
+
+    /// <summary>
     /// Reads one entry. Only the id, the image file, the origin and the size are required;
     /// everything else falls back to its default. Returns null for an entry that cannot be used.
     /// </summary>
     public static PinRecord? FromJson(JsonObject o)
     {
         if (Json.String(o["id"]) is not { Length: > 0 } id) return null;
-        // A file name inside the pins folder, never a path leading out of it.
-        if (Json.String(o["imageFile"]) is not { Length: > 0 } image || image.IndexOfAny(['/', '\\', ':']) >= 0 || image is "." or "..") return null;
+        // A file name inside the pins folder, never a path leading out of it or a Windows device.
+        if (Json.String(o["imageFile"]) is not { } image || !IsSafeFileName(image)) return null;
         if (Json.Pair(o["origin"]) is not { } origin || Json.Pair(o["baseSize"]) is not { } size) return null;
-        int width = (int)Math.Round(size.A), height = (int)Math.Round(size.B);
-        if (width < 1 || height < 1) return null;
+        double rw = Math.Round(size.A), rh = Math.Round(size.B);
+        if (rw < 1 || rh < 1 || rw > int.MaxValue || rh > int.MaxValue) return null;
+        int width = (int)rw, height = (int)rh;
 
         double zoom = Json.Number(o["zoom"]) is { } z && z > 0 ? z : 1;
-        int turns = (int)(Json.Number(o["quarterTurns"]) ?? 0);
+        double rawTurns = Json.Number(o["quarterTurns"]) ?? 0;
+        int turns = rawTurns is >= int.MinValue and <= int.MaxValue ? (int)rawTurns : 0;
+        string group = PinManifest.NormalizeGroupName(Json.String(o["group"]));
         return new PinRecord
         {
             Id = id,
@@ -382,7 +409,9 @@ public sealed class PinRecord
                 _ => PinKind.Image,
             },
             ImageFile = image,
-            Origin = new PointI((int)Math.Round(origin.A), (int)Math.Round(origin.B)),
+            Origin = new PointI(
+                (int)Math.Clamp(Math.Round(origin.A), int.MinValue, int.MaxValue),
+                (int)Math.Clamp(Math.Round(origin.B), int.MinValue, int.MaxValue)),
             BaseWidth = width,
             BaseHeight = height,
             Zoom = Math.Clamp(zoom, MinZoom, MaxZoom),
@@ -394,13 +423,16 @@ public sealed class PinRecord
             SmoothScaling = Json.Bool(o["smoothScaling"]) ?? true,
             ClickThrough = Json.Bool(o["clickThrough"]) ?? false,
             Thumbnail = Json.Bool(o["thumbnail"]) ?? false,
-            ThumbnailAnchor = Json.Pair(o["thumbnailAnchor"]) is { } anchor ? new PointI((int)Math.Round(anchor.A), (int)Math.Round(anchor.B)) : null,
+            ThumbnailAnchor = Json.Pair(o["thumbnailAnchor"]) is { } anchor
+                ? new PointI(
+                    (int)Math.Clamp(Math.Round(anchor.A), int.MinValue, int.MaxValue),
+                    (int)Math.Clamp(Math.Round(anchor.B), int.MinValue, int.MaxValue))
+                : null,
             Background = PinBackgrounds.Parse(Json.String(o["backgroundMode"])),
             SourceText = Json.String(o["sourceText"]),
-            Group = Json.String(o["group"]) is { Length: > 0 } group ? group : PinManifest.DefaultGroup,
-            // The same rule as for the image: a file name, never a path.
-            AnimationFile = Json.String(o["animationFile"]) is { Length: > 0 } animation && animation.IndexOfAny(['/', '\\', ':']) < 0
-                && animation is not ("." or "..") ? animation : null,
+            Group = group.Length > 0 ? group : PinManifest.DefaultGroup,
+            // The same rule as for the image: a safe file name, never a path or device.
+            AnimationFile = Json.String(o["animationFile"]) is { } animation && IsSafeFileName(animation) ? animation : null,
             Desktop = Guid.TryParse(Json.String(o["desktop"]), out var desktop) ? desktop : null,
         };
     }
@@ -435,17 +467,52 @@ public sealed class PinRecord
     }
 }
 
-/// <summary>Reading single JSON values without failing on the wrong type.</summary>
+/// <summary>Shared lenient JSON helpers and serializer options across Core data formats.</summary>
 internal static class Json
 {
+    public static readonly JsonDocumentOptions ReadOptions = new()
+    {
+        // Hand-edited files on Windows may carry comments and trailing commas (spec 05 §5.5).
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
+    // Hotkeys contain "+", and paths may contain any script: write them as they are, not as \u escapes.
+    public static readonly JsonSerializerOptions WriteOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
     public static string? String(JsonNode? node) =>
         node is JsonValue v && v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : null;
 
     public static bool? Bool(JsonNode? node) =>
         node is JsonValue v && v.GetValueKind() is JsonValueKind.True or JsonValueKind.False ? v.GetValue<bool>() : null;
 
-    public static double? Number(JsonNode? node) =>
-        node is JsonValue v && v.GetValueKind() == JsonValueKind.Number && v.GetValue<double>() is var d && double.IsFinite(d) ? d : null;
+    public static bool True(JsonNode? node) =>
+        node is JsonValue v && v.GetValueKind() == JsonValueKind.True;
+
+    public static double? Number(JsonNode? node)
+    {
+        if (node is not JsonValue v || v.GetValueKind() != JsonValueKind.Number) return null;
+        double d;
+        if (v.TryGetValue(out double dv)) d = dv;
+        else if (v.TryGetValue(out int iv)) d = iv;
+        else if (v.TryGetValue(out long lv)) d = lv;
+        else if (v.TryGetValue(out float fv)) d = fv;
+        else if (v.TryGetValue(out decimal dec)) d = (double)dec;
+        else if (v.TryGetValue(out uint uiv)) d = uiv;
+        else if (v.TryGetValue(out ulong ulv)) d = ulv;
+        else return null;
+        return double.IsFinite(d) ? d : null;
+    }
+
+    public static float? Float(JsonNode? node) =>
+        Number(node) is { } d && (float)d is var f && float.IsFinite(f) ? f : null;
+
+    public static int Int(JsonNode? node, int standard, int min, int max) =>
+        Number(node) is { } d && d == Math.Floor(d) ? (int)Math.Clamp(d, min, max) : standard;
 
     /// <summary>An array of exactly two numbers.</summary>
     public static (double A, double B)? Pair(JsonNode? node) =>

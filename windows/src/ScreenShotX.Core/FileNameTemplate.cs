@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 
 namespace ScreenShotX.Core;
@@ -47,7 +48,8 @@ public static class FileNameTemplate
         result.Replace("%title%", SanitizeTitle(windowTitle));
 
         string name = Clean(result.ToString());
-        if (name.Length == 0 || name.StartsWith('.')) name = Clean(Render(Default, now, windowTitle));
+        if (name.Length == 0 || name.StartsWith('.') || UpdatePackage.IsReservedDeviceName(name))
+            name = Clean(Render(Default, now, null));
         return ExtensionOf(name) is null ? name + ".png" : name;
     }
 
@@ -56,7 +58,11 @@ public static class FileNameTemplate
     {
         if (string.IsNullOrEmpty(title)) return "";
         string cleaned = Clean(title);
-        return cleaned.Length > MaxTitleLength ? cleaned[..MaxTitleLength].TrimEnd() : cleaned;
+        if (cleaned.Length <= MaxTitleLength) return cleaned;
+        int len = MaxTitleLength;
+        // Never split a UTF-16 surrogate pair in half.
+        if (char.IsHighSurrogate(cleaned[len - 1])) len--;
+        return cleaned[..len].TrimEnd(' ', '.');
     }
 
     /// <summary>The known extension of a file name, lower case without the dot, or null.</summary>
@@ -74,15 +80,17 @@ public static class FileNameTemplate
         if (!exists(path)) return path;
         string extension = Path.GetExtension(path);
         string stem = path[..^extension.Length];
-        for (int n = 2; ; n++)
+        for (int n = 2; n < int.MaxValue; n++)
         {
-            string candidate = $"{stem} ({n}){extension}";
+            string candidate = string.Create(CultureInfo.InvariantCulture, $"{stem} ({n}){extension}");
             if (!exists(candidate)) return candidate;
         }
+        return $"{stem} ({Guid.NewGuid():N}){extension}";
     }
 
     private static void AppendDate(StringBuilder result, ReadOnlySpan<char> pattern, DateTime now)
     {
+        var inv = CultureInfo.InvariantCulture;
         int i = 0;
         while (i < pattern.Length)
         {
@@ -98,19 +106,19 @@ public static class FileNameTemplate
             }
             result.Append(token switch
             {
-                "yyyy" => now.Year.ToString("0000"),
-                "yy" => (now.Year % 100).ToString("00"),
-                "MM" => now.Month.ToString("00"),
-                "M" => now.Month.ToString(),
-                "dd" => now.Day.ToString("00"),
-                "d" => now.Day.ToString(),
-                "HH" => now.Hour.ToString("00"),
-                "H" => now.Hour.ToString(),
-                "mm" => now.Minute.ToString("00"),
-                "m" => now.Minute.ToString(),
-                "ss" => now.Second.ToString("00"),
-                "s" => now.Second.ToString(),
-                _ => now.Millisecond.ToString("000"),
+                "yyyy" => now.Year.ToString("0000", inv),
+                "yy" => (now.Year % 100).ToString("00", inv),
+                "MM" => now.Month.ToString("00", inv),
+                "M" => now.Month.ToString(inv),
+                "dd" => now.Day.ToString("00", inv),
+                "d" => now.Day.ToString(inv),
+                "HH" => now.Hour.ToString("00", inv),
+                "H" => now.Hour.ToString(inv),
+                "mm" => now.Minute.ToString("00", inv),
+                "m" => now.Minute.ToString(inv),
+                "ss" => now.Second.ToString("00", inv),
+                "s" => now.Second.ToString(inv),
+                _ => now.Millisecond.ToString("000", inv),
             });
             i += token.Length;
         }
@@ -122,6 +130,6 @@ public static class FileNameTemplate
         var result = new StringBuilder(text.Length);
         foreach (char c in text)
             if (c >= ' ' && Array.IndexOf(Forbidden, c) < 0) result.Append(c);
-        return result.ToString().Trim().TrimEnd('.');
+        return result.ToString().Trim().TrimEnd('.', ' ');
     }
 }

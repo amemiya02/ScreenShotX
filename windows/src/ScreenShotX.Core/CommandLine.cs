@@ -196,12 +196,11 @@ public static class CommandLine
         int i = 0;
         if (i < args.Count && args[i] == "--config")
         {
-            if (i + 1 >= args.Count || args[i + 1].Length == 0)
+            if (i + 1 >= args.Count || args[i + 1].Length == 0 || !TryFullPath(args[i + 1], baseDirectory, out config))
             {
                 error = "--config needs the path of a settings file";
                 return null;
             }
-            config = Path.GetFullPath(args[i + 1], baseDirectory);
             i += 2;
         }
         if (i >= args.Count) return new Invocation(config, null);
@@ -318,7 +317,8 @@ public static class CommandLine
                             default:
                                 if (!item.StartsWith("file:", StringComparison.Ordinal) || item.Length == 5)
                                     return r.Fail<CaptureCommand>($"unknown output target '{item}'");
-                                string path = Path.GetFullPath(item[5..], baseDirectory);
+                                if (!TryFullPath(item[5..], baseDirectory, out string path))
+                                    return r.Fail<CaptureCommand>($"invalid file path '{item[5..]}'");
                                 // The same target named twice runs once.
                                 if (!files.Contains(path, StringComparer.OrdinalIgnoreCase)) files.Add(path);
                                 outputs |= CaptureOutputs.File;
@@ -410,7 +410,12 @@ public static class CommandLine
                     if (sourceSet) return r.Fail<PinCommand>("only one of --text and --file can be given");
                     var files = new List<string>();
                     while (r.Peek() is { } next && !next.StartsWith("--", StringComparison.Ordinal))
-                        files.Add(Path.GetFullPath(r.Next()!, baseDirectory));
+                    {
+                        string raw = r.Next()!;
+                        if (!TryFullPath(raw, baseDirectory, out string full))
+                            return r.Fail<PinCommand>($"invalid file path '{raw}'");
+                        files.Add(full);
+                    }
                     if (files.Count == 0) return r.Fail<PinCommand>("--file needs at least one path");
                     command = command with { Files = files };
                     sourceSet = true;
@@ -424,6 +429,21 @@ public static class CommandLine
             }
         }
         return command;
+    }
+
+    private static bool TryFullPath(string raw, string baseDirectory, out string full)
+    {
+        full = "";
+        if (string.IsNullOrWhiteSpace(raw) || raw.Contains('\0')) return false;
+        try
+        {
+            full = Path.GetFullPath(raw, baseDirectory);
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Walks the words after the command name and remembers the first error.</summary>

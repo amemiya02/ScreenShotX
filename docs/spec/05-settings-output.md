@@ -266,7 +266,7 @@ Hotkeys:
 - Keys: `A`–`Z`, `0`–`9`, `F1`–`F24`, `PrintScreen`, `Space`, `Tab`, `Enter`, `Esc`, `Backspace`, `Delete`, `Insert`, `Home`, `End`, `PageUp`, `PageDown`, `Left`, `Right`, `Up`, `Down`, `Pause`, `Plus` (numeric keypad), and the punctuation keys `` , . / ; ' [ ] \ - = ` ``. A name stands for the physical key that carries it on a US keyboard.
 - A hotkey a platform cannot register (a key it does not have) is kept in the file and reported, not removed.
 
-Folders: `~` at the start stands for the user's home folder. On Windows environment variables such as `%USERPROFILE%` are expanded too. A folder that does not exist is created when first used.
+Folders: `~` at the start stands for the user's home folder. On Windows environment variables such as `%USERPROFILE%` are expanded too, and `~/Desktop` and `~/Pictures` (including subdirectories beneath them, such as `~/Desktop/Shots`) follow the system's known-folder locations when Windows or OneDrive has moved them. [decision] A folder that does not exist is created when first used.
 
 File name template:
 

@@ -123,6 +123,8 @@ public static class CfHtml
 public static class HtmlSubset
 {
     public const string MonospaceFamily = "Consolas";
+    private const double MinFontSize = 4, MaxFontSize = 400;
+    private const int MaxIndentLevels = 16;
 
     private static readonly HashSet<string> VoidElements = new(StringComparer.Ordinal)
         { "br", "hr", "img", "input", "meta", "link", "wbr", "col", "area", "base", "source", "embed", "param", "track" };
@@ -143,12 +145,12 @@ public static class HtmlSubset
 
     private static readonly Dictionary<string, string> Entities = new(StringComparer.Ordinal)
     {
-        ["amp"] = "&", ["lt"] = "<", ["gt"] = ">", ["quot"] = "\"", ["apos"] = "'", ["nbsp"] = " ",
+        ["amp"] = "&", ["lt"] = "<", ["gt"] = ">", ["quot"] = "\"", ["apos"] = "'", ["nbsp"] = "\u00A0",
         ["copy"] = "©", ["reg"] = "®", ["trade"] = "™", ["hellip"] = "…", ["mdash"] = "—", ["ndash"] = "–",
         ["lsquo"] = "‘", ["rsquo"] = "’", ["ldquo"] = "“", ["rdquo"] = "”", ["bull"] = "•", ["middot"] = "·",
         ["laquo"] = "«", ["raquo"] = "»", ["times"] = "×", ["divide"] = "÷", ["deg"] = "°", ["euro"] = "€",
         ["yen"] = "¥", ["pound"] = "£", ["cent"] = "¢", ["sect"] = "§", ["para"] = "¶", ["larr"] = "←",
-        ["rarr"] = "→", ["uarr"] = "↑", ["darr"] = "↓", ["ensp"] = " ", ["emsp"] = " ", ["thinsp"] = " ",
+        ["rarr"] = "→", ["uarr"] = "↑", ["darr"] = "↓", ["ensp"] = "\u2002", ["emsp"] = "\u2003", ["thinsp"] = "\u2009",
         ["plusmn"] = "±", ["le"] = "≤", ["ge"] = "≥", ["ne"] = "≠", ["infin"] = "∞", ["shy"] = "",
     };
 
@@ -176,12 +178,17 @@ public static class HtmlSubset
         public bool IsList, Ordered;
         public int Counter;         // next number of an ordered list
         public int Cells;           // cells seen in a table row
+        // O(1) ancestor tracking so deeply nested lists/tables stay linear.
+        public int ListDepth;
+        public Element? ActiveList;
+        public Element? ActiveRow;
     }
 
     /// <summary>Reads an HTML fragment.</summary>
     /// <param name="baseFontSize">The page's font size in logical units, which relative sizes build on.</param>
     public static RichText Parse(string html, double baseFontSize = 13)
     {
+        if (!double.IsFinite(baseFontSize) || baseFontSize <= 0) baseFontSize = 13;
         var text = new StringBuilder();
         var spans = new List<RichSpan>();
         var stack = new List<Element> { new() { Name = "#root" } };
@@ -377,7 +384,17 @@ public static class HtmlSubset
                 continue;
             }
 
-            var element = new Element { Name = tag, Style = parent.Style, Pre = parent.Pre, Hidden = parent.Hidden };
+            var element = new Element
+            {
+                Name = tag,
+                Style = parent.Style,
+                Pre = parent.Pre,
+                Hidden = parent.Hidden,
+                ListDepth = parent.ListDepth,
+                ActiveList = parent.ActiveList,
+                ActiveRow = tag == "tr" ? null : parent.ActiveRow,
+            };
+            if (tag == "tr") element.ActiveRow = element;
             if (SkippedElements.Contains(tag)) element.Skipped = true;
             double parentSize = parent.Style.FontSize > 0 ? parent.Style.FontSize : baseFontSize;
             var style = element.Style;
@@ -390,24 +407,30 @@ public static class HtmlSubset
                 case "s" or "strike" or "del": style = style with { Strike = true }; break;
                 case "code" or "tt" or "kbd" or "samp": style = style with { FontFamily = MonospaceFamily }; break;
                 case "pre": style = style with { FontFamily = MonospaceFamily }; element.Pre = true; break;
-                case "h1": style = style with { Bold = true, FontSize = parentSize * 2 }; break;
-                case "h2": style = style with { Bold = true, FontSize = parentSize * 1.5 }; break;
-                case "h3": style = style with { Bold = true, FontSize = parentSize * 1.17 }; break;
+                case "h1": style = style with { Bold = true, FontSize = ClampFontSize(parentSize * 2) }; break;
+                case "h2": style = style with { Bold = true, FontSize = ClampFontSize(parentSize * 1.5) }; break;
+                case "h3": style = style with { Bold = true, FontSize = ClampFontSize(parentSize * 1.17) }; break;
                 case "h4": style = style with { Bold = true }; break;
-                case "h5": style = style with { Bold = true, FontSize = parentSize * 0.83 }; break;
-                case "h6": style = style with { Bold = true, FontSize = parentSize * 0.67 }; break;
-                case "small": style = style with { FontSize = parentSize * 0.83 }; break;
-                case "big": style = style with { FontSize = parentSize * 1.17 }; break;
-                case "ul": element.IsList = true; break;
+                case "h5": style = style with { Bold = true, FontSize = ClampFontSize(parentSize * 0.83) }; break;
+                case "h6": style = style with { Bold = true, FontSize = ClampFontSize(parentSize * 0.67) }; break;
+                case "small": style = style with { FontSize = ClampFontSize(parentSize * 0.83) }; break;
+                case "big": style = style with { FontSize = ClampFontSize(parentSize * 1.17) }; break;
+                case "ul":
+                    element.IsList = true;
+                    element.ListDepth = parent.ListDepth + 1;
+                    element.ActiveList = element;
+                    break;
                 case "ol":
                     element.IsList = true;
                     element.Ordered = true;
-                    element.Counter = int.TryParse(Attribute(attributes, "start"), out int first) ? first : 1;
+                    element.ListDepth = parent.ListDepth + 1;
+                    element.ActiveList = element;
+                    element.Counter = int.TryParse(Attribute(attributes, "start"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int first) ? first : 1;
                     break;
                 case "font":
                     if (Attribute(attributes, "color") is { } fontColor && CssColor(fontColor) is { } parsedFontColor) style = style with { Color = parsedFontColor };
                     if (Attribute(attributes, "face") is { Length: > 0 } face) style = style with { FontFamily = Family(face) ?? style.FontFamily };
-                    if (int.TryParse(Attribute(attributes, "size"), out int fontSize))
+                    if (int.TryParse(Attribute(attributes, "size"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int fontSize))
                         style = style with { FontSize = Math.Clamp(fontSize, 1, 7) switch { 1 => 10, 2 => 13, 3 => 16, 4 => 18, 5 => 24, 6 => 32, _ => 48 } };
                     break;
             }
@@ -423,7 +446,7 @@ public static class HtmlSubset
             if (Attribute(attributes, "hidden") is not null) element.Hidden = true;
             element.Style = style;
 
-            bool nestedList = element.IsList && stack.Any(e => e.IsList);
+            bool nestedList = element.IsList && parent.ListDepth > 0;
             element.Breaks = ParagraphBlocks.Contains(tag) && !nestedList ? 2 : LineBlocks.Contains(tag) || ParagraphBlocks.Contains(tag) ? 1 : 0;
             if (element.Breaks > 0 && !element.Hidden && !element.Skipped) RequestBreak(element.Breaks);
 
@@ -437,18 +460,19 @@ public static class HtmlSubset
             {
                 if (tag == "li")
                 {
-                    int depth = stack.Count(e => e.IsList);
-                    var list = stack.LastOrDefault(e => e.IsList);
-                    string bullet = list is { Ordered: true } ? $"{list.Counter++}. " : "• ";
+                    int depth = parent.ListDepth;
+                    var list = parent.ActiveList;
+                    string bullet = list is { Ordered: true } ? list.Counter++.ToString(CultureInfo.InvariantCulture) + ". " : "• ";
                     FlushBreaks();
+                    int indent = Math.Clamp(depth - 1, 0, MaxIndentLevels) * 4;
                     // The marker is in the page's look, not the item's.
-                    Append(new string(' ', Math.Max(0, depth - 1) * 4) + bullet, default);
+                    Append(indent > 0 ? new string(' ', indent) + bullet : bullet, default);
                     // Blank space after the marker collapses away.
                     trimmableSpace = true;
                 }
                 else if (tag is "td" or "th")
                 {
-                    var row = stack.LastOrDefault(e => e.Name == "tr");
+                    var row = parent.ActiveRow;
                     if (row is not null && row.Cells++ > 0)
                     {
                         FlushBreaks();
@@ -484,42 +508,30 @@ public static class HtmlSubset
         // What is still open closes at the end of the text.
         string result = text.ToString();
         int length = result.Length;
-        while (length > 0 && (char.IsWhiteSpace(result[length - 1]) && result[length - 1] != ' ')) length--;
+        while (length > 0 && (char.IsWhiteSpace(result[length - 1]) && result[length - 1] != '\u00A0')) length--;
         result = result[..length];
-        var kept = new List<RichSpan>(spans.Count);
-        foreach (var span in spans)
-        {
-            if (span.Start >= length) break;
-            kept.Add(span.Start + span.Length > length ? span with { Length = length - span.Start } : span);
-        }
 
         uint? page = pageCandidate is not null && (candidateClosedAt < 0 || candidateClosedAt >= length) ? pageBackground : null;
-        if (page is { } pageColor)
-        {
-            // The page shows that colour everywhere; the runs need not repeat it.
-            for (int i = kept.Count - 1; i >= 0; i--)
-            {
-                if (kept[i].Style.Background != pageColor) continue;
-                var plain = kept[i].Style with { Background = null };
-                if (plain == default) kept.RemoveAt(i);
-                else kept[i] = kept[i] with { Style = plain };
-            }
-        }
-        return new RichText { Text = result, Spans = Merge(kept), PageBackground = page };
-    }
-
-    private static List<RichSpan> Merge(List<RichSpan> spans)
-    {
         var merged = new List<RichSpan>(spans.Count);
-        foreach (var span in spans)
+        foreach (var raw in spans)
         {
+            if (raw.Start >= length) break;
+            var span = raw.Start + raw.Length > length ? raw with { Length = length - raw.Start } : raw;
+            if (page is { } pageColor && span.Style.Background == pageColor)
+            {
+                var plain = span.Style with { Background = null };
+                if (plain == default) continue;
+                span = span with { Style = plain };
+            }
             if (merged.Count > 0 && merged[^1] is var last && last.Start + last.Length == span.Start && last.Style == span.Style)
                 merged[^1] = last with { Length = last.Length + span.Length };
             else
                 merged.Add(span);
         }
-        return merged;
+        return new RichText { Text = result, Spans = merged, PageBackground = page };
     }
+
+    private static double ClampFontSize(double size) => Math.Clamp(size, MinFontSize, MaxFontSize);
 
     // The ">" that ends a tag, not one inside a quoted attribute value.
     private static int FindTagEnd(string html, int from)
@@ -577,8 +589,9 @@ public static class HtmlSubset
 
     private static void ApplyCss(string css, ref RichStyle style, Element element, double parentSize, ref uint? ownBackground)
     {
-        foreach (string declaration in css.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (string raw in SplitDeclarations(css))
         {
+            string declaration = raw.Trim();
             int colon = declaration.IndexOf(':');
             if (colon <= 0) continue;
             string property = declaration[..colon].Trim().ToLowerInvariant();
@@ -621,7 +634,7 @@ public static class HtmlSubset
                     {
                         "bold" or "bolder" => true,
                         "normal" or "lighter" => false,
-                        _ => double.TryParse(lower, NumberStyles.Float, CultureInfo.InvariantCulture, out double weight) ? weight >= 600 : null,
+                        _ => double.TryParse(lower, NumberStyles.Float, CultureInfo.InvariantCulture, out double weight) && double.IsFinite(weight) ? weight >= 600 : null,
                     };
                     if (bold is { } isBold) style = style with { Bold = isBold };
                     break;
@@ -644,6 +657,31 @@ public static class HtmlSubset
                     if (lower is "hidden" or "collapse") element.Hidden = true;
                     break;
             }
+        }
+    }
+
+    // Splits CSS declarations on ';' outside quotes and parentheses (e.g. data: URLs).
+    private static IEnumerable<string> SplitDeclarations(string css)
+    {
+        char quote = '\0';
+        int depth = 0, start = 0;
+        for (int i = 0; i <= css.Length; i++)
+        {
+            if (i < css.Length)
+            {
+                char c = css[i];
+                if (quote != '\0')
+                {
+                    if (c == quote) quote = '\0';
+                    continue;
+                }
+                if (c is '"' or '\'') { quote = c; continue; }
+                if (c == '(') { depth++; continue; }
+                if (c == ')') { depth = Math.Max(0, depth - 1); continue; }
+                if (c != ';' || depth > 0) continue;
+            }
+            if (i > start) yield return css[start..i];
+            start = i + 1;
         }
     }
 
@@ -673,8 +711,8 @@ public static class HtmlSubset
             if (hex.Length is 3 or 4) hex = string.Concat(hex.Select(c => new string(c, 2)));
             if (hex.Length == 8)
             {
-                if (hex.EndsWith("00", StringComparison.Ordinal)) return null;
-                hex = hex[..6];
+                if (!uint.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint rgba)) return null;
+                return (rgba & 0xFF) == 0 ? null : rgba >> 8;
             }
             return hex.Length == 6 && uint.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint rgb) ? rgb : null;
         }
@@ -684,17 +722,21 @@ public static class HtmlSubset
         {
             string[] parts = value[(open + 1)..^1].Split([',', ' ', '/'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             if (parts.Length is not (3 or 4)) return null;
-            var channels = new int[3];
+            Span<int> channels = stackalloc int[3];
             for (int i = 0; i < 3; i++)
             {
                 bool percent = parts[i].EndsWith('%');
-                if (!double.TryParse(percent ? parts[i][..^1] : parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out double channel)) return null;
+                if (!double.TryParse(percent ? parts[i][..^1] : parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out double channel)
+                    || !double.IsFinite(channel))
+                    return null;
                 channels[i] = (int)Math.Clamp(Math.Round(percent ? channel * 255 / 100 : channel), 0, 255);
             }
             if (parts.Length == 4)
             {
                 bool percent = parts[3].EndsWith('%');
-                if (double.TryParse(percent ? parts[3][..^1] : parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double alpha) && alpha <= 0) return null;
+                if (!double.TryParse(percent ? parts[3][..^1] : parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double alpha)
+                    || !double.IsFinite(alpha) || alpha <= 0)
+                    return null;
             }
             return (uint)((channels[0] << 16) | (channels[1] << 8) | channels[2]);
         }
@@ -716,11 +758,13 @@ public static class HtmlSubset
             "larger" => parentSize * 1.2,
             _ => null,
         };
-        if (size is not null) return size;
+        if (size is { } kw) return ClampFontSize(kw);
 
         int unit = value.Length;
         while (unit > 0 && !(char.IsAsciiDigit(value[unit - 1]) || value[unit - 1] == '.')) unit--;
-        if (!double.TryParse(value[..unit], NumberStyles.Float, CultureInfo.InvariantCulture, out double number) || number <= 0) return null;
+        if (!double.TryParse(value[..unit], NumberStyles.Float, CultureInfo.InvariantCulture, out double number)
+            || !double.IsFinite(number) || number <= 0)
+            return null;
         size = value[unit..].Trim() switch
         {
             "px" or "" => number,
@@ -729,7 +773,7 @@ public static class HtmlSubset
             "%" => number * parentSize / 100,
             _ => null,
         };
-        return size is { } s ? Math.Clamp(s, 4, 400) : null;
+        return size is { } s ? ClampFontSize(s) : null;
     }
 
     // The first family of the list that names a real font; generic names give the page's font or the monospaced one.
@@ -761,9 +805,10 @@ public static class HtmlSubset
         while (amp >= 0)
         {
             result.Append(text, at, amp - at);
-            int end = text.IndexOf(';', amp + 1);
+            int searchLen = Math.Min(12, text.Length - amp - 1);
+            int end = searchLen > 0 ? text.IndexOf(';', amp + 1, searchLen) : -1;
             string? replacement = null;
-            if (end > amp + 1 && end - amp <= 12)
+            if (end > amp + 1)
             {
                 string name = text[(amp + 1)..end];
                 if (name[0] == '#')
