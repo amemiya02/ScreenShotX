@@ -1,0 +1,260 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing git tag to build and publish (e.g. v0.3.0)'
+        required: true
+        type: string
+      platforms:
+        description: 'Platforms to build and upload'
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - macos
+          - windows
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Validate version & tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+      run_macos: ${{ steps.meta.outputs.run_macos }}
+      run_windows: ${{ steps.meta.outputs.run_windows }}
+    steps:
+      - name: Resolve tag and version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PLATFORMS: ${{ inputs.platforms || 'all' }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [[ ! "$TAG" =~ ^v([0-9]+)\.([0-9]+)(\.([0-9]+))?(\.([0-9]+))?$ ]]; then
+            echo "::error::Tag '$TAG' must match vMAJOR.MINOR[.PATCH[.REV]] (plain numbers required by the in-place updater)."
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[4]:-0}"
+          BUILD_NUMBER=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
+
+          RUN_MACOS="false"
+          RUN_WINDOWS="false"
+          if [[ "$INPUT_PLATFORMS" == "all" || "$INPUT_PLATFORMS" == "macos" ]]; then RUN_MACOS="true"; fi
+          if [[ "$INPUT_PLATFORMS" == "all" || "$INPUT_PLATFORMS" == "windows" ]]; then RUN_WINDOWS="true"; fi
+
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "build_number=$BUILD_NUMBER"
+            echo "run_macos=$RUN_MACOS"
+            echo "run_windows=$RUN_WINDOWS"
+          } >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag=$TAG version=$VERSION build_number=$BUILD_NUMBER macos=$RUN_MACOS windows=$RUN_WINDOWS"
+
+  macos:
+    name: Build macOS package
+    needs: prepare
+    if: needs.prepare.outputs.run_macos == 'true'
+    runs-on: macos-15
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Sync Info.plist version to release tag
+        run: |
+          set -euo pipefail
+          PLIST="macos/Resources/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST"
+          CURRENT_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")"
+          if [[ ! "$CURRENT_BUILD" =~ ^[0-9]+$ ]] || (( BUILD_NUMBER > CURRENT_BUILD )); then
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$PLIST"
+          fi
+          echo "Info.plist CFBundleShortVersionString=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST") CFBundleVersion=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")"
+
+      - name: Run macOS tests
+        working-directory: macos
+        run: swift test
+
+      - name: Build universal ScreenShotX.app and zip
+        working-directory: macos
+        run: |
+          set -euo pipefail
+          Scripts/release.sh
+          APP_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/ScreenShotX.app/Contents/Info.plist)"
+          if [[ "$APP_VER" != "$VERSION" ]]; then
+            echo "::error::Built app version '$APP_VER' does not match tag version '$VERSION'."
+            exit 1
+          fi
+          ZIP="build/ScreenShotX-${VERSION}-macos.zip"
+          test -s "$ZIP"
+          SHA="$(shasum -a 256 "$ZIP" | cut -d' ' -f1)"
+          echo "$SHA  ScreenShotX-${VERSION}-macos.zip" > "build/ScreenShotX-${VERSION}-macos.zip.sha256"
+          echo "Built $ZIP (SHA-256: $SHA)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-macos
+          path: |
+            macos/build/ScreenShotX-${{ needs.prepare.outputs.version }}-macos.zip
+            macos/build/ScreenShotX-${{ needs.prepare.outputs.version }}-macos.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Build Windows package
+    needs: prepare
+    if: needs.prepare.outputs.run_windows == 'true'
+    runs-on: windows-latest
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Sync csproj version to release tag
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $proj = 'windows/src/ScreenShotX.App/ScreenShotX.App.csproj'
+          $content = Get-Content $proj -Raw
+          $updated = [regex]::Replace($content, '<Version>[^<]+</Version>', "<Version>$env:VERSION</Version>", 1)
+          if ($updated -notmatch "<Version>$([regex]::Escape($env:VERSION))</Version>") {
+            throw "Failed to set <Version> in $proj"
+          }
+          [IO.File]::WriteAllText((Resolve-Path $proj), $updated)
+
+      - name: Run Windows Core tests
+        shell: pwsh
+        run: dotnet test windows/tests/ScreenShotX.Core.Tests -c Release
+
+      - name: Build NativeAOT package zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $outDir = Join-Path $env:RUNNER_TEMP 'release-win'
+          & windows/tools/package.ps1 -Out $outDir
+          $zip = Join-Path $outDir "ScreenShotX-$env:VERSION-windows-x64.zip"
+          if (-not (Test-Path $zip)) { throw "Missing package $zip" }
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  ScreenShotX-$env:VERSION-windows-x64.zip" | Out-File -FilePath "$zip.sha256" -Encoding ascii -NoNewline
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-windows
+          path: |
+            ${{ runner.temp }}/release-win/ScreenShotX-${{ needs.prepare.outputs.version }}-windows-x64.zip
+            ${{ runner.temp }}/release-win/ScreenShotX-${{ needs.prepare.outputs.version }}-windows-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, macos, windows]
+    if: >-
+      always()
+      && needs.prepare.result == 'success'
+      && (needs.macos.result == 'success' || needs.macos.result == 'skipped')
+      && (needs.windows.result == 'success' || needs.windows.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Download built packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ZIPS=(dist/ScreenShotX-"$VERSION"-*.zip)
+          if (( ${#ZIPS[@]} == 0 )); then
+            echo "::error::No release zip files found in dist/."
+            exit 1
+          fi
+
+          {
+            echo "## ScreenShotX $VERSION"
+            echo ""
+            echo "| Package | Size | SHA-256 |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          CHECKSUM_LINES=""
+          for z in "${ZIPS[@]}"; do
+            NAME="$(basename "$z")"
+            SIZE="$(stat -c%s "$z")"
+            SHA="$(sha256sum "$z" | cut -d' ' -f1)"
+            CHECKSUM_LINES="${CHECKSUM_LINES}${NAME} SHA-256: \`${SHA}\`"$'\n'
+            echo "| \`$NAME\` | $SIZE bytes | \`$SHA\` |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; uploading packages with --clobber..."
+            gh release upload "$TAG" "${ZIPS[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            echo "Creating new GitHub Release $TAG..."
+            NOTES_FILE="$(mktemp)"
+            AUTO_NOTES="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="$TAG" --jq '.body' 2>/dev/null || true)"
+            {
+              echo "ScreenShotX $VERSION release packages for macOS (14+, Apple silicon and Intel) and Windows (10 version 2004+, x64)."
+              if [[ -n "$AUTO_NOTES" ]]; then
+                echo ""
+                echo "$AUTO_NOTES"
+              fi
+              echo ""
+              echo "## Checksums"
+              echo ""
+              printf "%s" "$CHECKSUM_LINES"
+            } > "$NOTES_FILE"
+            gh release create "$TAG" "${ZIPS[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "ScreenShotX $VERSION" \
+              --notes-file "$NOTES_FILE" \
+              --verify-tag
+          fi
+
+          echo "Verifying uploaded asset digests..."
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" \
+            --jq '.assets[] | "\(.name)  size=\(.size)  digest=\(.digest)"'
