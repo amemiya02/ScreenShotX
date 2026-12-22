@@ -20,11 +20,43 @@ internal static partial class Strings
 
     // Text recognition (spec 01 §1.10).
     public static string OcrWorking => Lang.T("Recognizing text…", "正在识别文字…");
-    public static string OcrNothing => Lang.T("No text found", "未识别到文字");
+    // {0} how many characters
+    public static string OcrCodeCopied => Lang.T("QR code content copied ({0} characters)", "已复制二维码内容（{0} 个字符）");
+    public static string OcrNothing => Lang.T("No text or QR code found", "未识别到文字或二维码");
     // {0} number of characters
     public static string OcrCopied => Lang.T("Text copied ({0} characters)", "已复制文字（{0} 个字符）");
     public static string OcrNoLanguage => Lang.T("No text recognition language is installed (Settings → Time & language → Language & region)", "系统没有安装文字识别语言包（设置 → 时间和语言 → 语言和区域）");
     public static string OcrFailed => Lang.T("Text recognition failed", "文字识别失败");
+
+    // Scrolling capture (spec 01 §1.15): notices of the capture screen, then the panel's one line.
+    public static string NoticeScrollAnnotations => Lang.T("Annotations cannot be carried into a scrolling capture; undo them first", "滚动截图不能带上标注，请先撤销");
+    // {0} the shortest side allowed, in pixels
+    public static string NoticeScrollTooSmall => Lang.T("A scrolling capture needs a region of at least {0} × {0}", "滚动截图的区域至少要 {0} × {0}");
+    public static string ScrollStart => Lang.T("Scroll down inside the frame", "请在框内向下滚动");
+    public static string ScrollGoOn => Lang.T("Keep scrolling. Enter finishes, Esc cancels", "可继续滚动，Enter 完成，Esc 取消");
+    public static string ScrollLost => Lang.T("Scrolled too far. Go back up a little", "滚动得太远了，请往回滚一点");
+    public static string ScrollFull => Lang.T("The picture has reached its largest size", "图片已达到最大尺寸");
+    public static string ScrollAutoRunning => Lang.T("Scrolling by itself. Move the pointer out of the frame to stop", "正在自动滚动，把指针移出框外即可停止");
+    public static string ScrollAutoEnd => Lang.T("End of the content reached", "已滚动到内容末尾");
+    public static string ScrollAutoLost => Lang.T("Its steps are too long to follow. Scroll by hand, slowly", "自动滚动的步子太大，请慢慢手动滚动");
+    public static string ScrollEscapeAgain => Lang.T("Press Esc again to leave without a picture", "再按一次 Esc 放弃图片并退出");
+    public static string ScrollAutoStart => Lang.T("Scroll by itself", "自动滚动");
+    public static string ScrollAutoStop => Lang.T("Stop scrolling", "停止滚动");
+    public static string ScrollCancel => Lang.T("Leave without a picture", "放弃图片并退出");
+    public static string ScrollPin => Lang.T("Pin to screen", "贴到屏幕");
+    public static string ScrollSave => Lang.T("Save · Shift+click: quick save", "保存 · Shift+点击：快速保存");
+    public static string ScrollCopy => Lang.T("Copy", "复制");
+    public static string ScrollDeliver => Lang.T("Finish", "完成");
+    // {0} what the button does
+    public static string ScrollWithEnter => Lang.T("{0} (Enter)", "{0}（Enter）");
+    public static string ScrollFailed => Lang.T("The scrolling capture could not start", "滚动截图无法开始");
+    public static string ScrollNotCopiedTitle => Lang.T("Not copied", "未能复制");
+    public static string ScrollNotCopied => Lang.T("The clipboard is in use by another program, or memory is short. The scrolling capture is still open; try again.", "剪贴板正被其他程序占用，或内存不足。滚动截图仍然开着，请再试一次。");
+    // {0} file
+    public static string ScrollNotSaved => Lang.T("{0} cannot be written. The scrolling capture is still open; save it elsewhere.", "无法写入 {0}。滚动截图仍然开着，请存到别处。");
+    public static string ScrollNotDelivered => Lang.T("The picture could not be shown on the screen. Click here to save it.", "图片无法贴到屏幕上。点击此处保存。");
+    public static string ScrollNoMemoryTitle => Lang.T("Not enough memory", "内存不足");
+    public static string ScrollNoMemory => Lang.T("The scrolling capture is too large to be put together. Close some programs and try again.", "滚动截图太大，无法拼合。请关闭一些程序后重试。");
 
     // Labels of the toolbar (spec 02 §2.7): the name, then the shortcut. {0} is the value.
     public static string TipLineWidth => Lang.T("Width {0} (wheel / [ ])", "粗细 {0}（滚轮 / [ ]）");
@@ -50,7 +82,8 @@ internal static partial class Strings
         Capture.ToolbarButton.Undo => Lang.T("Undo (Ctrl+Z)", "撤销（Ctrl+Z）"),
         Capture.ToolbarButton.Redo => Lang.T("Redo (Ctrl+Y)", "重做（Ctrl+Y）"),
         Capture.ToolbarButton.Cancel => Lang.T("Leave the capture (Esc)", "退出截图（Esc）"),
-        Capture.ToolbarButton.Ocr => Lang.T("Copy recognized text", "识别文字并复制"),
+        Capture.ToolbarButton.Ocr => Lang.T("Copy recognized text and QR codes", "识别文字和二维码并复制"),
+        Capture.ToolbarButton.Scroll => Lang.T("Scrolling capture (L)", "滚动截图（L）"),
         Capture.ToolbarButton.Pin => Lang.T("Pin to screen (Ctrl+T)", "贴到屏幕（Ctrl+T）"),
         Capture.ToolbarButton.Save => Lang.T("Save (Ctrl+S) · Shift+click: quick save", "保存（Ctrl+S）· Shift+点击：快速保存"),
         Capture.ToolbarButton.Copy => Lang.T("Copy (Ctrl+C)", "复制（Ctrl+C）"),
@@ -106,6 +139,7 @@ internal static partial class Strings
         ("Ctrl+P", Lang.T("Print", "打印")),
         ("P", Lang.T("Region presets (or click the size label)", "区域预设（也可点击尺寸标签）")),
         ("T / B / E", Lang.T("Text / pencil / eraser", "文字 / 画笔 / 橡皮擦")),
+        ("L", Lang.T("Scrolling capture", "滚动截图")),
         ("Enter / Ctrl+C", Lang.T("Copy", "复制")),
         ("Ctrl+T / Ctrl+S", Lang.T("Pin to screen / save", "贴到屏幕 / 保存")),
         ("F5", Lang.T("Freeze the screen again", "重新冻结屏幕")),

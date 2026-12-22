@@ -62,6 +62,9 @@ internal sealed unsafe partial class CaptureSession
     /// <summary>A short notice shown on the capture screen for a moment, or null.</summary>
     public string? Message => _message is not null && Stopwatch.GetTimestamp() < _messageUntil ? _message : null;
 
+    /// <summary>False where there is nothing to scroll: on the whiteboard and while a pin is annotated (spec 01 §1.15).</summary>
+    public bool CanScroll => !FixedRegion;
+
     /// <summary>A pin being annotated and the whiteboard keep their area: it cannot be moved, resized or chosen again.</summary>
     private bool FixedRegion => _editingPin is not null || _whiteboard;
 
@@ -69,6 +72,7 @@ internal sealed unsafe partial class CaptureSession
     {
         _whiteboard = false;
         _singleScreenWhiteboard = false;
+        _scrollPending = false;
         _toolbarHidden = false;
         _spaceDown = false;
         _elementRect = null;
@@ -197,7 +201,7 @@ internal sealed unsafe partial class CaptureSession
         if (model.AdoptHover())
         {
             InvalidateAll();
-            if (_pendingOutputs != CaptureOutputs.None) DeliverPending();
+            OnRegionChosen();
             return;
         }
         if (!model.HasSelection) return;
@@ -394,7 +398,7 @@ internal sealed unsafe partial class CaptureSession
     /// </summary>
     public bool StartWhiteboard(WhiteboardCommand? options = null)
     {
-        if (IsActive) return false;
+        if (IsBusy) return false;
         Prepare();
         if (_monitors.Count == 0) return false;
         PInvoke.GetCursorPos(out var pt);

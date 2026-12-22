@@ -38,19 +38,23 @@ internal static unsafe class Printing
     }
 
     /// <summary>Prints on a worker thread, so a slow printer does not hold the app up. The device context is released there.</summary>
-    public static void PrintInBackground(HDC printer, byte[] bgra, int width, int height, float scale, string label = "Capture succeeded")
+    /// <param name="offerToSave">The picture exists nowhere else: a message about a failure offers to save it.</param>
+    public static void PrintInBackground(HDC printer, byte[] bgra, int width, int height, float scale, string label = "Capture succeeded", bool offerToSave = true)
     {
         ThreadPool.QueueUserWorkItem(_ =>
         {
+            bool ok = false;
             try
             {
-                bool ok = Print(printer, bgra, width, height, scale, null);
+                ok = Print(printer, bgra, width, height, scale, null);
                 Log.Info(ok ? $"{label}: printed {width}×{height}" : "Printing failed");
             }
             catch (Exception ex)
             {
                 Log.Error("Printing failed", ex);
             }
+            // Also when the user cancels the dialog in which a printer that writes files asks for a name.
+            if (!ok && offerToSave) Feedback.NotPrinted(() => ImageOutput.SaveElsewhere(bgra, width, height));
         });
     }
 

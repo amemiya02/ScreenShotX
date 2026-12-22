@@ -15,7 +15,7 @@ internal sealed unsafe partial class OverlayWindow
     // Glyphs of Segoe Fluent Icons; Segoe MDL2 Assets has the same code points.
     private const string GlyphRectangle = "", GlyphCircle = "", GlyphLine = "", GlyphArrow = "";
     private const string GlyphPencil = "", GlyphHighlighter = "", GlyphFont = "", GlyphEraser = "";
-    private const string GlyphUndo = "", GlyphRedo = "", GlyphClose = "", GlyphRecognize = "";
+    private const string GlyphUndo = "", GlyphRedo = "", GlyphClose = "", GlyphRecognize = "", GlyphScroll = "";
     private const string GlyphPin = "", GlyphSave = "", GlyphCopy = "";
     private const string GlyphMinus = "", GlyphPlus = "", GlyphBold = "", GlyphItalic = "";
     private const string GlyphFilled = "", GlyphInk = "";
@@ -75,6 +75,7 @@ internal sealed unsafe partial class OverlayWindow
             {
                 ToolbarButton.Undo => editor.Document.CanUndo,
                 ToolbarButton.Redo => editor.Document.CanRedo,
+                ToolbarButton.Scroll => _session.CanScroll,
                 _ => true,
             };
 
@@ -119,6 +120,7 @@ internal sealed unsafe partial class OverlayWindow
             ToolbarButton.Redo => GlyphRedo,
             ToolbarButton.Cancel => GlyphClose,
             ToolbarButton.Ocr => GlyphRecognize,
+            ToolbarButton.Scroll => GlyphScroll,
             ToolbarButton.Pin => GlyphPin,
             ToolbarButton.Save => GlyphSave,
             ToolbarButton.Copy => GlyphCopy,

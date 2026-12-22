@@ -18,8 +18,11 @@ internal static unsafe partial class SelfTest
 {
     private const int TimingRuns = 20;
 
-    public static int Run(string directory, bool testClipboard)
+    /// <param name="scrollOnly">Only the section on scrolling capture, for work on it.</param>
+    public static int Run(string directory, bool testClipboard, bool scrollOnly = false)
     {
+        // The checks compare paths as text, so one spelling, whatever was typed.
+        directory = Path.GetFullPath(directory);
         Directory.CreateDirectory(directory);
         var report = new StringBuilder();
         bool passed = true;
@@ -38,6 +41,13 @@ internal static unsafe partial class SelfTest
             report.AppendLine($"[{(ok ? "PASS" : "FAIL")}] {name}{(detail.Length > 0 ? " - " + detail : "")}");
         }
 
+        int Finish()
+        {
+            report.AppendLine(passed ? "RESULT: PASS" : "RESULT: FAIL");
+            File.WriteAllText(Path.Combine(directory, "report.txt"), report.ToString());
+            return passed ? 0 : 1;
+        }
+
         try
         {
             var monitors = Monitors.Enumerate();
@@ -45,6 +55,12 @@ internal static unsafe partial class SelfTest
             report.AppendLine($"Monitors: {monitors.Count}, virtual screen {bounds.Width}x{bounds.Height} at ({bounds.X},{bounds.Y})");
             foreach (var m in monitors)
                 report.AppendLine($"  {m.Bounds.Width}x{m.Bounds.Height} at ({m.Bounds.X},{m.Bounds.Y}) scale {m.Scale * 100:0}%{(m.IsPrimary ? " primary" : "")}");
+
+            if (scrollOnly)
+            {
+                RunScrollCapture(directory, bounds, Monitors.Primary(monitors).Bounds, testClipboard, report, Check);
+                return Finish();
+            }
 
             var session = new CaptureSession();
             session.Prepare();
@@ -589,6 +605,7 @@ internal static unsafe partial class SelfTest
             AppSettings.Replace(settingsBeforeAppSections);
             RunCaptureExtras(directory, bounds, selection, report, (name, ok, detail) => Check(name, ok, detail));
             RunCaptureTools(directory, bounds, selection, testClipboard, report, (name, ok, detail) => Check(name, ok, detail));
+            RunScrollCapture(directory, bounds, primary, testClipboard, report, Check);
             CheckRecordedTexts((name, ok, detail) => Check(name, ok, detail));
         }
         catch (Exception ex)
@@ -596,9 +613,7 @@ internal static unsafe partial class SelfTest
             Check("no exception", false, ex.ToString());
         }
 
-        report.AppendLine(passed ? "RESULT: PASS" : "RESULT: FAIL");
-        File.WriteAllText(Path.Combine(directory, "report.txt"), report.ToString());
-        return passed ? 0 : 1;
+        return Finish();
     }
 
     /// <summary>The manifest on disk has the shared shape of spec 03 §3.10, read as plain JSON.</summary>

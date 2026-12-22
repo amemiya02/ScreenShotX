@@ -22,12 +22,44 @@ internal static unsafe class ImageOutput
         var settings = AppSettings.Current;
         if (!settings.AutoSave) return;
         SaveInBackground(Path.Combine(AppSettings.Folder(settings.AutoSaveFolder), DefaultFileName(DateTime.Now, windowTitle)),
-            bgra, width, height, "Auto-saved", unique: true);
+            bgra, width, height, "Auto-saved", unique: true, done: Reported(bgra, width, height));
     }
 
     public static void QuickSave(byte[] bgra, int width, int height, string? windowTitle) =>
         SaveInBackground(Path.Combine(QuickSaveDirectory, DefaultFileName(DateTime.Now, windowTitle)),
-            bgra, width, height, "Capture succeeded: quick-saved", unique: true, done: Feedback.QuickSaved);
+            bgra, width, height, "Capture succeeded: quick-saved", unique: true, done: path => Feedback.QuickSaved(path, () => SaveElsewhere(bgra, width, height)));
+
+    /// <summary>Saves where the user or a command said. A failure is reported.</summary>
+    public static void Save(string path, byte[] bgra, int width, int height, string what = "Capture succeeded: saved") =>
+        SaveInBackground(path, bgra, width, height, what, done: Reported(bgra, width, height));
+
+    // The message holds on to the picture: a click on it asks for another place.
+    private static Action<string?> Reported(byte[] bgra, int width, int height) => written =>
+    {
+        if (written is null) Feedback.NotSaved(() => SaveElsewhere(bgra, width, height));
+    };
+
+    public static void SaveElsewhere(byte[] bgra, int width, int height)
+    {
+        if (AskSavePath(default, null) is { } path) Save(path, bgra, width, height);
+    }
+
+    /// <summary>Whether a file can be written there now. Leaves nothing behind but the folder.</summary>
+    public static bool CanWrite(string path)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var options = File.Exists(path) ? FileOptions.None : FileOptions.DeleteOnClose;
+            new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read, 1, options).Dispose();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("A file cannot be written", ex);
+            return false;
+        }
+    }
 
     /// <param name="unique">Add " (2)", " (3)" … instead of overwriting a file of the same name.</param>
     /// <param name="done">Called on the worker thread with the file written, or null when writing failed.</param>

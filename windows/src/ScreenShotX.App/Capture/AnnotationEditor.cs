@@ -23,6 +23,8 @@ internal enum ToolbarButton
     Cancel,
     /// <summary>Recognizes the text in the selection and copies it (spec 01 §1.10).</summary>
     Ocr,
+    /// <summary>Joins what scrolls through the selection into one tall picture (spec 01 §1.15).</summary>
+    Scroll,
     Pin,
     Save,
     Copy,

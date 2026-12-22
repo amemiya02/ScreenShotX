@@ -420,3 +420,18 @@ public class AlphaImageTests
         Assert.NotEqual(AlphaImage.Fingerprint(a, 2, 1, "x"), AlphaImage.Fingerprint(a, 2, 1, "y"));
     }
 }
+
+public class PinZoomTests
+{
+    [Theory]
+    [InlineData(1, 1920, 1080, 1)]
+    [InlineData(0.33333, 800, 600, 0.333)]
+    [InlineData(20, 100, 100, 8)]
+    [InlineData(0, 100, 100, 0.1)]
+    [InlineData(1, 1200, 32_000, 1)]
+    [InlineData(1, 1200, 60_000, 0.533)]
+    [InlineData(8, 5000, 400, 6.4)]
+    [InlineData(1, 1_000_000, 10, 0.1)]
+    public void Zoom_stays_within_what_a_window_can_show(double asked, int width, int height, double given) =>
+        Assert.Equal(given, PinRecord.FitZoom(asked, width, height), 6);
+}

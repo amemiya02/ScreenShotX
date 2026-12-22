@@ -4,6 +4,7 @@ namespace ScreenShotX.App;
 internal static partial class Strings
 {
     // Tray menu
+    public static string MenuScrollCapture => Lang.T("Scrolling capture", "滚动截图");
     public static string MenuCustomCapture => Lang.T("Custom capture…", "自定义截图…");
     public static string MenuClearHistory => Lang.T("Clear capture history", "清除截图历史");
     public static string MenuHelp => Lang.T("Help", "帮助");
@@ -72,7 +73,11 @@ internal static partial class Strings
     // Sounds and notifications
     public static string QuickSavedTitle => Lang.T("Capture saved", "截图已保存");
     public static string QuickSaveFailedTitle => Lang.T("Quick save failed", "快速保存失败");
-    public static string QuickSaveFailed => Lang.T("The quick save folder cannot be written to. Check it in the preferences.", "无法写入快速保存目录，请在首选项中检查该目录。");
+    public static string QuickSaveFailed => Lang.T("The quick save folder cannot be written to. Check it in the preferences, or click here to save the picture elsewhere.", "无法写入快速保存目录。请在首选项中检查该目录，或点击此处把图片存到别处。");
+    public static string NotPrintedTitle => Lang.T("Picture not printed", "图片未能打印");
+    public static string NotPrinted => Lang.T("Nothing was printed. Click here to save the picture instead.", "没有打印任何内容。点击此处改为保存图片。");
+    public static string NotSavedTitle => Lang.T("Picture not saved", "图片未能保存");
+    public static string NotSaved => Lang.T("The file could not be written. Click here to save the picture elsewhere.", "无法写入文件。点击此处把图片存到别处。");
 
     // Hot corners
     public static string CornerTopLeft => Lang.T("Top left", "左上角");

@@ -95,7 +95,7 @@ $editorSource = Join-Path $PSScriptRoot '..\src\ScreenShotX.App\Capture\Annotati
 $script:ToolbarButtons = if ((Test-Path $editorSource) -and ((Get-Content $editorSource -Raw) -match '(?s)enum ToolbarButton\s*\{(.*?)\}')) {
     @($Matches[1] -split ',' | ForEach-Object { ($_ -replace '//.*', '').Trim() } | Where-Object { $_ })
 } else {
-    @('Rectangle', 'Ellipse', 'Line', 'Arrow', 'Pen', 'Marker', 'Mosaic', 'Blur', 'Text', 'Number', 'Eraser', 'Undo', 'Redo', 'Cancel', 'Ocr', 'Pin', 'Save', 'Copy')
+    @('Rectangle', 'Ellipse', 'Line', 'Arrow', 'Pen', 'Marker', 'Mosaic', 'Blur', 'Text', 'Number', 'Eraser', 'Undo', 'Redo', 'Cancel', 'Ocr', 'Scroll', 'Pin', 'Save', 'Copy')
 }
 # Centre of a toolbar button for a selection whose bottom-right corner (exclusive) is at x, y, at
 # 100 % scale. As in ToolbarLayout.Compute: one row right-aligned under the selection, buttons of

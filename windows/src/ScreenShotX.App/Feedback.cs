@@ -28,19 +28,27 @@ internal static class Feedback
 
     /// <summary>A quick save finished. May be called from a worker thread.</summary>
     /// <param name="path">The file written, or null when writing failed.</param>
-    public static void QuickSaved(string? path)
+    /// <param name="saveElsewhere">Runs when the message about a failure is clicked.</param>
+    public static void QuickSaved(string? path, Action? saveElsewhere = null)
     {
         var settings = AppSettings.Current;
         if (path is null)
         {
             // A failure is always reported, never only logged.
-            Notifier?.Invoke(Strings.QuickSaveFailedTitle, Strings.QuickSaveFailed, true, null);
+            Notifier?.Invoke(Strings.QuickSaveFailedTitle, Strings.QuickSaveFailed, true, saveElsewhere);
             return;
         }
         if (settings.PlaySoundOnQuickSave) PlaySound();
         if (settings.QuickSaveNotification)
             Notifier?.Invoke(Strings.QuickSavedTitle, path, false, () => Dialogs.Reveal(path));
     }
+
+    /// <summary>A picture could not be written to a file. May be called from a worker thread.</summary>
+    /// <param name="saveElsewhere">Runs when the message is clicked.</param>
+    public static void NotSaved(Action saveElsewhere) => Notifier?.Invoke(Strings.NotSavedTitle, Strings.NotSaved, true, saveElsewhere);
+
+    /// <summary>The same for a picture that could not be printed.</summary>
+    public static void NotPrinted(Action saveElsewhere) => Notifier?.Invoke(Strings.NotPrintedTitle, Strings.NotPrinted, true, saveElsewhere);
 
     private static void PlaySound()
     {

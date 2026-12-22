@@ -66,7 +66,7 @@ internal sealed partial class CaptureSession
     /// </summary>
     public void Prepare()
     {
-        if (IsActive) Cancel("monitor configuration changed");
+        if (IsBusy) Cancel("monitor configuration changed");
         var monitors = Monitors.Enumerate();
         if (monitors.SequenceEqual(_monitors) && _windows.Count == monitors.Count) return;
 
@@ -83,11 +83,12 @@ internal sealed partial class CaptureSession
     /// <param name="command">Preset region and outputs, when started from a command that carries them.</param>
     public bool Start(long triggerTimestamp, CaptureCommand? command = null)
     {
-        if (IsActive) return false;
+        if (IsBusy) return false;
         // Taken before our own windows can take the focus.
         _windowTitle = WindowFinder.ForegroundTitle();
         Regions.Capacity = AppSettings.Current.MaxHistoryAreas;
         if (command is { IsSilent: true }) return CaptureSilently(command);
+        if (command is { Scroll: true, Region: not CaptureRegion.Interactive }) return ScrollPreset(command);
 
         // The change notification may not have arrived yet; check again so windows match monitors.
         Prepare();
@@ -133,6 +134,7 @@ internal sealed partial class CaptureSession
         UpdateHover();
         _pendingOutputs = command?.Outputs ?? CaptureOutputs.None;
         _pendingFiles = command?.Files ?? [];
+        _scrollPending = command is { Scroll: true };
         if (preset is { } region) Model.Select(region);
 
         try
@@ -169,7 +171,7 @@ internal sealed partial class CaptureSession
     /// </summary>
     public bool StartForPin(PinWindow pin)
     {
-        if (IsActive) return false;
+        if (IsBusy) return false;
         Prepare();
         if (_monitors.Count == 0) return false;
         var bounds = Monitors.VirtualBounds(_monitors);
@@ -284,9 +286,9 @@ internal sealed partial class CaptureSession
     {
         if (outputs.HasFlag(CaptureOutputs.File))
             foreach (string file in files)
-                ImageOutput.SaveInBackground(file, pixels, area.Width, area.Height, "Capture succeeded: saved");
+                ImageOutput.Save(file, pixels, area.Width, area.Height);
         if (outputs.HasFlag(CaptureOutputs.FileDialog) && ImageOutput.AskSavePath(default, _windowTitle) is { } chosen)
-            ImageOutput.SaveInBackground(chosen, pixels, area.Width, area.Height, "Capture succeeded: saved");
+            ImageOutput.Save(chosen, pixels, area.Width, area.Height);
         if (outputs.HasFlag(CaptureOutputs.Print))
         {
             // Cancelling the print dialog skips this target only; the others still get the picture.
@@ -295,12 +297,7 @@ internal sealed partial class CaptureSession
         }
         if (outputs.HasFlag(CaptureOutputs.QuickSave))
             ImageOutput.QuickSave(pixels, area.Width, area.Height, _windowTitle);
-        if (outputs.HasFlag(CaptureOutputs.Clipboard))
-        {
-            bool ok = ClipboardImage.Set(_windows[0].Handle, pixels, area.Width, area.Height);
-            if (ok) Feedback.CaptureCopied();
-            Log.Info(ok ? $"Capture succeeded: copied to clipboard {area.Width}×{area.Height}" : "Copy to clipboard failed: the clipboard is in use by another program");
-        }
+        if (outputs.HasFlag(CaptureOutputs.Clipboard)) CopyImage(pixels, area.Width, area.Height);
         // After the picture: the text takes the clipboard over when both are asked for.
         if (outputs.HasFlag(CaptureOutputs.Ocr)) Recognize(pixels, area.Width, area.Height);
         if (outputs.HasFlag(CaptureOutputs.Pin))
@@ -308,6 +305,21 @@ internal sealed partial class CaptureSession
             PinWindow.CreateFromCapture(pixels, area.Width, area.Height, new PointI(area.Left, area.Top), scale);
             Log.Info($"Capture succeeded: pinned to screen {area.Width}×{area.Height} @({area.Left},{area.Top})");
         }
+    }
+
+    private bool CopyImage(byte[] pixels, int width, int height)
+    {
+        bool ok = ClipboardImage.Set(_windows[0].Handle, pixels, width, height);
+        if (ok) Feedback.CaptureCopied();
+        Log.Info(ok ? $"Capture succeeded: copied to clipboard {width}×{height}" : "Copy to clipboard failed: the clipboard is in use by another program");
+        return ok;
+    }
+
+    /// <summary>A region was just chosen: does at once what the capture was started for, if anything (spec 04 §4.7).</summary>
+    private void OnRegionChosen()
+    {
+        if (_scrollPending) StartScroll();
+        else if (_pendingOutputs != CaptureOutputs.None) DeliverPending();
     }
 
     /// <summary>Delivers the selection to the outputs the capture was started with.</summary>
@@ -329,6 +341,12 @@ internal sealed partial class CaptureSession
             PinSelection();
             return;
         }
+        // Started for scrolling, with a region taken by key (R, Mod+A, a preset): confirming it begins.
+        if (_scrollPending)
+        {
+            StartScroll();
+            return;
+        }
         switch (action)
         {
             case CaptureAction.Copy: CopySelection(); break;
@@ -340,9 +358,10 @@ internal sealed partial class CaptureSession
 
     public void Cancel(string reason)
     {
-        if (!IsActive) return;
+        if (!IsBusy) return;
         Log.Info($"Capture cancelled: {reason}");
-        Finish();
+        if (Scroll is not null) CloseScroll();
+        else Finish();
     }
 
     public MonitorInfo MonitorAt(PointI p)
@@ -419,7 +438,7 @@ internal sealed partial class CaptureSession
             _inDialog = false;
         }
         if (path is null || !TakeSelection(out var pixels, out sel)) return;
-        ImageOutput.SaveInBackground(path, pixels, sel.Width, sel.Height, "Capture succeeded: saved");
+        ImageOutput.Save(path, pixels, sel.Width, sel.Height);
     }
 
     private bool TakeSelection(out byte[] pixels, out RectI selection)
@@ -600,6 +619,7 @@ internal sealed partial class CaptureSession
         }
         if (Model is null || Model.Drag == DragKind.None) return;
         Cursor = p;
+        bool chosen = Model.Drag == DragKind.Create;
         Model.DragTo(p, moveWhole: _spaceDown, square: Down(VIRTUAL_KEY.VK_SHIFT));
         Model.EndDrag();
         _captureOwner = null;
@@ -608,7 +628,8 @@ internal sealed partial class CaptureSession
         // A click without dragging takes the highlighted window (spec 01 §1.4).
         if (!Model.HasSelection) Model.AdoptHover();
         InvalidateAll();
-        if (Model.HasSelection && _pendingOutputs != CaptureOutputs.None) DeliverPending();
+        // Before a scrolling capture a region chosen by key can be adjusted (spec 01 §1.15).
+        if (Model.HasSelection && (chosen || !_scrollPending)) OnRegionChosen();
     }
 
     /// <summary>Double-click inside the selection copies it (spec 01 §1.2).</summary>
@@ -694,6 +715,7 @@ internal sealed partial class CaptureSession
             case ToolbarButton.Redo: editor.Redo(); break;
             case ToolbarButton.Cancel: Cancel("toolbar"); return;
             case ToolbarButton.Ocr: RecognizeSelection(); return;
+            case ToolbarButton.Scroll: StartScroll(); return;
             case ToolbarButton.Pin: PinSelection(); return;
             case ToolbarButton.Save: SaveSelectionAs(); return;
             case ToolbarButton.Copy: CopySelection(); return;
@@ -839,6 +861,7 @@ internal sealed partial class CaptureSession
             case ScanT when model.HasSelection: Press(ToolbarButton.Text); break;
             case ScanB when model.HasSelection: Press(ToolbarButton.Pen); break;
             case ScanE when model.HasSelection: Press(ToolbarButton.Eraser); break;
+            case ScanL when model.HasSelection: Press(ToolbarButton.Scroll); break;
             case ScanP: ShowPresetMenu(WindowAt(Cursor)); break;
             case ScanR: ReuseRegion(backward: shift); break;
             case ScanV: CopySelectionSize(); break;
@@ -873,7 +896,8 @@ internal sealed partial class CaptureSession
     {
         // F5 takes the capture windows away for a moment, modal dialogs steal focus temporarily,
         // and a single-screen whiteboard leaves the other monitors usable.
-        if (_refreshing || _inDialog || _singleScreenWhiteboard) return;
+        // A scrolling capture is meant to have another program in front.
+        if (!IsActive || _refreshing || _inDialog || _singleScreenWhiteboard) return;
         if (AppSettings.Current.CancelOnDeactivate) Cancel("another program was activated");
     }
 
@@ -924,11 +948,13 @@ internal sealed partial class CaptureSession
     public void InvalidateTexts()
     {
         foreach (var w in _windows) w.InvalidateTexts();
+        Scroll?.Invalidate();
     }
 
     public void InvalidateAll()
     {
         foreach (var w in _windows) w.Invalidate();
+        Scroll?.Invalidate();
     }
 
     private static bool Down(VIRTUAL_KEY key) => (PInvoke.GetKeyState((int)key) & 0x8000) != 0;

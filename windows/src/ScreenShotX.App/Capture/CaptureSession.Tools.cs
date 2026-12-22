@@ -7,7 +7,7 @@ using Windows.Win32.UI.Input.KeyboardAndMouse;
 
 namespace ScreenShotX.App.Capture;
 
-// Text recognition and printing (spec 01 §1.10, 04 §4.7), the toolbar's labels and slider, the
+// Text and QR code recognition and printing (spec 01 §1.10, 04 §4.7), the toolbar's labels and slider, the
 // wheel, the size and shape of the selection, and the Windows key (spec 01 §1.13, 02 §2.7).
 internal sealed unsafe partial class CaptureSession
 {
@@ -90,7 +90,7 @@ internal sealed unsafe partial class CaptureSession
         {
             case OcrOutcome.Text:
                 bool ok = ClipboardText.Set(_windows[0].Handle, result.Text);
-                PinHint.Show(ok ? string.Format(Strings.OcrCopied, result.Text.Length) : Strings.OcrFailed);
+                PinHint.Show(ok ? string.Format(result.CodesOnly ? Strings.OcrCodeCopied : Strings.OcrCopied, result.Text.Length) : Strings.OcrFailed);
                 Log.Info(ok ? $"Capture succeeded: recognized text copied ({result.Text.Length} characters)" : "Recognized text could not be copied: the clipboard is in use by another program");
                 break;
             case OcrOutcome.Nothing:

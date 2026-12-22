@@ -33,7 +33,7 @@ internal sealed unsafe class AppHost : Win32Window
     private const uint FirstUpdateCheckDelay = 8_000, UpdateCheckInterval = 3_600_000, CornerInterval = 100;
     private const nuint FirstDelayTimer = 100;
     private const int MenuSnip = 1, MenuExit = 2, MenuPaste = 3, MenuTogglePins = 4, MenuDisableHotkeys = 5, MenuPreferences = 6,
-        MenuSnipAndCopy = 7, MenuCustomCapture = 8, MenuClearHistory = 9, MenuHelp = 10, MenuCheckUpdates = 11, MenuDownloadUpdate = 12;
+        MenuSnipAndCopy = 7, MenuCustomCapture = 8, MenuClearHistory = 9, MenuHelp = 10, MenuCheckUpdates = 11, MenuDownloadUpdate = 12, MenuScrollCapture = 13;
     private const int ErrorHotkeyAlreadyRegistered = 1409;
 
     /// <summary>Every global hotkey: where its key comes from in the settings, and the command it runs.</summary>
@@ -48,6 +48,7 @@ internal sealed unsafe class AppHost : Win32Window
         (7, () => Strings.CommandSwitchGroup, h => h.SwitchGroup, new GroupCommand(GroupAction.Next)),
         (8, () => Strings.CommandPasteAsImage, h => h.PasteAsImage, new PasteConvertedCommand(AsImage: true)),
         (9, () => Strings.CommandPasteAsText, h => h.PasteAsText, new PasteConvertedCommand(AsImage: false)),
+        (10, () => Strings.MenuScrollCapture, h => h.ScrollCapture, new CaptureCommand { Scroll = true }),
     ];
 
     private readonly CaptureSession _session = new();
@@ -106,7 +107,7 @@ internal sealed unsafe class AppHost : Win32Window
             PInvoke.PostMessage(host, NotifyMessage, default, default);
         };
         // Installing an update: asked for by the user, never while a capture is open (spec 06 §6.7).
-        _updateFlow = new UpdateFlow(Handle, UpdateInstallMessage, UpdateInstallTimer, () => _session.IsActive, (title, text, warning, click) => Notify(title, text, warning, click), Destroy);
+        _updateFlow = new UpdateFlow(Handle, UpdateInstallMessage, UpdateInstallTimer, () => _session.IsBusy, (title, text, warning, click) => Notify(title, text, warning, click), Destroy);
         // The quiet update check, a little after the start and then whenever a day has passed (spec 06 §6.7).
         PInvoke.SetTimer(Handle, UpdateTimer, FirstUpdateCheckDelay, null);
 
@@ -134,7 +135,7 @@ internal sealed unsafe class AppHost : Win32Window
     private void OnLanguageChanged()
     {
         UpdateTrayTip();
-        if (_session.IsActive) _session.InvalidateTexts();
+        if (_session.IsBusy) _session.InvalidateTexts();
     }
 
     public int Run()
@@ -203,7 +204,7 @@ internal sealed unsafe class AppHost : Win32Window
 
             case PInvoke.WM_SETTINGCHANGE:
                 // Covers scale-factor changes, which do not always raise WM_DISPLAYCHANGE.
-                if (!_session.IsActive) _session.Prepare();
+                if (!_session.IsBusy) _session.Prepare();
                 // Light or dark mode, high contrast and animation effects arrive this way too.
                 ApplyTheme();
                 break;
@@ -315,7 +316,7 @@ internal sealed unsafe class AppHost : Win32Window
     {
         // While a capture is in progress the app's own commands do nothing (spec 01 §1.12),
         // except leaving.
-        if (_session.IsActive && command is not QuitCommand) return;
+        if (_session.IsBusy && command is not QuitCommand) return;
 
         switch (command)
         {
@@ -463,7 +464,7 @@ internal sealed unsafe class AppHost : Win32Window
         if (_cornerTicks++ % 20 == 0 || _screens.Count == 0) _screens = [.. Monitors.Enumerate().Select(m => m.Bounds)];
 
         // Never while a capture is open (spec 04 §4.7): the pointer then counts as being nowhere.
-        PointI? pointer = !_session.IsActive && PInvoke.GetCursorPos(out var pt) ? new PointI(pt.X, pt.Y) : null;
+        PointI? pointer = !_session.IsBusy && PInvoke.GetCursorPos(out var pt) ? new PointI(pt.X, pt.Y) : null;
         bool buttonDown = IsButtonDown(VIRTUAL_KEY.VK_LBUTTON) || IsButtonDown(VIRTUAL_KEY.VK_RBUTTON) || IsButtonDown(VIRTUAL_KEY.VK_MBUTTON);
         if (_corners.Tick(pointer, buttonDown, _screens, Environment.TickCount64) is { } command)
         {
@@ -597,7 +598,7 @@ internal sealed unsafe class AppHost : Win32Window
     {
         if (!Capture.Theme.Refresh()) return;
         Pin.PinWindow.ApplyTheme();
-        if (_session.IsActive) _session.InvalidateAll();
+        if (_session.IsBusy) _session.InvalidateAll();
     }
 
     // ---- Tray ----
@@ -666,7 +667,7 @@ internal sealed unsafe class AppHost : Win32Window
             case PInvoke.WM_LBUTTONUP:
                 // Clicking the tray icon during a capture force-ends it: an exit that does
                 // not depend on the capture windows themselves (spec 01 §1.12).
-                if (_session.IsActive) _session.Cancel("tray icon clicked");
+                if (_session.IsBusy) _session.Cancel("tray icon clicked");
                 else Execute(new CaptureCommand(), trigger);
                 break;
 
@@ -676,7 +677,7 @@ internal sealed unsafe class AppHost : Win32Window
                 break;
 
             case PInvoke.WM_RBUTTONUP:
-                if (_session.IsActive) _session.Cancel("tray icon clicked");
+                if (_session.IsBusy) _session.Cancel("tray icon clicked");
                 ShowMenu();
                 break;
 
@@ -697,6 +698,7 @@ internal sealed unsafe class AppHost : Win32Window
         // The order of spec 04 §4.5.
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuSnip, Label(Strings.MenuSnip, 1));
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuSnipAndCopy, Label(Strings.CommandSnipAndCopy, 4));
+        PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuScrollCapture, Label(Strings.MenuScrollCapture, 10));
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuCustomCapture, Label(Strings.MenuCustomCapture, 6));
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuPaste, Label(Strings.MenuPaste, 2));
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuTogglePins, Label(Strings.MenuTogglePins, 3));
@@ -739,6 +741,7 @@ internal sealed unsafe class AppHost : Win32Window
         {
             MenuSnip => new CaptureCommand(),
             MenuSnipAndCopy => new CaptureCommand { Outputs = CaptureOutputs.Clipboard },
+            MenuScrollCapture => new CaptureCommand { Scroll = true },
             MenuCustomCapture => new CustomCaptureCommand(),
             MenuClearHistory => new ClearHistoryCommand(),
             MenuCheckUpdates => new CheckUpdatesCommand(),

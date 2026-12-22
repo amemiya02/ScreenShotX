@@ -44,6 +44,20 @@ public class CommandLineTests
     }
 
     [Fact]
+    public void Scrolling_goes_with_any_region_and_is_never_silent()
+    {
+        var plain = Parse<CaptureCommand>("capture", "--scroll");
+        Assert.True(plain.Scroll);
+        Assert.Equal(CaptureRegion.Interactive, plain.Region);
+        var preset = Parse<CaptureCommand>("capture", "--area", "0", "0", "300", "200", "--scroll", "-o", "ocr");
+        Assert.True(preset.Scroll);
+        Assert.Equal(CaptureOutputs.Ocr, preset.Outputs);
+        // Only the user knows when there has been enough scrolling.
+        Assert.False(preset.IsSilent);
+        Assert.False(Parse<CaptureCommand>("capture").Scroll);
+    }
+
+    [Fact]
     public void ATargetNamedTwiceRunsOnce()
     {
         var capture = Parse<CaptureCommand>("capture", "-o", @"file:a.png;file:C:\WORK\A.png;file:b.png");

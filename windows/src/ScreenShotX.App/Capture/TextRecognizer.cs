@@ -6,22 +6,23 @@ namespace ScreenShotX.App.Capture;
 /// <summary>How a text recognition ended.</summary>
 internal enum OcrOutcome
 {
-    /// <summary>Text was found.</summary>
+    /// <summary>Text or a QR code was found.</summary>
     Text,
-    /// <summary>The picture was read, and there is no text in it.</summary>
+    /// <summary>The picture was read, and there is neither in it.</summary>
     Nothing,
     /// <summary>Windows has no recognition language installed.</summary>
     NoLanguage,
     Failed,
 }
 
-internal readonly record struct OcrResult(OcrOutcome Outcome, string Text);
+/// <param name="CodesOnly">The text comes from QR codes alone.</param>
+internal readonly record struct OcrResult(OcrOutcome Outcome, string Text, bool CodesOnly = false);
 
 /// <summary>
 /// Reads the text in a picture with the recognizer that is part of Windows
-/// (<c>Windows.Media.Ocr</c>), on the device (spec 01 §1.10).
+/// (<c>Windows.Media.Ocr</c>), and QR codes with <see cref="QrReader"/>, on the device (spec 01 §1.10).
 ///
-/// That is a Windows Runtime API. There is no projection for it here and COM marshalling is
+/// The recognizer is a Windows Runtime API. There is no projection for it here and COM marshalling is
 /// off, so the objects are reached the plain way: an activation factory by class name, then
 /// calls through the interfaces' method tables. The slot numbers are the order of the methods
 /// in the interface definitions, after the six of IInspectable (three for IUnknown interfaces).
@@ -61,17 +62,49 @@ internal static unsafe class TextRecognizer
     }
 
     /// <summary>
-    /// Recognizes the text in a top-down BGRA picture. Blocks until the system is done; call it
-    /// from a worker thread.
+    /// Recognizes the text in a top-down BGRA picture and appends what its QR codes say, a line
+    /// each. Blocks until the system is done; call it from a worker thread.
     /// </summary>
     public static OcrResult Recognize(byte[] bgra, int width, int height)
     {
         if (width <= 0 || height <= 0 || bgra.Length < (long)width * height * 4) return new OcrResult(OcrOutcome.Nothing, "");
         long start = Stopwatch.GetTimestamp();
+        var codes = QrReader.Read(bgra, width, height, FromCodePage);
+        Log.Info($"QR codes: {codes.Count} in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:0} ms");
+        if (codes.Count == 0) return RecognizeText(bgra, width, height);
+
+        // The recognizer takes the pattern of a code for letters.
+        var picture = (byte[])bgra.Clone();
+        foreach (var code in codes)
+        {
+            var area = code.Bounds.Intersect(new RectI(0, 0, width, height));
+            for (int y = area.Top; y < area.Bottom; y++) picture.AsSpan((y * width + area.Left) * 4, area.Width * 4).Fill(255);
+        }
+        // A code needs no language, so it counts even where Windows cannot read text.
+        string text = RecognizeText(picture, width, height).Text;
+        return new OcrResult(OcrOutcome.Text, OcrText.WithCodes(text, codes.Select(c => c.Text)), CodesOnly: text.Length == 0);
+    }
+
+    private static string? FromCodePage(int codePage, byte[] bytes)
+    {
+        fixed (byte* source = bytes)
+        {
+            var strict = Windows.Win32.Globalization.MULTI_BYTE_TO_WIDE_CHAR_FLAGS.MB_ERR_INVALID_CHARS;
+            int length = PInvoke.MultiByteToWideChar((uint)codePage, strict, new PCSTR(source), bytes.Length, default, 0);
+            if (length <= 0) return null;
+            var text = new char[length];
+            fixed (char* target = text)
+                return PInvoke.MultiByteToWideChar((uint)codePage, strict, new PCSTR(source), bytes.Length, target, length) == length ? new string(text) : null;
+        }
+    }
+
+    private static OcrResult RecognizeText(byte[] bgra, int width, int height)
+    {
+        long start = Stopwatch.GetTimestamp();
         // Harmless when the thread is already initialized, in whatever way.
         bool roInit = PInvoke.RoInitialize(RO_INIT_TYPE.RO_INIT_MULTITHREADED).Succeeded;
 
-        void* statics = null, engine = null, bitmap = null, operation = null, result = null;
+        void* statics = null, engine = null;
         try
         {
             if (Factory("Windows.Media.Ocr.OcrEngine", OcrEngineStatics, &statics).Failed || statics is null)
@@ -91,33 +124,54 @@ internal static unsafe class TextRecognizer
             uint limit = 0;
             Call(statics, 6, &limit); // get_MaxImageDimension
             if (limit == 0) limit = 2600;
-            var (pixels, w, h) = Fit(bgra, width, height, (int)limit);
 
+            // Making a scrolling capture small enough would make its text too small to read.
+            var lines = new List<string>();
+            var strips = TextStrips.Cut(bgra, width, height, (int)limit);
+            foreach (var (top, rows) in strips)
+            {
+                byte[] strip = strips.Count == 1 ? bgra : bgra.AsSpan((int)((long)top * width * 4), rows * width * 4).ToArray();
+                if (!Recognize(engine, strip, width, rows, (int)limit, lines)) return new OcrResult(OcrOutcome.Failed, "");
+            }
+            string text = OcrText.Join(lines);
+            Log.Info($"Text recognition: {text.Length} characters from {width}×{height} in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:0} ms");
+            return new OcrResult(text.Length > 0 ? OcrOutcome.Text : OcrOutcome.Nothing, text);
+        }
+        finally
+        {
+            Release(engine);
+            Release(statics);
+            if (roInit) PInvoke.RoUninitialize();
+        }
+    }
+
+    /// <summary>Reads one picture and adds its lines of text to the ones there are. False when that failed.</summary>
+    private static bool Recognize(void* engine, byte[] bgra, int width, int height, int limit, List<string> lines)
+    {
+        void* bitmap = null, operation = null, result = null;
+        try
+        {
+            var (pixels, w, h) = Fit(bgra, width, height, limit);
             bitmap = CreateBitmap(pixels, w, h);
-            if (bitmap is null) return new OcrResult(OcrOutcome.Failed, "");
+            if (bitmap is null) return false;
 
             // RecognizeAsync(bitmap, out operation)
             var hr = ((delegate* unmanaged[Stdcall]<void*, void*, void**, HRESULT>)(*(void***)engine)[6])(engine, bitmap, &operation);
             if (hr.Failed || operation is null)
             {
                 Log.Warn($"Text recognition did not start 0x{hr.Value:X8}");
-                return new OcrResult(OcrOutcome.Failed, "");
+                return false;
             }
-            if (!Wait(operation)) return new OcrResult(OcrOutcome.Failed, "");
-            if (Call(operation, 8, &result).Failed || result is null) return new OcrResult(OcrOutcome.Failed, ""); // GetResults
-
-            string text = OcrText.Join(Lines(result));
-            Log.Info($"Text recognition: {text.Length} characters from {w}×{h} in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:0} ms");
-            return new OcrResult(text.Length > 0 ? OcrOutcome.Text : OcrOutcome.Nothing, text);
+            if (!Wait(operation)) return false;
+            if (Call(operation, 8, &result).Failed || result is null) return false; // GetResults
+            lines.AddRange(Lines(result));
+            return true;
         }
         finally
         {
             Release(result);
             Release(operation);
             Release(bitmap);
-            Release(engine);
-            Release(statics);
-            if (roInit) PInvoke.RoUninitialize();
         }
     }
 

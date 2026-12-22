@@ -164,6 +164,7 @@ On macOS the Control page has three sub-pages: Global Hotkeys (defaults in 04, 4
 - The file name template supports variables: date and time, active window title, etc.; characters in the title that cannot be used in file names are filtered out. [changelog] Default template on macOS: `<Product>_$yyyy-MM-dd_HH-mm-ss$.png`, with the date pattern between `$…$`. [observed macOS 2.11.3] Full list of variables [to verify].
 - The auto save and quick save folders also support variables and can be split into folders by date (Pro); environment variables and relative paths are supported. [changelog] Default folders on macOS: quick save on the Desktop, auto save in Pictures. [observed macOS 2.11.3]
 - Manual save also applies the template to the file name, but the extension follows the format chosen at the last manual save. [changelog] On macOS this is the option "remember last used image extension", default on. [observed macOS 2.11.3]
+- [decision] A picture that could not be written to its file is always reported, whether it was saved by hand, by quick save, automatically or by a command. A click on the message asks for another place to save it. Implemented on Windows; on macOS not yet for every way of saving, and without the click.
 - While the save dialog is open, the capture / pin windows can optionally be hidden. [changelog] Pro
 - macOS: saved PNG / WebP colors must match what is seen on screen, with correct handling of display color profiles. [changelog] (mentions a color shift bug)
 - The reference product writes metadata into captures for iCloud categorization. [changelog] (platform not stated) On macOS ScreenShotX writes metadata that the system recognizes as "screenshot". [decision] Exact fields to be decided.
@@ -261,7 +262,7 @@ Hotkeys:
 }
 ```
 
-- A hotkey is text: zero or more modifiers and one key, joined with `+`, case-insensitive. An empty string means "not set". An action missing from the object takes its default.
+- A hotkey is text: zero or more modifiers and one key, joined with `+`, case-insensitive. An empty string means "not set". An action missing from the object takes its default. The full list of actions is in 04 section 4.7.
 - Modifiers: `Mod` (⌘ on macOS, Ctrl on Windows), `Ctrl` (⌃ on macOS; the same key as `Mod` on Windows), `Alt` (⌥ on macOS), `Shift`, `Meta` (the Windows key; the same key as `Mod` on macOS). Writers use `Mod` for the primary modifier, so a file means the same thing on both platforms.
 - Keys: `A`–`Z`, `0`–`9`, `F1`–`F24`, `PrintScreen`, `Space`, `Tab`, `Enter`, `Esc`, `Backspace`, `Delete`, `Insert`, `Home`, `End`, `PageUp`, `PageDown`, `Left`, `Right`, `Up`, `Down`, `Pause`, `Plus` (numeric keypad), and the punctuation keys `` , . / ; ' [ ] \ - = ` ``. A name stands for the physical key that carries it on a US keyboard.
 - A hotkey a platform cannot register (a key it does not have) is kept in the file and reported, not removed.

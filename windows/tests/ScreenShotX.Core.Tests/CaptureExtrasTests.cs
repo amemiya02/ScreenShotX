@@ -93,6 +93,16 @@ public class CaptureExtrasTests
     }
 
     [Fact]
+    public void Codes_follow_the_text_without_repeating_what_is_there()
+    {
+        Assert.Equal("Scan me\nhttps://example.com", OcrText.WithCodes("Scan me", ["https://example.com"]));
+        Assert.Equal("Scan me\nhttps://example.com", OcrText.WithCodes("Scan me\nhttps://example.com", ["https://example.com"]));
+        Assert.Equal("a\nb", OcrText.WithCodes("", ["a", "b", "a"]));
+        Assert.Equal("Scan me", OcrText.WithCodes("Scan me", []));
+        Assert.Equal("", OcrText.WithCodes("", []));
+    }
+
+    [Fact]
     public void SpacesBetweenChineseCharactersAreTakenOut_ButNotBetweenWords()
     {
         Assert.Equal("截图工具", OcrText.Clean("截 图 工 具"));

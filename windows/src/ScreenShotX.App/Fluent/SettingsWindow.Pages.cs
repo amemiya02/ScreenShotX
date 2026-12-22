@@ -169,6 +169,7 @@ internal sealed partial class SettingsWindow
             Section(Strings.SettingsHotkeys, Strings.SettingsHotkeyHint),
             HotkeyField("hotkeys.capture", Strings.MenuSnip),
             HotkeyField("hotkeys.captureAndCopy", Strings.CommandSnipAndCopy),
+            HotkeyField("hotkeys.scrollCapture", Strings.MenuScrollCapture),
             HotkeyField("hotkeys.customCapture", Strings.MenuCustomCapture),
             HotkeyField("hotkeys.pin", Strings.MenuPaste),
             HotkeyField("hotkeys.togglePins", Strings.MenuTogglePins),

@@ -466,6 +466,66 @@ internal static unsafe partial class SelfTest
                 direct is { } got && (language ? got.Outcome == OcrOutcome.Text && got.Text.Contains("2468") && got.Text.Contains("Capture", StringComparison.OrdinalIgnoreCase) : got.Outcome == OcrOutcome.NoLanguage),
                 $"{direct?.Outcome} \"{direct?.Text}\"");
 
+            // The same text with a QR code below it, then the code alone.
+            string[] symbol =
+            [
+                "#######.##..#.#######",
+                "#.....#..#.##.#.....#",
+                "#.###.#..#..#.#.###.#",
+                "#.###.#.##.#..#.###.#",
+                "#.###.#.##.##.#.###.#",
+                "#.....#.##..#.#.....#",
+                "#######.#.#.#.#######",
+                "........#.#..........",
+                "#...#.#####.######..#",
+                "####....###.#..##..##",
+                ".###..#..#..#.##....#",
+                "#...##...#.##...#####",
+                "##.#####.#.#.#.#.##..",
+                "........###.####...##",
+                "#######.##.#.#..####.",
+                "#.....#....#.#.####..",
+                "#.###.#.##..#..##..#.",
+                "#.###.#..##.##..#.###",
+                "#.###.#..###......#..",
+                "#.....#...#.#.#.....#",
+                "#######.#....###...##",
+            ];
+            const string symbolText = "SCREENSHOTX 2468";
+            byte[] WithCode(byte[] above)
+            {
+                const int module = 5;
+                var picture = new byte[textWidth * (textHeight + 150) * 4];
+                Array.Fill(picture, (byte)0xFF);
+                above.CopyTo(picture, 0);
+                for (int y = 0; y < symbol.Length * module; y++)
+                for (int x = 0; x < symbol.Length * module; x++)
+                    if (symbol[y / module][x / module] == '#') picture.AsSpan(((textHeight + 10 + y) * textWidth + 60 + x) * 4, 3).Clear();
+                return picture;
+            }
+            OcrResult both = default, only = default;
+            var reading = new Thread(() =>
+            {
+                both = TextRecognizer.Recognize(WithCode(textPicture), textWidth, textHeight + 150);
+                only = TextRecognizer.Recognize(WithCode(blank), textWidth, textHeight + 150);
+            });
+            reading.Start();
+            reading.Join(30000);
+            Check("a QR code in the picture is read as well, after the text and without its pattern taken for letters",
+                both.Outcome == OcrOutcome.Text && !both.CodesOnly == language && both.Text == (language ? direct?.Text + "\n" : "") + symbolText, $"\"{both.Text}\"");
+            Check("a QR code alone is read, whatever languages are installed", only == new OcrResult(OcrOutcome.Text, symbolText, CodesOnly: true), $"{only}");
+
+            // A picture too tall for the recognizer in one piece, as a scrolling capture can be.
+            const int copies = 70;
+            var tall = new byte[textPicture.Length * copies];
+            for (int i = 0; i < copies; i++) textPicture.CopyTo(tall, i * textPicture.Length);
+            OcrResult lines = default;
+            reading = new Thread(() => lines = TextRecognizer.Recognize(tall, textWidth, textHeight * copies));
+            reading.Start();
+            reading.Join(60000);
+            int readLines = lines.Text?.Split('\n').Count(l => l == direct?.Text) ?? 0;
+            Check("a very tall picture is read to its end, no line lost or cut at a joint", !language || readLines == copies, $"{readLines} of {copies} lines in {textHeight * copies} rows");
+
             if (testClipboard)
             {
                 const string clipboardBefore = "ScreenShotX self-test: before recognition";
@@ -501,8 +561,8 @@ internal static unsafe partial class SelfTest
             session.InvalidateAll();
             Pump(100);
             int ocrIndex = Array.IndexOf(AnnotationEditor.Buttons, ToolbarButton.Ocr);
-            Check("the toolbar has a text recognition button between cancel and pin",
-                ocrIndex == Array.IndexOf(AnnotationEditor.Buttons, ToolbarButton.Cancel) + 1 && ocrIndex == Array.IndexOf(AnnotationEditor.Buttons, ToolbarButton.Pin) - 1 &&
+            Check("the toolbar has a text recognition button after cancel",
+                ocrIndex == Array.IndexOf(AnnotationEditor.Buttons, ToolbarButton.Cancel) + 1 &&
                 session.ToolbarLayout!.Buttons.Length == AnnotationEditor.Buttons.Length);
             if (testClipboard)
             {

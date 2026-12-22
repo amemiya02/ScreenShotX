@@ -130,6 +130,18 @@ public static class OcrText
         return result.ToString();
     }
 
+    /// <summary>
+    /// Recognized text followed by what the codes in the same picture say, each on lines of its
+    /// own. A code whose content is printed beside it, or that occurs twice, is not repeated.
+    /// </summary>
+    public static string WithCodes(string text, IEnumerable<string> codes)
+    {
+        var lines = text.Length == 0 ? [] : text.Split('\n').ToList();
+        foreach (string code in codes)
+            if (!lines.Contains(code)) lines.Add(code);
+        return string.Join('\n', lines);
+    }
+
     /// <summary>One line without the spaces that only separate two characters of a script written without spaces.</summary>
     public static string Clean(string line)
     {
@@ -176,6 +188,51 @@ public static class OcrText
             or >= 0xF900 and <= 0xFAFF          // compatibility ideographs
             or >= 0xFF00 and <= 0xFFEF          // full-width forms
             or >= 0x20000 and <= 0x323AF;       // CJK Unified Ideographs Extensions B–H
+}
+
+/// <summary>
+/// Cuts a picture that is too tall for the text recognizer, such as a scrolling capture, into
+/// strips it can take (spec 01 §1.13), between lines of text rather than through them.
+/// </summary>
+public static class TextStrips
+{
+    // Rows on either side that must be quiet too: a cut through the gap between i and its dot is no gap.
+    private const int Clear = 3;
+
+    /// <summary>The strips from top to bottom, without gap or overlap, none taller than <paramref name="tallest"/>.</summary>
+    public static List<(int Top, int Height)> Cut(ReadOnlySpan<byte> bgra, int width, int height, int tallest)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(tallest, 1);
+        var strips = new List<(int, int)>();
+        int top = 0;
+        while (height - top > tallest)
+        {
+            // Look for a gap in the last quarter, and take the lowest of the quietest rows. The
+            // last strip must not end up too low to be read at all.
+            int from = top + Math.Max(1, tallest - tallest / 4), to = Math.Max(from, Math.Min(top + tallest, height - tallest / 8)), cut = to;
+            long least = long.MaxValue;
+            for (int y = from; y <= to; y++)
+            {
+                long busy = 0;
+                for (int r = Math.Max(top, y - Clear); r < Math.Min(height, y + Clear) && busy <= least; r++) busy += Busy(bgra.Slice(r * width * 4, width * 4));
+                if (busy > least) continue;
+                least = busy;
+                cut = y;
+            }
+            strips.Add((top, cut - top));
+            top = cut;
+        }
+        strips.Add((top, height - top));
+        return strips;
+    }
+
+    // How much the brightness changes along a row: nothing in the space between two lines of text.
+    private static int Busy(ReadOnlySpan<byte> row)
+    {
+        int sum = 0;
+        for (int i = 5; i < row.Length; i += 4) sum += Math.Abs(row[i] - row[i - 4]);
+        return sum;
+    }
 }
 
 /// <summary>A size typed for the selection (spec 01 §1.4, "Size and shape").</summary>

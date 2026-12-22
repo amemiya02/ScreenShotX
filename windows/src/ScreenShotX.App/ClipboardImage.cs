@@ -8,6 +8,8 @@ internal static unsafe class ClipboardImage
 {
     private const uint BiRgb = 0, BiBitfields = 3;
     private const long MaxPixels = 100_000_000; // 100 MP cap (400 MB BGRA)
+    // A scrolling capture that was copied can be pasted back.
+    private const int MaxSide = ScrollStitcher.MaxRows;
 
     /// <summary>
     /// Puts a top-down BGRA image on the clipboard as a bitmap.
@@ -67,7 +69,7 @@ internal static unsafe class ClipboardImage
             long rawW = header->biWidth, rawH = header->biHeight;
             if (rawW <= 0 || rawH == 0 || rawH == int.MinValue) return null;
             int w = (int)rawW, h = (int)Math.Abs(rawH);
-            if (w > 32767 || h > 32767 || (long)w * h > MaxPixels) return null;
+            if (w > MaxSide || h > MaxSide || (long)w * h > MaxPixels) return null;
 
             bool bottomUp = rawH > 0;
             int bits = header->biBitCount;

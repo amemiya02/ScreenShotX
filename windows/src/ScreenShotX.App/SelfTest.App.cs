@@ -508,6 +508,23 @@ internal static unsafe partial class SelfTest
         // A quick save that fails is always reported.
         Feedback.QuickSaved(null);
         Check("quick save: a failure is reported as a warning", notes.TryDequeue(out var failure) && failure.Warning);
+
+        // So is any other: here the folder is a file.
+        string blocked = Path.Combine(quick, "in-the-way", "picture.png");
+        File.WriteAllText(Path.Combine(quick, "in-the-way"), "");
+        ImageOutput.Save(blocked, pixels, 32, 16);
+        for (int i = 0; i < 100 && notes.IsEmpty; i++) Pump(50);
+        Check("saving: a failure is reported, and a click on the message can save it elsewhere",
+            notes.TryDequeue(out var unsaved) && unsaved is { Warning: true, Click: not null } && unsaved.Title == Strings.NotSavedTitle);
+        Printing.PrintInBackground(default, pixels, 32, 16, 1);
+        for (int i = 0; i < 100 && notes.IsEmpty; i++) Pump(50);
+        Check("printing: so is a job that fails, which can be saved instead",
+            notes.TryDequeue(out var unprinted) && unprinted is { Warning: true, Click: not null } && unprinted.Title == Strings.NotPrintedTitle);
+        string free = Path.Combine(quick, "new", "picture.png"), held = Path.Combine(quick, "held.png");
+        using (File.Create(held))
+            Check("saving: whether a file can be written is found out without leaving one",
+                ImageOutput.CanWrite(free) && !File.Exists(free) && !ImageOutput.CanWrite(blocked) && !ImageOutput.CanWrite(held));
+        Check("saving: trying does not touch a file that is there", ImageOutput.CanWrite(saved[0]) && new FileInfo(saved[0]).Length > 0);
     }
 
     /// <summary>The settings of saved files: JPEG quality and the remembered format (spec 05 §5.3).</summary>

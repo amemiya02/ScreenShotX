@@ -301,3 +301,15 @@ CoUninitialize
 RoUninitialize
 PropVariantClear
 SetThreadErrorMode
+
+// Scrolling capture: the frame round the region, the panel, the program underneath
+CreateRectRgn
+CombineRgn
+SetWindowRgn
+DwmSetWindowAttribute
+DWM_WINDOW_CORNER_PREFERENCE
+TrackMouseEvent
+GetAncestor
+
+// QR codes with Shift JIS text
+MultiByteToWideChar

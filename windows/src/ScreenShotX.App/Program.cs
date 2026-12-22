@@ -24,7 +24,7 @@ internal static unsafe class Program
         try
         {
             if (args is ["--selftest", var outputDirectory, ..])
-                return SelfTest.RunUpdateFixture(args) ?? SelfTest.Run(outputDirectory, args.Contains("--clipboard"));
+                return SelfTest.RunUpdateFixture(args) ?? SelfTest.Run(outputDirectory, args.Contains("--clipboard"), args.Contains("--scroll-only"));
 
             // Started by the previous version after it put this one in place (spec 06 §6.7).
             bool afterUpdate = UpdateInstaller.IsRestart(args, out var previous, out args);

@@ -19,7 +19,7 @@ internal static unsafe class PinPrinter
     {
         HDC printer = ChoosePrinter is { } choose ? choose(owner) : Printing.AskPrinter(owner);
         if (printer.IsNull) return false;
-        Printing.PrintInBackground(printer, bgra, width, height, scale, "Pin printed");
+        Printing.PrintInBackground(printer, bgra, width, height, scale, "Pin printed", offerToSave: false);
         return true;
     }
 

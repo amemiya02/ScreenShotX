@@ -28,7 +28,7 @@ internal sealed unsafe partial class PinWindow : Win32Window
     private static uint ActiveFrameRgb => Theme.Accent;
     private const uint InactiveFrameRgb = 0x8A8A8A;
     private const uint SelectedFrameRgb = 0xFF8A00;
-    private const double ZoomStep = 0.1, MinZoom = PinRecord.MinZoom, MaxZoom = PinRecord.MaxZoom;
+    private const double ZoomStep = 0.1;
     private const double OpacityStep = 0.1, MinOpacity = 0.1;
     private const nuint FlashTimer = 1, AnimationTimer = 2, DesktopTimer = 3;
     private const uint FlashMilliseconds = 350;
@@ -177,7 +177,10 @@ internal sealed unsafe partial class PinWindow : Win32Window
         pin._background = AppSettings.Current.PinBackgroundMode;
         pin._smoothScaling = AppSettings.Current.PinSmoothScaling;
         pin._opacity = Math.Clamp(AppSettings.Current.PinDefaultOpacity / 100.0, MinOpacity, 1.0);
-        pin.Refresh();
+        // A scrolling capture can be longer than a window may be; such a pin starts smaller.
+        pin._zoom = PinRecord.FitZoom(1, width, height);
+        if (pin._zoom == 1) pin.Refresh();
+        else pin.ResizeToView();
         Open.Add(pin);
         // While only some pins are shown, a new one is one of them.
         _solo?.Add(pin);
@@ -226,7 +229,7 @@ internal sealed unsafe partial class PinWindow : Win32Window
         }
         else if (record.IsOriented)
             bgra = ImageOps.Orient(bgra, ref width, ref height, record.QuarterTurns, record.FlippedHorizontally, record.FlippedVertically);
-        zoom = Math.Clamp(Math.Round(zoom * 1000) / 1000, MinZoom, MaxZoom);
+        zoom = PinRecord.FitZoom(zoom, width, height);
 
         var origin = record.Origin;
         var view = new RectI(origin.X, origin.Y, Math.Max(1, (int)Math.Round(width * zoom)), Math.Max(1, (int)Math.Round(height * zoom)));
@@ -493,7 +496,7 @@ internal sealed unsafe partial class PinWindow : Win32Window
     /// </param>
     public void SetZoom(double zoom, PointI? anchor = null)
     {
-        zoom = Math.Clamp(Math.Round(zoom * 1000) / 1000, MinZoom, MaxZoom);
+        zoom = PinRecord.FitZoom(zoom, _width, _height);
         if (zoom == _zoom) return;
         if (_thumbnail) SetThumbnail(false, null, save: false);
         _zoom = zoom;
@@ -857,7 +860,7 @@ internal sealed unsafe partial class PinWindow : Win32Window
         // The shape is kept; on a corner the direction that moved further decides.
         double zoomX = byWidth / _width, zoomY = byHeight / _height;
         double zoom = double.IsNaN(zoomX) ? zoomY : double.IsNaN(zoomY) ? zoomX : Math.Abs(zoomX - _zoom) >= Math.Abs(zoomY - _zoom) ? zoomX : zoomY;
-        zoom = Math.Clamp(Math.Round(zoom * 1000) / 1000, MinZoom, MaxZoom);
+        zoom = PinRecord.FitZoom(zoom, _width, _height);
         if (zoom == _zoom) return;
 
         _zoom = zoom;
@@ -989,12 +992,20 @@ internal sealed unsafe partial class PinWindow : Win32Window
             int width = _width, height = _height;
             PinStore.Enqueue(() =>
             {
-                PngWriter.Write(path, pixels, width, height, keepAlpha: true);
-                Log.Info($"Pin saved {width}×{height} with transparency");
+                try
+                {
+                    PngWriter.Write(path, pixels, width, height, keepAlpha: true);
+                    Log.Info($"Pin saved {width}×{height} with transparency");
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("Saving the image failed", ex);
+                    Feedback.NotSaved(SaveAs);
+                }
             });
             return;
         }
-        ImageOutput.SaveInBackground(path, Pixels, _width, _height, "Pin saved");
+        ImageOutput.Save(path, Pixels, _width, _height, "Pin saved");
     }
 
     private void QuickSave() => ImageOutput.QuickSave(Pixels, _width, _height, null);
@@ -1045,6 +1056,7 @@ internal sealed unsafe partial class PinWindow : Win32Window
         _width = width;
         _height = height;
         _alpha = AlphaImage.HasTransparency(pixels);
+        _zoom = PinRecord.FitZoom(_zoom, width, height);
         // No longer what was pinned: the same clipboard content may be pinned again.
         _fingerprint = 0;
         ResizeToView();
@@ -1083,6 +1095,7 @@ internal sealed unsafe partial class PinWindow : Win32Window
 
     private static Frame ToFrame(byte[] bgra, int width, int height)
     {
+        if (bgra.Length < (long)width * height * 4) throw new ArgumentException($"{bgra.Length} bytes are too few for {width}×{height}", nameof(bgra));
         var image = Frame.Create(new RectI(0, 0, width, height));
         fixed (byte* src = bgra)
             Buffer.MemoryCopy(src, image.Pixels, (long)image.Stride * height, (long)width * height * 4);

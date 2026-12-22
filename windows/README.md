@@ -64,6 +64,7 @@ Running `ScreenShotX.exe` puts an icon in the tray and restores the pins of the 
 |---|---|
 | Capture | F1, or left click on the tray icon |
 | Capture and copy as soon as a region is chosen | Ctrl+F1 |
+| Scrolling capture (`scrollCapture`); also `L` during a capture, once a region is chosen | not set |
 | Custom capture (a dialog asks for the region and a delay) | Shift+F1 |
 | Paste (pin the clipboard, or bring back the last closed pin) | F3, or middle click on the tray icon |
 | Hide / show all pins | Shift+F3 |
@@ -73,10 +74,10 @@ Running `ScreenShotX.exe` puts an icon in the tray and restores the pins of the 
 | Paste the clipboard's formatted text there as plain text (`pasteAsText`) | not set |
 | Menu | right click on the tray icon |
 
-All nine hotkeys can be changed in the preferences window, the first seven on the Hotkeys page
+All ten hotkeys can be changed in the preferences window, the first eight on the Hotkeys page
 and the two paste hotkeys on the Pins page, or in the settings file. A hotkey that another
 program holds is reported in a tray notification and left unregistered. The tray menu has, in
-order: capture, capture and copy, custom capture, paste, hide / show all pins, the "Pin
+order: capture, capture and copy, scrolling capture, custom capture, paste, hide / show all pins, the "Pin
 groups" submenu (a submenu per group, next and previous group, the group manager, new, rename,
 close and clear), restore off-screen pins, then "show all pins" while some are shown alone
 (Solo) and "turn click-through off for all pins" while any pin is click-through, clear capture
@@ -102,6 +103,7 @@ Commands:
     --delay SECONDS               Wait before freezing the screen (0-3600, may be fractional)
     -o, --output TARGETS          clipboard | pin | quick-save | file-dialog | file:PATH
                                   | ocr | print. Several targets joined with ';'
+    --scroll                      Join what scrolls through the region into one tall picture
   custom-capture                  Ask for a region and a delay, then capture
   whiteboard                      A blank screen to draw on
     --color RRGGBB                Fill colour instead of white
@@ -202,9 +204,16 @@ capture logs the time from trigger to ready.
   captures from the command line, delayed capture, the custom capture dialog, automatic
   saving; whiteboard in any fill colour, on all displays or one; optionally, a lone press of
   the Windows key does not open the Start menu while a capture is open.
-- **Text recognition** uses the recognizer built into Windows and copies the text it finds. It
-  needs a recognition language installed in Windows; when there is none, or nothing is found,
-  the clipboard is left alone and a message says so. QR codes and barcodes are not read.
+- **Scrolling capture**: choose a region, press `L` or the toolbar button, and scroll; what
+  comes into view is joined into one tall picture (up to 60 000 rows or 100 million pixels). A
+  panel beside the region, which is never in the picture, shows its end and size, can scroll by
+  itself, and copies, saves or pins the result. Also from the tray, a hotkey and
+  `capture --scroll`. Page headers appear once, and a view that does not fit is refused rather
+  than joined wrongly.
+- **Text recognition** uses the recognizer built into Windows and copies the text it finds,
+  followed by the content of QR codes. Text needs a recognition language installed in Windows;
+  QR codes do not. When nothing is found the clipboard is left alone and a message says so.
+  Barcodes are not read.
 - **Annotation** during capture, on a pin and on the whiteboard: rectangle, ellipse, line,
   arrow, pencil (drawn as smooth curves), marker, mosaic, blur, text (system edit box, so input
   methods work; bold, italic, outline and font), step numbers, eraser; polylines, line styles,
@@ -230,7 +239,7 @@ capture logs the time from trigger to ready.
 - **Paste converted**: paste the clipboard's text into the program in front as a picture, or
   its formatted text as plain text (`paste-as-image`, `paste-as-text`, and hotkeys that are not
   set by default).
-- **App**: tray icon and menu, nine configurable global hotkeys with clear failure messages,
+- **App**: tray icon and menu, ten configurable global hotkeys with clear failure messages,
   single instance with a command line, JSON settings reloaded on change, preferences window,
   hot corners, sounds (the system's or a chosen `.wav` file) and a notification for copy and
   quick save, update check against the project's releases (daily, from the tray, and with
@@ -241,12 +250,13 @@ capture logs the time from trigger to ready.
 ## Self-test
 
 ```
-ScreenShotX.exe --selftest <directory> [--clipboard]
+ScreenShotX.exe --selftest <directory> [--clipboard] [--scroll-only]
 ```
 
 Drives the real capture, annotation and pin code on the live desktop and writes `report.txt`
 plus pictures of the screen into the directory. It covers the screen for a moment several
-times, and with `--clipboard` it overwrites the clipboard. The pictures contain whatever is
+times, so leave the mouse and keyboard alone while it runs, and with `--clipboard` it
+overwrites the clipboard. `--scroll-only` runs just the part on scrolling capture. The pictures contain whatever is
 on screen, so keep the directory outside the repository. Pins created by the self-test go to
 a store inside that directory, never to the user's.
 
@@ -268,13 +278,14 @@ Machine: Windows 11 (build 26200), .NET SDK 11.0.100, one 1920×1080 monitor at 
 
 | Item | Result |
 |---|---|
-| Unit tests (`ScreenShotX.Core.Tests`) | 605 pass |
-| Self-test | 354 checks pass |
-| Smoke test | 47 checks pass |
+| Unit tests (`ScreenShotX.Core.Tests`) | 889 pass |
+| Self-test | 380 checks pass |
+| Smoke test | 47 checks pass, last run before scrolling capture was added |
 | CsWin32, Direct2D, DirectWrite and WIC under NativeAOT | Work; no trim or AOT warnings |
 | Trigger to ready, 1920×1080 | Median about 35 ms (targets: median 80, 90th percentile 150); the self-test measures it on every run |
 | Selection, window and element highlight, stepping to parent elements, magnifier, key hints, cross lines, presets, typed sizes and proportions, F5, whiteboard, history replay | Checked by the self-test, pixel-for-pixel where it matters |
-| Text recognition | Run for real by the self-test on a picture it makes, and by the smoke test through `-o ocr`; needs a recognition language installed |
+| Scrolling capture: joining, headers, scrolling back, jumps, scrolling by itself, the panel and frame staying out of the picture, every way to start and end it | The joining by unit tests on generated pages, and on articles, a table, a card grid and a chat drawn by Edge without a window at 100, 125 and 150 % (no visibly different row; the chat only by its height), and on lists of similar entries with a highlight under the pointer drawn by Chromium without a window at 100, 125 and 150 % (every line of text in its place). The rest by the self-test on a scrolling window of its own, compared pixel for pixel |
+| Text recognition and QR codes | Run for real by the self-test on pictures it makes, and by the smoke test through `-o ocr`; text needs a recognition language installed. The QR reader was also run on 46 codes made by another program (libqrencode), turned, mirrored, inverted, blurred, noisy and in perspective, and read all of them |
 | Printing, of a capture and of a pin | Checked by the self-test up to a page drawn in memory; nothing has been sent to a real printer |
 | Annotations: every tool, picking any annotation up again, brush and rectangle modes, strength, opacity, text styles, undo and redo, the JSON round trip | Checked by the unit tests and, drawn through the mouse handlers, by the self-test |
 | Pins: groups and the group manager, HTML, transparency, shadow, animated GIFs, Solo, drop, multi-select, edge resize, thumbnail, click-through, fixing to one virtual desktop, paste as image / as plain text, close / restore / destroy, save and restore across an exit | Checked by the self-test |
@@ -306,6 +317,9 @@ Machine: Windows 11 (build 26200), .NET SDK 11.0.100, one 1920×1080 monitor at 
 - **The default hotkeys F1, F3 and Ctrl+F3.** Other programs hold them on the test machine,
   so they could not be registered there. The smoke test proves that global hotkeys fire, on
   other keys.
+- **Scrolling capture in other programs.** The whole feature ran only over a window of the
+  self-test's own. Joining was also tried on pages drawn by Edge, but not in a browser
+  window, a chat program or a document viewer that is really on the screen.
 - **Use by hand.** The tests call the same handlers the mouse and keyboard reach, or inject
   input. The tray and pin menus, typing text with an input method, the dialogs and the
   preferences window have not been worked through by a person.

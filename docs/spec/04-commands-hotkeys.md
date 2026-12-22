@@ -15,6 +15,7 @@ Every feature is first defined as a **command**. Global hotkeys, tray actions, h
 | Hide / show all pins | Shift+F3 | [docs] [observed macOS 2.11.3] |
 | Switch to another pin group | macOS ⌘F3; Windows [to verify] | [changelog] [observed macOS 2.11.3] |
 | Toggle mouse click-through | Unset | [docs] [observed macOS 2.11.3] |
+| Scrolling capture | Unset (Windows; not on macOS yet) | [decision] |
 
 On macOS these seven rows are the complete list on the Control / Global Hotkeys page of the free edition. Each row is a "press shortcut" field with a status icon beside it. [observed macOS 2.11.3]
 
@@ -53,6 +54,7 @@ Platform notes:
 | `Mod` + arrow key | Grow that edge by 1 pixel |
 | Shift + arrow key | Shrink that edge by 1 pixel |
 | `Mod+T` | Pin to screen (and quit capture [observed macOS 2.11.3]) |
+| L | Scrolling capture of the selection (01 section 1.15; Windows) [decision] |
 | Enter | Copy and quit |
 | Esc | Abort |
 | Right click | Choose the selection again / abort (full state table in 01, 1.3) |
@@ -179,7 +181,7 @@ Blocking option: any command can take a "wait" parameter, so the calling process
   Items 2, 3, 6, 7 and 9 belong to the "enhanced tray menu" option, which is on by default. "Restore off-screen pins" and "restart" from the changelog were not in this menu.
 - Advanced menu: holding Alt (macOS) or Shift (Windows) while opening the menu shows more items. [changelog] On macOS, holding Option showed the same list in the free edition. [observed macOS 2.11.3]
 - The icon can be colored or monochrome, and updates automatically with the system light / dark mode and scale factor. [changelog] On macOS the tray icon setting offers Auto / default / custom color. [observed macOS 2.11.3]
-- [decision] Windows: the menu is, in order: Capture, Capture and copy, Custom capture…, Pin, Hide / show all pins, the "Pin groups" submenu, Restore off-screen pins, Clear capture history, separator, Disable hotkeys, separator, Preferences…, Help, Check for updates…, separator, Quit. Each of the first five shows its global hotkey when one is registered. When a check has found a newer release, "Install version N…" sits above "Check for updates…" ("Download version N…" when this copy cannot install it in place, see 06 §6.7); it asks before anything is downloaded. There is no switch for a shorter menu. "Help" opens the project's page in the browser.
+- [decision] Windows: the menu is, in order: Capture, Capture and copy, Scrolling capture, Custom capture…, Pin, Hide / show all pins, the "Pin groups" submenu, Restore off-screen pins, Clear capture history, separator, Disable hotkeys, separator, Preferences…, Help, Check for updates…, separator, Quit. Each of the first six shows its global hotkey when one is registered. When a check has found a newer release, "Install version N…" sits above "Check for updates…" ("Download version N…" when this copy cannot install it in place, see 06 §6.7); it asks before anything is downloaded. There is no switch for a shorter menu. "Help" opens the project's page in the browser.
 - [decision] Windows: a tray notification can be clicked. After a quick save the click shows the saved file in its folder; after the daily update check found a newer release it asks whether to install it (06 §6.7).
 - On macOS the icon is not visible when the menu bar is hidden (full-screen apps, auto-hidden menu bar), so every feature must still be reachable by hotkey. [observed] (the status item could not be reached under a full-screen app)
 
@@ -201,6 +203,7 @@ capture                         Start a capture
   --screen                      The display under the pointer
   --last                        Region of the last successful capture
   --window                      The front window of the active application
+  --scroll                      Once a region is chosen, join what scrolls through it (Windows)
   --delay SECONDS               Wait before freezing the screen (0–3600, may be fractional)
   -o, --output TARGETS          clipboard | pin | quick-save | file-dialog | file:PATH
                                 | ocr | print. Several targets joined with ';'
@@ -236,6 +239,7 @@ Rules:
 - Coordinates and sizes are in the platform's logical units (points on macOS), with the origin at the top-left corner of the primary display and y growing downward. Displays to the left of or above the primary one have negative coordinates.
 - Output targets run in this order whatever order they are written in: `file:`, `file-dialog`, `print`, `quick-save`, `clipboard`, `ocr`, `pin`. A target named twice runs once. `ocr` comes after `clipboard`, so with both the recognized text is what stays on the clipboard.
 - A capture with a preset region and at least one output target completes without showing any UI.
+- [decision] `--scroll` starts a scrolling capture (01 section 1.15) as soon as there is a region: at once with a preset region, else when the user has chosen one. It always shows its frame and panel, also with a preset region and output targets; the targets are delivered when the user finishes. Windows only so far; macOS refuses it as an unknown option.
 - `--text` always pins the text as text, even when it looks like a color value. Color detection applies to clipboard content only.
 - Exit codes: 0 when the command was accepted, 2 for a usage error. When the app is not running, the invocation starts it and then performs the command; `quit` with nothing running exits 0.
 - [decision] Windows measures in physical pixels of the virtual screen instead of logical units: with screens at different scale factors there is no single logical coordinate space. Whole numbers only.
@@ -252,7 +256,7 @@ Rules:
 - Every command in the list is implemented on both platforms, the output targets `ocr` and `print` included. [decision] Windows: `whiteboard` takes `--color RRGGBB` and `--screen` (01 section 1.13).
 - Not implemented yet on either platform: run an external command, wait for annotation, "only mark as successful", color picking as a command, barcodes from an image file, a blocking option, popping up the tray menu.
 
-Hotkey actions and their setting keys: `capture` (F1), `captureAndCopy` (`Mod+F1`), `customCapture` (Shift+F1), `pin` (F3), `togglePins` (Shift+F3), `switchGroup` (`Mod+F3`), `toggleClickThrough` (unset). [decision] Both platforms register all of them. [decision] Windows also has `pasteAsImage` and `pasteAsText` (both unset).
+Hotkey actions and their setting keys: `capture` (F1), `captureAndCopy` (`Mod+F1`), `customCapture` (Shift+F1), `pin` (F3), `togglePins` (Shift+F3), `switchGroup` (`Mod+F3`), `toggleClickThrough` (unset). [decision] Both platforms register all of them. [decision] Windows also has `scrollCapture`, `pasteAsImage` and `pasteAsText` (all unset).
 
 Hot corners: the setting `hotCorners` maps `topLeft`, `topRight`, `bottomLeft` and `bottomRight` to a command line as written above without the program name, for example `"topLeft": "toggle-pins"`. The command runs when the pointer has rested in the corner for about half a second with no mouse button down, once per visit. `hotCornersEnabled` turns all of them off. [decision] Implemented on both platforms. Windows: corners do not fire while a capture is open, and the visit that opened a capture is used up, so the command does not run again when the capture ends with the pointer still in the corner. [decision]
 

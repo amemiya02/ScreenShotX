@@ -451,10 +451,12 @@ public sealed class Settings
 public sealed class HotkeySettings
 {
     /// <summary>The action names used as keys in the file.</summary>
-    public static readonly string[] Actions = ["capture", "captureAndCopy", "customCapture", "pin", "togglePins", "toggleClickThrough", "switchGroup", "pasteAsImage", "pasteAsText"];
+    public static readonly string[] Actions = ["capture", "captureAndCopy", "scrollCapture", "customCapture", "pin", "togglePins", "toggleClickThrough", "switchGroup", "pasteAsImage", "pasteAsText"];
 
     public string Capture { get; set; } = "F1";
     public string CaptureAndCopy { get; set; } = "Mod+F1";
+    /// <summary>Starts a scrolling capture (spec 01 §1.15). Not set by default.</summary>
+    public string ScrollCapture { get; set; } = "";
     /// <summary>Opens the custom capture dialog (spec 04 §4.2).</summary>
     public string CustomCapture { get; set; } = "Shift+F1";
     public string Pin { get; set; } = "F3";
@@ -479,6 +481,7 @@ public sealed class HotkeySettings
         {
             "capture" => Capture,
             "captureAndCopy" => CaptureAndCopy,
+            "scrollCapture" => ScrollCapture,
             "customCapture" => CustomCapture,
             "pin" => Pin,
             "togglePins" => TogglePins,
@@ -494,6 +497,7 @@ public sealed class HotkeySettings
             {
                 case "capture": Capture = value; break;
                 case "captureAndCopy": CaptureAndCopy = value; break;
+                case "scrollCapture": ScrollCapture = value; break;
                 case "customCapture": CustomCapture = value; break;
                 case "pin": Pin = value; break;
                 case "togglePins": TogglePins = value; break;

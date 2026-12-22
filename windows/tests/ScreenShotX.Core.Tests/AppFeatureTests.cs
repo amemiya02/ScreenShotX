@@ -380,6 +380,15 @@ public class SettingsByKeyTests
         Assert.True(s.CheckForUpdates);
         Assert.Equal("Shift+F1", s.Hotkeys.CustomCapture);
         Assert.Equal("Shift+F1", s.Hotkeys["customCapture"]);
+        Assert.Equal("", s.Hotkeys["scrollCapture"]);
+    }
+
+    [Fact]
+    public void A_hotkey_for_scrolling_capture_is_kept()
+    {
+        var s = Settings.FromJson("""{ "hotkeys": { "scrollCapture": "Mod+Shift+F1" } }""");
+        Assert.Equal("Mod+Shift+F1", s.Hotkeys.ScrollCapture);
+        Assert.Equal("Mod+Shift+F1", (string)JsonNode.Parse(s.ToJson())!["hotkeys"]!["scrollCapture"]!);
     }
 
     [Fact]

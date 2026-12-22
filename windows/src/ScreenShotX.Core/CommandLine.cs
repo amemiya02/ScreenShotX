@@ -53,8 +53,14 @@ public sealed record CaptureCommand : Command
     public IReadOnlyList<string> Files { get; init; } = [];
     public double DelaySeconds { get; init; }
 
-    /// <summary>A preset region with an output needs no user interface at all (spec 04 §4.7).</summary>
-    public bool IsSilent => Region != CaptureRegion.Interactive && Outputs != CaptureOutputs.None;
+    /// <summary>Join what scrolls through the region, once there is one (spec 01 §1.15).</summary>
+    public bool Scroll { get; init; }
+
+    /// <summary>
+    /// A preset region with an output needs no user interface at all (spec 04 §4.7), except for
+    /// scrolling, which only the user can end.
+    /// </summary>
+    public bool IsSilent => Region != CaptureRegion.Interactive && Outputs != CaptureOutputs.None && !Scroll;
 }
 
 public sealed record PinCommand : Command
@@ -156,6 +162,7 @@ public static class CommandLine
             --delay SECONDS               Wait before freezing the screen (0-3600, may be fractional)
             -o, --output TARGETS          clipboard | pin | quick-save | file-dialog | file:PATH
                                           | ocr | print. Several targets joined with ';'
+            --scroll                      Join what scrolls through the region into one tall picture
           custom-capture                  Ask for a region and a delay, then capture
           whiteboard                      A blank screen to draw on
             --color RRGGBB                Fill colour instead of white
@@ -292,6 +299,7 @@ public static class CommandLine
                 case "--screen": if (!SetRegion(option)) return null; command = command with { Region = CaptureRegion.Screen }; break;
                 case "--last": if (!SetRegion(option)) return null; command = command with { Region = CaptureRegion.Last }; break;
                 case "--window": if (!SetRegion(option)) return null; command = command with { Region = CaptureRegion.Window }; break;
+                case "--scroll": command = command with { Scroll = true }; break;
                 case "--delay":
                     if (!double.TryParse(r.Next(), NumberStyles.Float, CultureInfo.InvariantCulture, out double delay) ||
                         !double.IsFinite(delay) || delay < 0 || delay > 3600)

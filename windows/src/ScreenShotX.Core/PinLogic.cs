@@ -309,6 +309,19 @@ public sealed class PinRecord
 {
     public const double MinZoom = 0.1, MaxZoom = 8.0;
 
+    /// <summary>
+    /// Longest side of a pin on the screen, in pixels. Positions inside a window have sixteen
+    /// bits in the system's mouse messages, so a longer pin could not be used at its far end.
+    /// </summary>
+    public const int MaxSide = 32_000;
+
+    /// <summary>The zoom nearest to the one asked for that a picture of this size can have, to a tenth of a percent.</summary>
+    public static double FitZoom(double zoom, int width, int height)
+    {
+        double largest = Math.Min(MaxZoom, Math.Floor(MaxSide * 1000.0 / Math.Max(1, Math.Max(width, height))) / 1000);
+        return Math.Clamp(Math.Round(zoom * 1000) / 1000, MinZoom, Math.Max(MinZoom, largest));
+    }
+
     /// <summary>A UUID in its usual text form, upper case.</summary>
     public string Id { get; set; } = NewId();
     public PinKind Kind { get; set; }
