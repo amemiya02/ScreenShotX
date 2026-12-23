@@ -141,7 +141,9 @@ final class OverlayView: NSView {
         }
 
         // Dim everything except the active rectangle.
-        let active = session.activeRect.map(toLocal)
+        // Not `map(toLocal)`: Xcode 26.3 miscompiles the method reference in
+        // release builds, freeing its context before the call.
+        let active = session.activeRect.map { toLocal($0) }
         context.saveGState()
         context.addRect(bounds)
         if let active { context.addRect(active) }
@@ -478,7 +480,7 @@ final class OverlayView: NSView {
         let size = CGSize(width: ceil(keyWidth + textWidth) + 44, height: rowHeight * CGFloat(tips.count) + 20)
         var frame = CGRect(x: 16, y: bounds.maxY - size.height - 16, width: size.width, height: size.height)
         // Stay out of the way of the active rectangle's bottom-left corner.
-        if let active = session.activeRect.map(toLocal), session.selection != nil, active.intersects(frame),
+        if let active = session.activeRect.map({ toLocal($0) }), session.selection != nil, active.intersects(frame),
             active.maxX < bounds.maxX - size.width - 32
         {
             frame.origin.x = bounds.maxX - size.width - 16
