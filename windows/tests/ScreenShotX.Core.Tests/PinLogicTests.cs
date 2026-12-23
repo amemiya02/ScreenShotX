@@ -139,25 +139,71 @@ public class PinManifestTests
             {
               "version": 1,
               "pins": [
-                { "id": "a", "imageFile": "a.png", "origin": [1.6, 2], "baseSize": [10, 20], "somethingNew": true },
+                { "id": "6F9619FF-8B86-D011-B42D-00C04FC964FF", "imageFile": "a.png", "origin": [1.6, 2], "baseSize": [10, 20], "somethingNew": true },
                 { "id": "no-image", "origin": [0, 0], "baseSize": [1, 1] },
                 { "id": "no-origin", "imageFile": "x.png", "baseSize": [1, 1] },
                 { "id": "bad-size", "imageFile": "x.png", "origin": [0, 0], "baseSize": [0, 1] },
                 { "id": "escape", "imageFile": "..\\..\\secret.png", "origin": [0, 0], "baseSize": [1, 1] },
                 null,
                 42,
-                { "id": "b", "imageFile": "b.png", "origin": [0, 0], "baseSize": [5, 5],
+                { "id": "7f9619ff-8b86-d011-b42d-00c04fc964ff", "imageFile": "b.png", "origin": [0, 0], "baseSize": [5, 5],
                   "kind": "sticker", "zoom": "big", "opacity": 3, "quarterTurns": -1, "shadow": "yes", "group": "Work" }
               ]
             }
             """);
-        Assert.Equal(["a", "b"], read.Pins.Select(p => p.Id));
+        Assert.Equal([Id, "7F9619FF-8B86-D011-B42D-00C04FC964FF"], read.Pins.Select(p => p.Id));
         var a = read.Pins[0];
         Assert.Equal((new PointI(2, 2), PinKind.Image, 1.0, 100, true, null), (a.Origin, a.Kind, a.Zoom, a.Opacity, a.SmoothScaling, a.SourceText));
         var b = read.Pins[1];
         Assert.Equal((PinKind.Image, 1.0, 10, 3, true, "Work"), (b.Kind, b.Zoom, b.Opacity, b.QuarterTurns, b.Shadow, b.Group));
         Assert.True(b.IsOriented);
     }
+
+    [Theory]
+    [InlineData(@"C:\\Users\\someone\\cat")]
+    [InlineData("../../cat")]
+    [InlineData("a")]
+    public void AnIdThatIsNotAUuidIsReplaced_ThePinStays(string id)
+    {
+        // Files are named after the id, so it must never lead out of the pins folder.
+        var read = PinManifest.FromJson($$"""{ "pins": [ { "id": "{{id}}", "imageFile": "a.png", "origin": [0, 0], "baseSize": [1, 1] } ] }""");
+        var pin = Assert.Single(read.Pins);
+        Assert.True(Guid.TryParseExact(pin.Id, "D", out _), pin.Id);
+        Assert.Equal("a.png", pin.ImageFile);
+    }
+
+    [Fact]
+    public void OneEntryThatThrowsDoesNotTakeTheOthersAlong_AndNoIdIsUsedTwice()
+    {
+        const string good = """{ "id": "6F9619FF-8B86-D011-B42D-00C04FC964FF", "imageFile": "a.png", "origin": [0, 0], "baseSize": [1, 1] }""";
+        var read = PinManifest.FromJson("""{ "pins": [ { "id": "x", "id": "y" }, { "id": "\ud800" }, """ + good + ", " + good + " ] }");
+        Assert.Equal(2, read.Skipped);
+        Assert.Equal(2, read.Pins.Count);
+        Assert.Equal(Id, read.Pins[0].Id);
+        Assert.NotEqual(Id, read.Pins[1].Id);
+    }
+
+    [Fact]
+    public void APinWhoseFileCouldNotBeWrittenIsListedAsItWasBefore()
+    {
+        PinRecord Pin(string id, string file, string group = "Default") => new() { Id = id, ImageFile = file, BaseWidth = 1, BaseHeight = 1, Group = group };
+        var before = new PinManifest { Pins = [Pin("1", "1.png"), Pin("2", "2.png")] };
+        var now = new PinManifest { Groups = ["Work"], CurrentGroup = "Work", Pins = [Pin("1", "1-new.png", "Work"), Pin("2", "2-new.png"), Pin("3", "3.png")] };
+
+        var held = now.Without(new HashSet<string> { "1-new.png", "3.png" }, before);
+        // The turned picture is not there, so the pin keeps the old one; the new pin cannot come back yet.
+        Assert.Equal([("1", "1.png", "Work"), ("2", "2-new.png", "Default")], held.Pins.Select(p => (p.Id, p.ImageFile, p.Group)));
+        Assert.Equal("Work", held.CurrentGroup);
+    }
+
+    [Theory]
+    [InlineData("6F9619FF-8B86-D011-B42D-00C04FC964FF.png", true)]
+    [InlineData("6f9619ff-8b86-d011-b42d-00c04fc964ff-1A2B3C4D.GIF", true)]
+    [InlineData("~ssx0123456789ab.tmp", true)]
+    [InlineData("holiday.png", false)]
+    [InlineData("manifest.json", false)]
+    [InlineData("6F9619FF-8B86-D011-B42D-00C04FC964FF.txt", false)]
+    public void OnlyFilesNamedLikeOursAreOurs(string name, bool ours) => Assert.Equal(ours, PinRecord.IsPinFile(name));
 
     [Fact]
     public void KeepsTheGroups()
@@ -242,19 +288,16 @@ public class PinGroupTests
         var m = new PinManifest { Groups = ["A"], CurrentGroup = "Lost" };
         m.Pins.Add(Pin("Other"));
         m.RepairGroups();
-        Assert.Equal(["A", "Other"], m.Groups);
-        Assert.Equal("A", m.CurrentGroup);
+        // The current group is added like any other, and stays the current one (spec 03 §3.10).
+        Assert.Equal(["A", "Lost", "Other"], m.Groups);
+        Assert.Equal("Lost", m.CurrentGroup);
     }
 
     [Fact]
     public void Groups_and_new_keys_survive_a_round_trip()
     {
         var m = new PinManifest { Groups = ["Default", "Work"], CurrentGroup = "Work" };
-        var pin = Pin("Work");
-        pin.Thumbnail = true;
-        pin.ThumbnailAnchor = new PointI(30, 40);
-        pin.Background = PinBackground.DarkCheckerboard;
-        m.Pins.Add(pin);
+        m.Pins.Add(Pin("Work") with { Thumbnail = true, ThumbnailAnchor = new PointI(30, 40), Background = PinBackground.DarkCheckerboard });
         m.Pins.Add(Pin("Default"));
         string json = m.ToJson();
         Assert.Contains("\"thumbnailAnchor\"", json);
@@ -335,6 +378,17 @@ public class PinPlacementTests
     }
 }
 
+/// <summary>What <see cref="AlphaImage.Render"/> draws, as an array of its own.</summary>
+internal static class Shown
+{
+    public static byte[] Render(byte[] source, int sourceWidth, int sourceHeight, RectI area, int width, int height, bool smooth, PinBackground mode, int cell = 8)
+    {
+        var target = new uint[Math.Max(0, width * height)];
+        AlphaImage.Render(source, sourceWidth, sourceHeight, area, target, width, width, height, smooth, mode, cell);
+        return System.Runtime.InteropServices.MemoryMarshal.AsBytes<uint>(target).ToArray();
+    }
+}
+
 public class AlphaImageTests
 {
     // 2×1: an opaque red pixel and a fully transparent one.
@@ -359,7 +413,7 @@ public class AlphaImageTests
     [Fact]
     public void Transparent_mode_keeps_nothing_where_there_is_nothing()
     {
-        byte[] shown = AlphaImage.Render(RedAndNothing, 2, 1, new RectI(0, 0, 2, 1), 4, 2, smooth: false, PinBackground.Transparent);
+        byte[] shown = Shown.Render(RedAndNothing, 2, 1, new RectI(0, 0, 2, 1), 4, 2, smooth: false, PinBackground.Transparent);
         Assert.Equal(4 * 2 * 4, shown.Length);
         Assert.Equal(new byte[] { 0, 0, 255, 255 }, shown[..4]);
         // The colour of a transparent pixel is dropped: premultiplied.
@@ -369,7 +423,7 @@ public class AlphaImageTests
     [Fact]
     public void Pseudo_transparent_mode_leaves_something_for_the_mouse()
     {
-        byte[] shown = AlphaImage.Render(RedAndNothing, 2, 1, new RectI(0, 0, 2, 1), 2, 1, smooth: false, PinBackground.PseudoTransparent);
+        byte[] shown = Shown.Render(RedAndNothing, 2, 1, new RectI(0, 0, 2, 1), 2, 1, smooth: false, PinBackground.PseudoTransparent);
         Assert.Equal(1, shown[7]);
         Assert.True(shown[4] <= 1 && shown[5] <= 1 && shown[6] <= 1);
         Assert.Equal(255, shown[3]);
@@ -381,7 +435,7 @@ public class AlphaImageTests
     public void A_checkerboard_fills_transparent_areas_and_is_opaque(PinBackground mode, int even, int odd)
     {
         var nothing = new byte[4 * 4 * 4];
-        byte[] shown = AlphaImage.Render(nothing, 4, 4, new RectI(0, 0, 4, 4), 4, 4, smooth: true, mode, cell: 2);
+        byte[] shown = Shown.Render(nothing, 4, 4, new RectI(0, 0, 4, 4), 4, 4, smooth: true, mode, cell: 2);
         Assert.All(Enumerable.Range(0, 16), i => Assert.Equal(255, shown[i * 4 + 3]));
         Assert.Equal(even, shown[0]);
         Assert.Equal(odd, shown[2 * 4]);
@@ -393,7 +447,7 @@ public class AlphaImageTests
     public void Smooth_scaling_of_an_opaque_image_stays_opaque_and_in_range()
     {
         byte[] source = [10, 20, 30, 255, 200, 100, 50, 255, 10, 20, 30, 255, 200, 100, 50, 255];
-        byte[] shown = AlphaImage.Render(source, 2, 2, new RectI(0, 0, 2, 2), 8, 8, smooth: true, PinBackground.Transparent);
+        byte[] shown = Shown.Render(source, 2, 2, new RectI(0, 0, 2, 2), 8, 8, smooth: true, PinBackground.Transparent);
         for (int i = 0; i < shown.Length; i += 4)
         {
             Assert.Equal(255, shown[i + 3]);
@@ -406,8 +460,23 @@ public class AlphaImageTests
     [Fact]
     public void A_part_of_the_source_can_be_shown()
     {
-        byte[] shown = AlphaImage.Render(RedAndNothing, 2, 1, new RectI(1, 0, 1, 1), 3, 3, smooth: false, PinBackground.Transparent);
+        byte[] shown = Shown.Render(RedAndNothing, 2, 1, new RectI(1, 0, 1, 1), 3, 3, smooth: false, PinBackground.Transparent);
         Assert.All(shown, b => Assert.Equal(0, b));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_image_is_drawn_into_the_middle_of_a_larger_surface(bool smooth)
+    {
+        byte[] source = [10, 20, 30, 255, 200, 100, 50, 128, 1, 2, 3, 0, 90, 80, 70, 255];
+        byte[] alone = Shown.Render(source, 2, 2, new RectI(0, 0, 2, 2), 5, 4, smooth, PinBackground.LightCheckerboard, cell: 2);
+        var surface = Enumerable.Repeat(0xDEADBEEFu, 9 * 7).ToArray();
+        AlphaImage.Render(source, 2, 2, new RectI(0, 0, 2, 2), surface.AsSpan(9 + 2), 9, 5, 4, smooth, PinBackground.LightCheckerboard, 2);
+        for (int y = 0; y < 7; y++)
+            for (int x = 0; x < 9; x++)
+                Assert.Equal(x is >= 2 and < 7 && y is >= 1 and < 5 ? BitConverter.ToUInt32(alone, ((y - 1) * 5 + x - 2) * 4) : 0xDEADBEEFu, surface[y * 9 + x]);
+        Assert.Throws<ArgumentOutOfRangeException>(() => AlphaImage.Render(source, 2, 2, new RectI(0, 0, 2, 2), new uint[19], 5, 5, 4, smooth, PinBackground.Transparent));
     }
 
     [Fact]
@@ -418,6 +487,9 @@ public class AlphaImageTests
         Assert.NotEqual(AlphaImage.Fingerprint(a, 2, 1), AlphaImage.Fingerprint(b, 2, 1));
         Assert.NotEqual(AlphaImage.Fingerprint(a, 2, 1), AlphaImage.Fingerprint(a, 1, 2));
         Assert.NotEqual(AlphaImage.Fingerprint(a, 2, 1, "x"), AlphaImage.Fingerprint(a, 2, 1, "y"));
+        Assert.NotEqual(AlphaImage.Fingerprint(a, 2, 1), AlphaImage.Fingerprint(a, 2, 1, "x"));
+        // The same text drawn for a screen of another scale factor is still the same content.
+        Assert.Equal(AlphaImage.Fingerprint(a, 2, 1, "x"), AlphaImage.Fingerprint(b, 1, 2, "x"));
     }
 }
 
@@ -434,4 +506,17 @@ public class PinZoomTests
     [InlineData(1, 1_000_000, 10, 0.1)]
     public void Zoom_stays_within_what_a_window_can_show(double asked, int width, int height, double given) =>
         Assert.Equal(given, PinRecord.FitZoom(asked, width, height), 6);
+
+    [Theory]
+    [InlineData(3840, 2400)]
+    [InlineData(7680, 4320)]
+    [InlineData(20_000, 20_000)]
+    [InlineData(3, 30_000)]
+    public void The_area_of_a_pin_is_limited_too(int width, int height)
+    {
+        // Every pixel shown costs four bytes, twice while the pin is drawn: 4K at 800 % would be 2.4 GB.
+        double zoom = PinRecord.FitZoom(8, width, height);
+        Assert.InRange(width * zoom * height * zoom, 1, 100_100_000);
+        Assert.InRange(zoom, PinRecord.MinZoom, PinRecord.MaxZoom);
+    }
 }

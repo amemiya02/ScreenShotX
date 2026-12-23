@@ -124,7 +124,7 @@ public static class HtmlSubset
 {
     public const string MonospaceFamily = "Consolas";
     private const double MinFontSize = 4, MaxFontSize = 400;
-    private const int MaxIndentLevels = 16;
+    private const int MaxIndentLevels = 16, MaxDepth = 512;
 
     private static readonly HashSet<string> VoidElements = new(StringComparer.Ordinal)
         { "br", "hr", "img", "input", "meta", "link", "wbr", "col", "area", "base", "source", "embed", "param", "track" };
@@ -489,7 +489,8 @@ public static class HtmlSubset
                 if (element.Breaks > 0) RequestBreak(element.Breaks);
                 continue;
             }
-            stack.Add(element);
+            // What is nested deeper counts as part of the element it is in: every end tag looks through all that are open.
+            if (stack.Count < MaxDepth) stack.Add(element);
 
             // Raw-text elements: nothing inside is markup.
             if (tag is "script" or "style")
@@ -533,19 +534,24 @@ public static class HtmlSubset
 
     private static double ClampFontSize(double size) => Math.Clamp(size, MinFontSize, MaxFontSize);
 
-    // The ">" that ends a tag, not one inside a quoted attribute value.
+    // The ">" that ends a tag, not one inside a quoted attribute value. A quote opens a value only straight after the "=".
     private static int FindTagEnd(string html, int from)
     {
-        char quote = '\0';
         for (int i = from; i < html.Length; i++)
         {
-            char c = html[i];
-            if (quote != '\0')
+            if (html[i] == '>') return i;
+            if (html[i] != '=') continue;
+            do i++; while (i < html.Length && char.IsWhiteSpace(html[i]));
+            if (i < html.Length && html[i] is '"' or '\'')
             {
-                if (c == quote) quote = '\0';
+                i = html.IndexOf(html[i], i + 1);
+                if (i < 0) break;
             }
-            else if (c is '"' or '\'') quote = c;
-            else if (c == '>') return i;
+            else
+            {
+                while (i < html.Length && html[i] != '>' && !char.IsWhiteSpace(html[i])) i++;
+                i--;
+            }
         }
         return html.Length;
     }

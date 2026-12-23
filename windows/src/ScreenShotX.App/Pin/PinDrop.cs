@@ -124,7 +124,7 @@ internal static unsafe class PinDrop
         try
         {
             // Remembered per target for DragOver, which is not given the data again.
-            accepting = data is not null && PinClipboard.HasImage(data);
+            accepting = data is not null && OfferedContent.IsUsable(data);
         }
         catch (Exception ex)
         {
@@ -156,16 +156,10 @@ internal static unsafe class PinDrop
         // Exceptions must not cross into OLE.
         try
         {
-            if (data is not null && GCHandle.FromIntPtr(self->Pin).Target is PinWindow pin && !pin.Handle.IsNull)
+            if (data is not null && GCHandle.FromIntPtr(self->Pin).Target is PinWindow pin && !pin.Handle.IsNull && OfferedContent.IsUsable(data))
             {
-                var images = PinClipboard.Contents(data, pin.Scale);
-                if (images.Count > 0)
-                {
-                    // Shift reverses the setting for this one drop (spec 03 §3.3).
-                    bool keep = AppSettings.Current.PinKeepOriginalOnDrop != ((keys & MkShift) != 0);
-                    pin.Drop(images, keep);
-                    taken = true;
-                }
+                // Shift reverses the setting for this one drop (spec 03 §3.3).
+                taken = pin.Drop(OfferedContent.Dragged(data), AppSettings.Current.PinKeepOriginalOnDrop != ((keys & MkShift) != 0));
             }
         }
         catch (Exception ex)

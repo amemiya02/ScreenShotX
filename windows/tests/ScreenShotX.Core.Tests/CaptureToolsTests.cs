@@ -61,16 +61,11 @@ public class CaptureToolsTests
     [Fact]
     public void TheNewKeysAreReadAndWritten()
     {
-        var read = Settings.FromJson("""{ "blockWinKey": true, "detectExcludeProcesses": ["a.exe", "b.exe"], "detectConservativeProcesses": ["c.exe"] }""");
-        Assert.True(read.BlockWinKey);
+        var read = Settings.FromJson("""{ "detectExcludeProcesses": ["a.exe", "b.exe"] }""");
         Assert.Equal(["a.exe", "b.exe"], read.DetectExcludeProcesses);
-        Assert.Equal(["c.exe"], read.DetectConservativeProcesses);
         var again = Settings.FromJson(read.ToJson());
-        Assert.True(again.BlockWinKey);
         Assert.Equal(["a.exe", "b.exe"], again.DetectExcludeProcesses);
-        var standard = new Settings();
-        Assert.False(standard.BlockWinKey);
-        Assert.Empty(standard.DetectExcludeProcesses);
+        Assert.Empty(new Settings().DetectExcludeProcesses);
     }
 
     [Fact]
@@ -94,10 +89,10 @@ public class CaptureToolsTests
     {
         var m = Model();
         m.BeginDrag(new PointI(100, 100), 4);
-        m.DragTo(new PointI(299, 149), square: true);
+        m.DragTo(new PointI(299, 149), constrain: true);
         Assert.Equal(new RectI(100, 100, 200, 200), m.Selection);
         // Up and to the left the square grows away from where the drag began.
-        m.DragTo(new PointI(51, 80), square: true);
+        m.DragTo(new PointI(51, 80), constrain: true);
         Assert.Equal(new RectI(51, 51, 50, 50), m.Selection);
         m.DragTo(new PointI(299, 149));
         Assert.Equal(new RectI(100, 100, 200, 50), m.Selection);

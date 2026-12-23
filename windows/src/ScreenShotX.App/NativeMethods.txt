@@ -7,6 +7,7 @@ ShowWindow
 SetWindowPos
 GetMessageW
 PeekMessageW
+MsgWaitForMultipleObjects
 TranslateMessage
 DispatchMessageW
 PostQuitMessage
@@ -18,8 +19,8 @@ GetModuleHandleW
 LoadCursorW
 SetCursor
 SetCapture
-ReleaseCapture
 GetCapture
+ReleaseCapture
 GetCursorPos
 SetForegroundWindow
 GetForegroundWindow
@@ -28,7 +29,6 @@ InvalidateRect
 ValidateRect
 BeginPaint
 EndPaint
-GetClientRect
 GetWindowRect
 GetSystemMetrics
 RegisterHotKey
@@ -54,9 +54,7 @@ SetProcessDpiAwarenessContext
 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
 EnumDisplayMonitors
 GetMonitorInfoW
-MONITORINFOEXW
 GetDpiForMonitor
-MonitorFromPoint
 
 // GDI
 GetDC
@@ -68,7 +66,6 @@ CreateBitmap
 SelectObject
 DeleteObject
 BitBlt
-StretchBlt
 SetStretchBltMode
 SetBrushOrgEx
 CreateSolidBrush
@@ -117,6 +114,7 @@ SetLayeredWindowAttributes
 CreateFontW
 DrawTextW
 SetBkMode
+SetBkColor
 SetTextColor
 ID2D1RenderTarget
 
@@ -128,7 +126,6 @@ ID2D1StrokeStyle
 GetWindowTextW
 GetWindowTextLengthW
 SetFocus
-GetFocus
 GetStockObject
 SetTimer
 KillTimer
@@ -146,7 +143,6 @@ CoCreateInstance
 CLSID_WICImagingFactory
 GUID_WICPixelFormat32bppBGRA
 GUID_WICPixelFormat24bppBGR
-GUID_ContainerFormatPng
 GUID_ContainerFormatJpeg
 GUID_ContainerFormatBmp
 WICDecodeOptions
@@ -155,21 +151,11 @@ WICBitmapPaletteType
 WICBitmapEncoderCacheOption
 GENERIC_ACCESS_RIGHTS
 SetWindowLongW
-DragQueryFileW
-HDROP
 MapVirtualKeyW
 ImmAssociateContext
 SetWindowLongPtrW
 CallWindowProcW
 GetParent
-InitCommonControlsEx
-GetSysColorBrush
-SetWindowTextW
-SHBrowseForFolderW
-SHGetPathFromIDListEx
-CoTaskMemFree
-IsDialogMessageW
-AdjustWindowRectExForDpi
 GetCursorInfo
 CopyIcon
 GetIconInfo
@@ -182,6 +168,7 @@ AttachConsole
 ATTACH_PARENT_PROCESS
 // Pins: transparency, drag and drop, groups, HTML
 UpdateLayeredWindow
+GetDpiForWindow
 RegisterDragDrop
 RevokeDragDrop
 OleInitialize
@@ -193,11 +180,10 @@ RegisterClipboardFormatW
 GetClipboardSequenceNumber
 MessageBoxW
 EnableWindow
-EndMenu
-HWND_TOP
+GetLastActivePopup
 GetWindowThreadProcessId
+AllowSetForegroundWindow
 WindowFromPoint
-SetMenuDefaultItem
 DWRITE_TEXT_RANGE
 DWRITE_HIT_TEST_METRICS
 // App features: message boxes, sounds, hot corners, forms, the update check
@@ -205,9 +191,6 @@ MessageBeep
 PlaySoundW
 GetAsyncKeyState
 IsWindow
-IsWindowEnabled
-NMHDR
-TCITEMW
 WinHttpOpen
 WinHttpSetTimeouts
 WinHttpConnect
@@ -224,13 +207,6 @@ WINHTTP_OPTION_DISABLE_FEATURE
 WINHTTP_QUERY_LOCATION
 WINHTTP_QUERY_CONTENT_LENGTH
 // Installing an update: digest, version resource, the question with named buttons
-BCryptOpenAlgorithmProvider
-BCryptHash
-BCryptCloseAlgorithmProvider
-GetFileVersionInfoSizeW
-GetFileVersionInfoW
-VerQueryValueW
-VS_FIXEDFILEINFO
 TaskDialogIndirect
 CreateFileW
 GetFileInformationByHandle
@@ -253,10 +229,10 @@ IsHungAppWindow
 DwmFlush
 ChooseColorW
 ID2D1BitmapBrush
-// Pins: shadow, animated images, printing, pasting converted content, the group manager
+// Pins: shadow, animated images, printing
 SendInput
 INPUT
-// Capture screen: text recognition, printing, Windows key guard, excluded programs, fonts
+// Capture screen: text recognition, printing, excluded programs, fonts
 RoInitialize
 RoGetActivationFactory
 WindowsCreateString
@@ -273,22 +249,13 @@ GetDeviceCaps
 GetOpenFileNameW
 IWICMetadataQueryReader
 FindWindowExW
-SetErrorMode
-CreateDCW
-SetWindowsHookExW
-UnhookWindowsHookEx
-CallNextHookEx
-KBDLLHOOKSTRUCT
 SetWindowDisplayAffinity
 OpenProcess
 QueryFullProcessImageNameW
 ChooseFontW
-EnumChildWindows
 GetMenuStringW
 GetMenuItemCount
-GetWindow
 // The look: light or dark mode, accent colour, high contrast, animation effects
-DwmGetColorizationColor
 SystemParametersInfoW
 GetSysColor
 HIGHCONTRASTW

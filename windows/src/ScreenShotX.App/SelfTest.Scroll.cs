@@ -178,8 +178,7 @@ internal static unsafe partial class SelfTest
             Pump(80);
             SaveScreen(Path.Combine(directory, "scroll-toolbar.png"), bounds, out _);
             int index = Array.IndexOf(AnnotationEditor.Buttons, ToolbarButton.Scroll);
-            Check("the toolbar has a scrolling capture button between text recognition and pin",
-                index == Array.IndexOf(AnnotationEditor.Buttons, ToolbarButton.Ocr) + 1 && index == Array.IndexOf(AnnotationEditor.Buttons, ToolbarButton.Pin) - 1);
+            Check("the toolbar has a scrolling capture button after text recognition", index == Array.IndexOf(AnnotationEditor.Buttons, ToolbarButton.Ocr) + 1);
             session.Editor!.AddText("x", new PointI(area.X + 50, area.Y + 80), 20);
             session.Press(ToolbarButton.Scroll);
             Check("with annotations it only says why it does not start", session.IsActive && session.Scroll is null && session.Message == Strings.NoticeScrollAnnotations, $"{session.Message}");
@@ -290,7 +289,7 @@ internal static unsafe partial class SelfTest
                 Check("Enter delivers the picture as in any capture: here it is pinned where the region was",
                     session.Scroll is null && pin is not null && pin.ImagePixels == (width, pageHeight + header) && pin.ImageOrigin == new PointI(area.X, area.Y), $"{pin?.ImagePixels}, {pin?.ImageOrigin}");
                 SaveScreen(Path.Combine(directory, "scroll-pinned.png"), bounds, out _);
-                if (pin is not null) ImageCodec.Save(Path.Combine(directory, "scroll-result.png"), pin.Pixels, width, pageHeight + header, 90);
+                if (pin is not null) ImageCodec.Save(Path.Combine(directory, "scroll-result.png"), pin.Pixels, width, pageHeight + header);
                 PinWindow.DestroyAll();
                 AppSettings.Current.EnterAction = CaptureAction.Copy;
             }
@@ -369,7 +368,8 @@ internal static unsafe partial class SelfTest
             session.OnLeftUp(new PointI(area.X + 420, area.Y + 380));
             Check("capture --scroll starts scrolling when a region has been drawn", !session.IsActive && session.Scroll?.Region == new RectI(area.X + 20, area.Y + 60, 401, 321), $"{session.Scroll?.Region}");
             session.Prepare();
-            Check("a change of the screens ends it", session.Scroll is null);
+            Check("a message about the screens without a change leaves it alone", session.Scroll is not null);
+            session.Cancel("self-test");
 
             if (testClipboard && Begin() is { } copied)
             {

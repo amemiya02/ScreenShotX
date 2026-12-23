@@ -145,13 +145,43 @@ public sealed class PinManifest
             var names = groups.Select(g => NormalizeGroupName(Json.String(g))).Where(g => g.Length > 0).Distinct().ToList();
             if (names.Count > 0) manifest.Groups = names;
         }
+        var ids = new HashSet<string>();
         foreach (var entry in pins)
         {
-            if (entry is JsonObject o && PinRecord.FromJson(o) is { } record) manifest.Pins.Add(record);
-            else manifest.Skipped++;
+            if (Read(entry) is not { } record) manifest.Skipped++;
+            else manifest.Pins.Add(ids.Add(record.Id) ? record : record with { Id = PinRecord.NewId() });
         }
         return manifest;
+
+        static PinRecord? Read(JsonNode? entry)
+        {
+            try
+            {
+                return entry is JsonObject o ? PinRecord.FromJson(o) : null;
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return null; // a key given twice, a text that is no valid Unicode
+            }
+        }
     }
+
+    /// <summary>The same list, to be changed on its own; the records themselves never change.</summary>
+    public PinManifest Copy() => new() { CurrentGroup = CurrentGroup, Groups = [.. Groups], AllHidden = AllHidden, Pins = [.. Pins] };
+
+    /// <summary>
+    /// The list as the pins folder can hold it when some files could not be written: a pin that
+    /// needs one of them is listed as it was in the folder before, or left out when it is new.
+    /// </summary>
+    public PinManifest Without(IReadOnlySet<string> unwritten, PinManifest before) => new()
+    {
+        CurrentGroup = CurrentGroup,
+        Groups = Groups,
+        AllHidden = AllHidden,
+        Pins = [.. Pins.Select(pin => pin.Files.Any(unwritten.Contains)
+            ? before.Pins.Find(p => p.Id == pin.Id) is { } old ? old with { Group = pin.Group } : null
+            : pin).OfType<PinRecord>()],
+    };
 
     // ---- Groups (spec 03 §3.5, §3.9) ----
 
@@ -204,33 +234,16 @@ public sealed class PinManifest
         if (renamed != old && Groups.Contains(renamed)) return GroupError.Duplicate;
         Groups[index] = renamed;
         if (CurrentGroup == old) CurrentGroup = renamed;
-        foreach (var pin in Pins)
-            if (pin.Group == old) pin.Group = renamed;
-        return GroupError.None;
-    }
-
-    /// <summary>
-    /// Puts a group at another place in the list (spec 03 §3.5: reordering). The index is
-    /// brought into range. The order of the list is the order of <c>groups</c> in the file.
-    /// </summary>
-    public GroupError MoveGroup(string name, int index)
-    {
-        int from = Groups.IndexOf(name);
-        if (from < 0) return GroupError.Unknown;
-        index = Math.Clamp(index, 0, Groups.Count - 1);
-        if (index == from) return GroupError.None;
-        Groups.RemoveAt(from);
-        Groups.Insert(index, name);
+        for (int i = 0; i < Pins.Count; i++)
+            if (Pins[i].Group == old) Pins[i] = Pins[i] with { Group = renamed };
         return GroupError.None;
     }
 
     /// <summary>After reading: every pin's group and the current group are in the list.</summary>
     public void RepairGroups()
     {
-        if (Groups.Count == 0) Groups.Add(DefaultGroup);
-        foreach (var pin in Pins)
-            if (!Groups.Contains(pin.Group)) Groups.Add(pin.Group);
-        if (!Groups.Contains(CurrentGroup)) CurrentGroup = Groups[0];
+        foreach (string group in Pins.Select(p => p.Group).Prepend(CurrentGroup))
+            if (!Groups.Contains(group)) Groups.Add(group);
     }
 
     public string ToJson()
@@ -305,7 +318,7 @@ public enum PinKind
 }
 
 /// <summary>One pin in the manifest (spec 03 §3.10). Positions and sizes are physical pixels on Windows.</summary>
-public sealed class PinRecord
+public sealed record PinRecord
 {
     public const double MinZoom = 0.1, MaxZoom = 8.0;
 
@@ -315,69 +328,80 @@ public sealed class PinRecord
     /// </summary>
     public const int MaxSide = 32_000;
 
+    /// <summary>Most pixels of a pin on the screen. Each takes four bytes in the system, and four more while the pin is drawn.</summary>
+    public const int MaxArea = 100_000_000;
+
     /// <summary>The zoom nearest to the one asked for that a picture of this size can have, to a tenth of a percent.</summary>
     public static double FitZoom(double zoom, int width, int height)
     {
-        double largest = Math.Min(MaxZoom, Math.Floor(MaxSide * 1000.0 / Math.Max(1, Math.Max(width, height))) / 1000);
-        return Math.Clamp(Math.Round(zoom * 1000) / 1000, MinZoom, Math.Max(MinZoom, largest));
+        (width, height) = (Math.Max(1, width), Math.Max(1, height));
+        double largest = Math.Min(MaxSide * 1000.0 / Math.Max(width, height), Math.Sqrt(MaxArea / ((double)width * height)) * 1000);
+        return Math.Clamp(Math.Round(zoom * 1000) / 1000, MinZoom, Math.Clamp(Math.Floor(largest) / 1000, MinZoom, MaxZoom));
     }
 
     /// <summary>A UUID in its usual text form, upper case.</summary>
-    public string Id { get; set; } = NewId();
-    public PinKind Kind { get; set; }
+    public string Id { get; init; } = NewId();
+    public PinKind Kind { get; init; }
 
     /// <summary>File name of the image inside the pins folder.</summary>
-    public string ImageFile { get; set; } = "";
+    public string ImageFile { get; init; } = "";
 
     /// <summary>Screen position of the image's top-left corner.</summary>
-    public PointI Origin { get; set; }
+    public PointI Origin { get; init; }
 
     /// <summary>Size at 100 % zoom before rotation.</summary>
-    public int BaseWidth { get; set; }
-    public int BaseHeight { get; set; }
-    public double Zoom { get; set; } = 1;
+    public int BaseWidth { get; init; }
+    public int BaseHeight { get; init; }
+    public double Zoom { get; init; } = 1;
 
     /// <summary>Percent, 10–100.</summary>
-    public int Opacity { get; set; } = 100;
+    public int Opacity { get; init; } = 100;
 
     /// <summary>Clockwise, 0–3. Windows turns the image itself and writes 0.</summary>
-    public int QuarterTurns { get; set; }
-    public bool FlippedHorizontally { get; set; }
-    public bool FlippedVertically { get; set; }
-    public bool Shadow { get; set; } = true;
-    public bool SmoothScaling { get; set; } = true;
-    public bool ClickThrough { get; set; }
-    public bool Thumbnail { get; set; }
+    public int QuarterTurns { get; init; }
+    public bool FlippedHorizontally { get; init; }
+    public bool FlippedVertically { get; init; }
+    public bool Shadow { get; init; } = true;
+    public bool SmoothScaling { get; init; } = true;
+    public bool ClickThrough { get; init; }
+    public bool Thumbnail { get; init; }
 
     /// <summary>
     /// The point the thumbnail is centred on, from the pin's top-left corner at its current
     /// zoom. Only written for a pin in thumbnail mode.
     /// </summary>
-    public PointI? ThumbnailAnchor { get; set; }
+    public PointI? ThumbnailAnchor { get; init; }
 
     /// <summary>How the transparent parts of the image are shown; null leaves it to the reader's default.</summary>
-    public PinBackground? Background { get; set; }
+    public PinBackground? Background { get; init; }
 
     /// <summary>The text the pin was made from, if any.</summary>
-    public string? SourceText { get; set; }
-    public string Group { get; set; } = PinManifest.DefaultGroup;
+    public string? SourceText { get; init; }
+    public string Group { get; init; } = PinManifest.DefaultGroup;
 
     /// <summary>
     /// File name, inside the pins folder, of the animated image the pin plays; the image file
     /// is then its first frame. Null for a still pin.
     /// </summary>
-    public string? AnimationFile { get; set; }
+    public string? AnimationFile { get; init; }
 
     /// <summary>
     /// The virtual desktop the pin is fixed to, as the system names it; all zeros when the pin
     /// is fixed but the desktop is not known. Null for a pin that shows on every desktop.
     /// </summary>
-    public Guid? Desktop { get; set; }
+    public Guid? Desktop { get; init; }
 
     /// <summary>True if the image file has to be turned or mirrored before it is shown.</summary>
     public bool IsOriented => QuarterTurns != 0 || FlippedHorizontally || FlippedVertically;
 
+    /// <summary>The names of the pin's files in the pins folder.</summary>
+    public IEnumerable<string> Files => AnimationFile is null ? [ImageFile] : [ImageFile, AnimationFile];
+
     public static string NewId() => Guid.NewGuid().ToString("D").ToUpperInvariant();
+
+    /// <summary>Whether a file in the pins folder is one of ours: named after a pin, or a write that a crash cut short.</summary>
+    public static bool IsPinFile(string name) => SafeFile.IsLeftOver(name) ||
+        (name.Length > 36 && Guid.TryParseExact(name[..36], "D", out _) && Path.GetExtension(name).ToLowerInvariant() is ".png" or ".gif");
 
     /// <summary>
     /// True when <paramref name="name"/> is a plain file name safe on Windows: no path separators,
@@ -400,7 +424,9 @@ public sealed class PinRecord
     /// </summary>
     public static PinRecord? FromJson(JsonObject o)
     {
-        if (Json.String(o["id"]) is not { Length: > 0 } id) return null;
+        // New files are named after the id: one that is not a UUID is replaced, and the pin stays.
+        if (Json.String(o["id"]) is not { Length: > 0 } text) return null;
+        string id = Guid.TryParse(text, out var uuid) ? uuid.ToString("D").ToUpperInvariant() : NewId();
         // A file name inside the pins folder, never a path leading out of it or a Windows device.
         if (Json.String(o["imageFile"]) is not { } image || !IsSafeFileName(image)) return null;
         if (Json.Pair(o["origin"]) is not { } origin || Json.Pair(o["baseSize"]) is not { } size) return null;

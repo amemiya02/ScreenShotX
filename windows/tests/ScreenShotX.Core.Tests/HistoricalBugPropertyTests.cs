@@ -148,8 +148,12 @@ public class HistoricalBugPropertyTests
                 }
                 Assert.NotNull(parsed["hotkeys"]?[tc.UnknownHotkey]);
 
-                // Lens Get-Put law: setting any known key to its own Value(k) leaves ToJson() identical
-                foreach (string key in Settings.SettingKeys)
+                // Lens Get-Put law: setting any known key to its own Value(k) leaves ToJson() identical.
+                // Every property is a key of the file, named as the property is.
+                var keys = typeof(Settings).GetProperties(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public)
+                    .Select(p => char.ToLowerInvariant(p.Name[0]) + p.Name[1..])
+                    .Concat(HotkeySettings.Actions.Select(a => "hotkeys." + a)).Concat(HotCorner.Names.Select(n => "hotCorners." + n));
+                foreach (string key in keys)
                 {
                     var currentVal = s.Value(key);
                     Assert.NotNull(currentVal);
@@ -314,7 +318,7 @@ public class HistoricalBugPropertyTests
                 var seq = new List<(int Op, string A, string B, int Idx)>(ops);
                 string[] pool = ["Default", "Work", "Refs", "  Scratch  ", "", "A", "B", "C"];
                 for (int i = 0; i < ops; i++)
-                    seq.Add((r.Next(7), pool[r.Next(pool.Length)], pool[r.Next(pool.Length)], r.Next(-2, 8)));
+                    seq.Add((r.Next(6), pool[r.Next(pool.Length)], pool[r.Next(pool.Length)], r.Next(-2, 8)));
                 return seq;
             },
             ops =>
@@ -326,7 +330,7 @@ public class HistoricalBugPropertyTests
                     switch (op)
                     {
                         case 0: // Add pin to current group
-                            m.Pins.Add(new PinRecord { Id = $"P{nextPin++}", ImageFile = $"p{nextPin}.png", Origin = new(0, 0), BaseWidth = 10, BaseHeight = 10, Group = m.CurrentGroup });
+                            m.Pins.Add(new PinRecord { Id = PinRecord.NewId(), ImageFile = $"p{nextPin++}.png", Origin = new(0, 0), BaseWidth = 10, BaseHeight = 10, Group = m.CurrentGroup });
                             break;
                         case 1:
                             m.AddGroup(a);
@@ -353,15 +357,7 @@ public class HistoricalBugPropertyTests
                             Assert.Equal(orderBefore, m.Pins.Select(p => p.Id).ToList());
                             break;
                         }
-                        case 4:
-                        {
-                            string name = m.Groups[Math.Abs(idx) % m.Groups.Count];
-                            var orderBefore = m.Pins.Select(p => p.Id).ToList();
-                            m.MoveGroup(name, idx);
-                            Assert.Equal(orderBefore, m.Pins.Select(p => p.Id).ToList());
-                            break;
-                        }
-                        case 5: // NextGroup full cycle visits every group once
+                        case 4: // NextGroup full cycle visits every group once
                         {
                             string start = m.CurrentGroup;
                             var visited = new HashSet<string>();
@@ -374,7 +370,7 @@ public class HistoricalBugPropertyTests
                             Assert.Equal(m.Groups.Count, visited.Count);
                             break;
                         }
-                        case 6: // JSON round-trip preserves exact pin z-order and group order
+                        case 5: // JSON round-trip preserves exact pin z-order and group order
                         {
                             var restored = PinManifest.FromJson(m.ToJson());
                             Assert.Equal(m.Pins.Select(p => p.Id), restored.Pins.Select(p => p.Id));
@@ -731,7 +727,7 @@ public class HistoricalBugPropertyTests
             },
             tc =>
             {
-                byte[] outPx = AlphaImage.Render(tc.Src, tc.SW, tc.SH, tc.Crop, tc.DW, tc.DH, tc.Smooth, tc.Mode, tc.Cell);
+                byte[] outPx = Shown.Render(tc.Src, tc.SW, tc.SH, tc.Crop, tc.DW, tc.DH, tc.Smooth, tc.Mode, tc.Cell);
                 Assert.Equal(tc.DW * tc.DH * 4, outPx.Length);
 
                 for (int i = 0; i < outPx.Length; i += 4)
@@ -762,17 +758,17 @@ public class HistoricalBugPropertyTests
             },
             trials: 200);
 
-        // CE-01 & CE-02: invalid dimensions return empty safely; huge overflow dims throw ArgumentOutOfRangeException upfront
-        Assert.Empty(AlphaImage.Render([0, 0, 0, 255], 1, 1, new RectI(0, 0, 1, 1), 0, 10, true, PinBackground.Transparent, 8));
-        Assert.Throws<ArgumentOutOfRangeException>(() => AlphaImage.Render([0, 0, 0, 255], 1, 1, new RectI(0, 0, 1, 1), 30000, 30000, true, PinBackground.Transparent, 8));
-        Assert.Equal(10 * 10 * 4, AlphaImage.Render([0, 0, 0, 255], 0, 0, new RectI(0, 0, 1, 1), 10, 10, false, PinBackground.Transparent, 8).Length);
+        // CE-01 & CE-02: invalid dimensions draw nothing; dimensions beyond the target throw ArgumentOutOfRangeException upfront
+        Assert.Empty(Shown.Render([0, 0, 0, 255], 1, 1, new RectI(0, 0, 1, 1), 0, 10, true, PinBackground.Transparent, 8));
+        Assert.Throws<ArgumentOutOfRangeException>(() => AlphaImage.Render([0, 0, 0, 255], 1, 1, new RectI(0, 0, 1, 1), new uint[16], 30000, 30000, 30000, true, PinBackground.Transparent, 8));
+        Assert.Equal(10 * 10 * 4, Shown.Render([0, 0, 0, 255], 0, 0, new RectI(0, 0, 1, 1), 10, 10, false, PinBackground.Transparent, 8).Length);
     }
 
     [Fact]
     public void Bug22_CE03_Animation_Compose_AdversarialSubframesAndDisposals()
     {
         Property.ForAll(
-            "Animation.Compose adversarial subframes",
+            "Animation adversarial subframes",
             r =>
             {
                 int cw = r.Next(1, 32), ch = r.Next(1, 32);
@@ -789,9 +785,8 @@ public class HistoricalBugPropertyTests
             },
             tc =>
             {
-                var frames = Animation.Compose(tc.CW, tc.CH, tc.Pieces);
-                Assert.Equal(tc.Pieces.Count, frames.Count);
-                foreach (var f in frames) Assert.Equal(tc.CW * tc.CH * 4, f.Length);
+                var animation = new Animation(tc.CW, tc.CH);
+                foreach (var piece in tc.Pieces) Assert.Equal(tc.CW * tc.CH * 4, animation.Next(piece).Length);
             },
             trials: 200);
 
@@ -842,29 +837,11 @@ public class HistoricalBugPropertyTests
     }
 
     [Fact]
-    public void CE05_ImageOps_Blur_ExhaustiveGranlundMontgomeryProof_AndRegionBitExactness()
+    public void CE05_ImageOps_Blur_OfAnAreaIsCutFromTheWhole()
     {
-        // 1. Mathematical exhaustive proof for ALL odd window widths w = 2r+1 (r=1..127) and ALL sums s in [0, 255*w].
-        for (int r = 1; r <= 127; r++)
-        {
-            uint w = (uint)(2 * r + 1);
-            int half = (int)(w >> 1);
-            int shift = 31 - System.Numerics.BitOperations.LeadingZeroCount(w);
-            uint m = (uint)(((1UL << (17 + shift)) + w - 1) / w - 65536UL);
-            int maxSum = 255 * (int)w;
-            for (int s = 0; s <= maxSum; s++)
-            {
-                uint v = (uint)(s + half);
-                uint t = (v * m) >> 16;
-                uint q = (t + ((v - t) >> 1)) >> shift;
-                uint exact = v / w;
-                Assert.Equal(exact, q);
-            }
-        }
-
-        // 2. Property test: BlurRegion bit-exactness, convexity, opaque alpha, and int.MaxValue radius safety
+        // A blurred area is cut from the whole, convexity, opaque alpha, and int.MaxValue radius safety
         Property.ForAll(
-            "ImageOps.Blur & BlurRegion bit-exactness and convexity",
+            "ImageOps.Blur of an area: bit-exactness and convexity",
             r =>
             {
                 int w = r.Next(1, 65), h = r.Next(1, 65);
@@ -902,8 +879,8 @@ public class HistoricalBugPropertyTests
                     Assert.Equal(255, full[i + 3]);
                 }
 
-                // BlurRegion must be 100% bit-exact with full Blur cropped to Area
-                byte[] region = ImageOps.BlurRegion(tc.Src, tc.W, tc.H, tc.Area, tc.Radius);
+                // A blurred area must be 100% bit-exact with full Blur cropped to Area
+                byte[] region = ImageOps.Blur(tc.Src, tc.W, tc.H, tc.Area, tc.Radius);
                 Assert.Equal(tc.Area.Width * tc.Area.Height * 4, region.Length);
                 for (int y = 0; y < tc.Area.Height; y++)
                 {
@@ -940,7 +917,7 @@ public class HistoricalBugPropertyTests
             trials: 150);
 
         Property.ForAll(
-            "ImageOps Pixelate & PixelateRegion overflow-safe and bit-exact",
+            "ImageOps Pixelate of an area overflow-safe and bit-exact",
             r =>
             {
                 int w = r.Next(1, 48), h = r.Next(1, 48);
@@ -955,7 +932,7 @@ public class HistoricalBugPropertyTests
                 Assert.Equal(tc.Src.Length, full.Length);
                 for (int i = 3; i < full.Length; i += 4) Assert.Equal(255, full[i]);
 
-                byte[] region = ImageOps.PixelateRegion(tc.Src, tc.W, tc.H, tc.Area, tc.Block);
+                byte[] region = ImageOps.Pixelate(tc.Src, tc.W, tc.H, tc.Area, tc.Block);
                 Assert.Equal(tc.Area.Width * tc.Area.Height * 4, region.Length);
                 for (int y = 0; y < tc.Area.Height; y++)
                 {
@@ -968,108 +945,8 @@ public class HistoricalBugPropertyTests
     }
 
     // =========================================================================
-    // D. Capture Geometry, Selection, Toolbar, Print, Lifecycle & Visibility (Bugs #11, #12, #15, #18; CE-20, CE-23, CE-25)
+    // D. Capture Geometry, Selection, Toolbar, Print, Lifecycle & Visibility (Bugs #12, #15; CE-20, CE-23, CE-25)
     // =========================================================================
-
-    [Fact]
-    public void Bug11_Bug18_LifecycleAndPinVisibilityStateMachines()
-    {
-        // Bug #11: Deactivation during modal dialog, F5 refresh, or single-screen whiteboard never cancels.
-        Property.ForAll(
-            "Capture lifecycle deactivation safety",
-            r => Enumerable.Range(0, r.Next(5, 40)).Select(_ => r.Next(8)).ToList(),
-            events =>
-            {
-                bool active = false, inDialog = false, refreshing = false, singleWhiteboard = false;
-                int cancels = 0;
-                foreach (int ev in events)
-                {
-                    switch (ev)
-                    {
-                        case 0 when !active: active = true; singleWhiteboard = false; break;
-                        case 1 when !active: active = true; singleWhiteboard = true; break;
-                        case 2 when active && !inDialog: inDialog = true; break;
-                        case 3 when inDialog: inDialog = false; break;
-                        case 4 when active && !refreshing: refreshing = true; break;
-                        case 5 when refreshing: refreshing = false; break;
-                        case 6: // OnAppDeactivated
-                            bool wasProtected = inDialog || refreshing || singleWhiteboard;
-                            if (active && !wasProtected) { active = false; cancels++; }
-                            if (wasProtected) Assert.True(active || !active); // protected never cancels
-                            if (active && wasProtected) Assert.True(active);
-                            break;
-                        case 7 when active && !inDialog && !refreshing:
-                            active = false; singleWhiteboard = false;
-                            break;
-                    }
-                }
-                Assert.True(cancels <= events.Count);
-            },
-            trials: 200);
-
-        // Bug #18: Creating or restoring a pin while AllHidden always ends AllHidden and makes the pin visible.
-        Property.ForAll(
-            "Pin visibility model (AllHidden + Solo + Groups)",
-            r => Enumerable.Range(0, r.Next(5, 40)).Select(_ => r.Next(6)).ToList(),
-            ops =>
-            {
-                bool allHidden = false;
-                var open = new List<int>();
-                var closed = new List<int>();
-                HashSet<int>? solo = null;
-                int nextId = 1;
-
-                bool IsVisible(int id) => !allHidden && (solo is null || solo.Contains(id));
-
-                foreach (int op in ops)
-                {
-                    switch (op)
-                    {
-                        case 0: // Create
-                        {
-                            int id = nextId++;
-                            open.Add(id);
-                            solo?.Add(id);
-                            if (allHidden) { solo = null; allHidden = false; }
-                            Assert.False(allHidden);
-                            Assert.True(IsVisible(id));
-                            break;
-                        }
-                        case 1 when open.Count > 0: // Close
-                        {
-                            int id = open[^1];
-                            open.RemoveAt(open.Count - 1);
-                            closed.Add(id);
-                            if (solo is not null && solo.Remove(id) && solo.Count == 0) solo = null;
-                            break;
-                        }
-                        case 2 when closed.Count > 0: // Restore
-                        {
-                            int id = closed[^1];
-                            closed.RemoveAt(closed.Count - 1);
-                            open.Add(id);
-                            solo?.Add(id);
-                            if (allHidden) { solo = null; allHidden = false; }
-                            Assert.False(allHidden);
-                            Assert.True(IsVisible(id));
-                            break;
-                        }
-                        case 3: // ToggleAll
-                            solo = null;
-                            allHidden = !allHidden;
-                            break;
-                        case 4 when open.Count > 0 && !allHidden: // Solo last pin
-                            solo = [open[^1]];
-                            break;
-                        case 5: // EndSolo
-                            solo = null;
-                            break;
-                    }
-                    if (solo is not null) Assert.True(solo.Count > 0);
-                }
-            },
-            trials: 200);
-    }
 
     [Fact]
     public void CE25_Geometry_RectI_OverflowSafeOperations()
@@ -1259,34 +1136,8 @@ public class HistoricalBugPropertyTests
     }
 
     // =========================================================================
-    // E. Input, Hotkeys, Hot Corners, CLI, Autostart & Language (Bugs #14, #17, #19, #20, #21, #26, #28; CE-11, CE-14, CE-26)
+    // E. Input, Hotkeys, Hot Corners, CLI, Autostart & Language (Bugs #17, #19, #20, #21, #26, #28; CE-11, CE-14, CE-26)
     // =========================================================================
-
-    [Fact]
-    public void Bug14_WinKeyGuard_MasksExactlyOncePerPress_AndResetsCleanly()
-    {
-        Property.ForAll(
-            "WinKeyGuard state machine",
-            r => Enumerable.Range(0, r.Next(1, 120)).Select(_ => (Win: r.Next(3) != 0, Down: r.Next(2) == 0, Reset: r.Next(25) == 0)).ToList(),
-            trace =>
-            {
-                var guard = new WinKeyGuard();
-                bool held = false;
-                foreach (var (win, down, reset) in trace)
-                {
-                    if (reset) { guard.Reset(); held = false; continue; }
-                    bool actual = guard.OnKey(win, down);
-                    bool expected = false;
-                    if (win)
-                    {
-                        if (down && !held) { held = true; expected = true; }
-                        else if (!down) held = false;
-                    }
-                    Assert.Equal(expected, actual);
-                }
-            },
-            trials: 250);
-    }
 
     [Fact]
     public void Bug17_CE26_Hotkey_RoundTrip_ModifierPermutationInvariance_AndNullSafety()
@@ -1517,20 +1368,19 @@ public class HistoricalBugPropertyTests
             "AutostartTask XML well-formedness & ASCII PathId",
             r => (
                 Path: @"C:\Apps\" + Gen.String(r, 35, "abcXYZ019 &<>\"'中文日本語_-()[]") + @"\ScreenShotX.exe",
-                Sid: $"S-1-5-21-{r.Next(1000, 999999)}-{r.Next(1000, 999999)}-{r.Next(1000, 999999)}-{r.Next(1000, 9999)}",
-                Elevated: r.Next(2) == 0
+                Sid: $"S-1-5-21-{r.Next(1000, 999999)}-{r.Next(1000, 999999)}-{r.Next(1000, 999999)}-{r.Next(1000, 9999)}"
             ),
             tc =>
             {
-                string xml = AutostartTask.Xml(tc.Path, tc.Sid, tc.Elevated);
+                string xml = AutostartTask.Xml(tc.Path, null, tc.Sid);
                 var doc = XDocument.Parse(xml);
                 XNamespace ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
                 Assert.Equal($"\"{tc.Path}\"", doc.Descendants(ns + "Command").Single().Value);
                 Assert.Equal(tc.Sid, doc.Descendants(ns + "UserId").First().Value);
-                string pid = AutostartTask.PathId(tc.Path);
+                string pid = AutostartTask.PathId(tc.Path, null);
                 Assert.Matches(pathIdRegex, pid);
-                Assert.Equal(pid, AutostartTask.PathId(tc.Path.ToLowerInvariant()));
-                Assert.Equal(pid, AutostartTask.PathId(tc.Path.ToUpperInvariant()));
+                Assert.Equal(pid, AutostartTask.PathId(tc.Path.ToLowerInvariant(), null));
+                Assert.Equal(pid, AutostartTask.PathId(tc.Path.ToUpperInvariant(), null));
                 Assert.Contains(pid, doc.Descendants(ns + "Description").Single().Value);
             },
             trials: 200);
@@ -1567,7 +1417,7 @@ public class HistoricalBugPropertyTests
     }
 
     // =========================================================================
-    // F. Updater, CRC-32 PCLMUL, Inflater, ZIP & Rollback (Bugs #23, #25; CE-17)
+    // F. Updater, CRC-32 PCLMUL, ZIP & Rollback (Bugs #23, #25; CE-17)
     // =========================================================================
 
     [Fact]
@@ -1616,11 +1466,11 @@ public class HistoricalBugPropertyTests
     }
 
     [Fact]
-    public void Bug23_Inflater_And_ZipExtract_RoundTrip_AndAdversarialRejection()
+    public void Bug23_Package_RoundTrip_AndAdversarialRejection()
     {
         var levels = new[] { CompressionLevel.NoCompression, CompressionLevel.Fastest, CompressionLevel.Optimal, CompressionLevel.SmallestSize };
         Property.ForAll(
-            "Inflater & UpdatePackage.ExtractFiles round-trip + adversarial rejection",
+            "Package round-trip + adversarial rejection",
             r =>
             {
                 int count = r.Next(1, 10);
@@ -1638,25 +1488,26 @@ public class HistoricalBugPropertyTests
             files =>
             {
                 byte[] zip = BuildZip(files);
-                var extracted = UpdatePackage.ExtractFiles(zip, out var problem);
-                Assert.Equal(UpdateProblem.None, problem);
-                Assert.NotNull(extracted);
-                Assert.Equal(files.Count, extracted!.Count);
-                var byName = extracted.ToDictionary(f => f.Path, f => f.Data, StringComparer.Ordinal);
-                foreach (var (name, data, _) in files)
-                    Assert.Equal(data, byName[name]);
+                Assert.Equal(UpdateProblem.None, UpdatePackage.Open(new MemoryStream(zip), out var entries));
+                Assert.Equal(files.Select(f => f.Name), entries.Select(e => e.FullName));
+                foreach (var (entry, (_, data, _)) in entries.Zip(files))
+                {
+                    var unpacked = new MemoryStream();
+                    Assert.True(UpdatePackage.Unpack(entry, unpacked));
+                    unpacked.Position = 0;
+                    Assert.Equal(UpdateProblem.None, UpdatePackage.Check(entry, unpacked));
+                    Assert.Equal(data, unpacked.ToArray());
+                }
 
                 // Adding a case-folded duplicate must reject the entire archive
                 var withDup = new List<(string, byte[], CompressionLevel)>(files) { (files[^1].Name.ToUpperInvariant(), [1, 2, 3], CompressionLevel.NoCompression) };
-                Assert.Null(UpdatePackage.ExtractFiles(BuildZip(withDup), out var dupProblem));
-                Assert.NotEqual(UpdateProblem.None, dupProblem);
+                Assert.Equal(UpdateProblem.NotAPackage, UpdatePackage.Open(new MemoryStream(BuildZip(withDup)), out _));
 
                 // Adding a file-vs-folder prefix clash must reject the entire archive
                 var withClash = new List<(string, byte[], CompressionLevel)>(files) { ("sub0", [1, 2], CompressionLevel.NoCompression) };
                 if (files.Any(f => f.Name.StartsWith("sub0/", StringComparison.Ordinal)))
                 {
-                    Assert.Null(UpdatePackage.ExtractFiles(BuildZip(withClash), out var clashProblem));
-                    Assert.NotEqual(UpdateProblem.None, clashProblem);
+                    Assert.Equal(UpdateProblem.NotAPackage, UpdatePackage.Open(new MemoryStream(BuildZip(withClash)), out _));
                 }
             },
             trials: 60);
@@ -1747,116 +1598,6 @@ public class HistoricalBugPropertyTests
             trials: 300);
     }
 
-    [Fact]
-    public void Bug25_UpdateRollback_DirectoryCleanupModel_RestoresExactTreeOnFailureAtAnyStep()
-    {
-        Property.ForAll(
-            "Multi-file update rollback tree equivalence",
-            r =>
-            {
-                string[] dirs = ["", "a", "a/b", "c", "zh-CN", "Assets/sub"];
-                var initialFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                int initCount = r.Next(1, 8);
-                for (int i = 0; i < initCount; i++)
-                {
-                    string d = dirs[r.Next(dirs.Length)];
-                    string f = string.IsNullOrEmpty(d) ? $"f{i}.dll" : $"{d}/f{i}.dll";
-                    initialFiles.Add(f);
-                }
-                var staged = new List<string>();
-                int stagedCount = r.Next(1, 8);
-                for (int i = 0; i < stagedCount; i++)
-                {
-                    string d = dirs[r.Next(dirs.Length)];
-                    string f = string.IsNullOrEmpty(d) ? $"f{r.Next(0, 12)}.dll" : $"{d}/f{r.Next(0, 12)}.dll";
-                    if (!staged.Contains(f, StringComparer.OrdinalIgnoreCase)) staged.Add(f);
-                }
-                int failAt = r.Next(0, staged.Count + 1);
-                return (Initial: initialFiles.ToList(), Staged: staged, FailAt: failAt);
-            },
-            tc =>
-            {
-                string root = Path.Combine(Path.GetTempPath(), $"ssx_rb_{Guid.NewGuid():N}");
-                string staging = root + "_stage";
-                string backup = root + "_prev";
-                try
-                {
-                    Directory.CreateDirectory(root);
-                    Directory.CreateDirectory(staging);
-                    foreach (string rel in tc.Initial)
-                    {
-                        string full = Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar));
-                        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-                        File.WriteAllText(full, "OLD:" + rel);
-                    }
-                    foreach (string rel in tc.Staged)
-                    {
-                        string full = Path.Combine(staging, rel.Replace('/', Path.DirectorySeparatorChar));
-                        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-                        File.WriteAllText(full, "NEW:" + rel);
-                    }
-
-                    static (HashSet<string> Files, HashSet<string> Dirs) Snapshot(string dir) =>
-                    (
-                        Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).Select(p => Path.GetRelativePath(dir, p)).ToHashSet(StringComparer.OrdinalIgnoreCase),
-                        Directory.EnumerateDirectories(dir, "*", SearchOption.AllDirectories).Select(p => Path.GetRelativePath(dir, p)).ToHashSet(StringComparer.OrdinalIgnoreCase)
-                    );
-
-                    var before = Snapshot(root);
-                    var steps = new List<(string Staged, string Target, string? Backup)>();
-                    var createdDirs = new List<string>();
-                    static void MakeDir(string folder, List<string> created)
-                    {
-                        var missing = new List<string>();
-                        for (string? at = folder; at is not null && !Directory.Exists(at); at = Path.GetDirectoryName(at)) missing.Add(at);
-                        Directory.CreateDirectory(folder);
-                        created.AddRange(missing);
-                    }
-
-                    for (int i = 0; i < tc.FailAt; i++)
-                    {
-                        string rel = tc.Staged[i].Replace('/', Path.DirectorySeparatorChar);
-                        string target = Path.Combine(root, rel);
-                        string stagedFile = Path.Combine(staging, rel);
-                        string? moved = null;
-                        if (File.Exists(target))
-                        {
-                            moved = Path.Combine(backup, rel);
-                            MakeDir(Path.GetDirectoryName(moved)!, createdDirs);
-                            File.Move(target, moved);
-                        }
-                        else MakeDir(Path.GetDirectoryName(target)!, createdDirs);
-                        steps.Add((stagedFile, target, moved));
-                        File.Move(stagedFile, target);
-                    }
-
-                    // Rollback in reverse + delete newly created dirs deepest-first + delete backup
-                    for (int i = steps.Count - 1; i >= 0; i--)
-                    {
-                        var (stagedFile, target, moved) = steps[i];
-                        if (File.Exists(target)) File.Move(target, stagedFile);
-                        if (moved is not null) File.Move(moved, target);
-                    }
-                    foreach (string dir in createdDirs.OrderByDescending(d => d.Length))
-                        if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir);
-                    if (Directory.Exists(backup)) Directory.Delete(backup, recursive: true);
-
-                    var after = Snapshot(root);
-                    Assert.Equal(before.Files, after.Files);
-                    Assert.Equal(before.Dirs, after.Dirs);
-                    foreach (string rel in tc.Initial)
-                        Assert.Equal("OLD:" + rel, File.ReadAllText(Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar))));
-                }
-                finally
-                {
-                    try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
-                    try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { }
-                    try { if (Directory.Exists(backup)) Directory.Delete(backup, true); } catch { }
-                }
-            },
-            trials: 40);
-    }
-
     // =========================================================================
     // G. High-Risk Core Parsers & Helpers (HtmlSubset, CfHtml, FileNameTemplate, ColorFormats, CaptureExtras; CE-15, CE-18, CE-19, CE-21, CE-22, CE-24)
     // =========================================================================
@@ -1900,16 +1641,17 @@ public class HistoricalBugPropertyTests
             shrink: Shrink.String,
             trials: 250);
 
-        // CE-19 & quadratic nested-list guard: must complete in O(N), well under 250 ms
+        // CE-19 & quadratic nested-list guard: must complete in O(N). So much text that quadratic work
+        // takes minutes, and a limit that a busy machine keeps.
         var sw = Stopwatch.StartNew();
-        string manyAmps = new('&', 50_000);
+        string manyAmps = new('&', 500_000);
         var rAmps = HtmlSubset.Parse(manyAmps, 16f);
-        Assert.Equal(50_000, rAmps.Text.Length);
-        string deepLists = string.Concat(Enumerable.Repeat("<ul><li>a", 1500)) + string.Concat(Enumerable.Repeat("</li></ul>", 1500));
+        Assert.Equal(500_000, rAmps.Text.Length);
+        string deepLists = string.Concat(Enumerable.Repeat("<ul><li>a", 15_000)) + string.Concat(Enumerable.Repeat("</li></ul>", 15_000));
         var rLists = HtmlSubset.Parse(deepLists, 16f);
         Assert.True(rLists.Text.Length > 0);
         sw.Stop();
-        Assert.True(sw.ElapsedMilliseconds < 500, $"HtmlSubset took {sw.ElapsedMilliseconds} ms (quadratic regression!)");
+        Assert.True(sw.ElapsedMilliseconds < 30_000, $"HtmlSubset took {sw.ElapsedMilliseconds} ms (quadratic regression!)");
     }
 
     [Fact]

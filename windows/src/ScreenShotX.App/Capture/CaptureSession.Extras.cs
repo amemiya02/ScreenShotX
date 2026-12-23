@@ -8,10 +8,11 @@ internal sealed partial class CaptureSession
 {
     private const int ScanR = 0x13, ScanV = 0x2F, ScanGrave = 0x29, Scan1 = 0x02, ScanComma = 0x33, ScanPeriod = 0x34;
 
-    // While an earlier capture is replayed (spec 01 §1.8) the frame just grabbed waits here.
+    // While an earlier capture is replayed (spec 01 §1.8): its record, and the frame just grabbed, which waits.
+    private SnipHistory.Entry? _replayed;
     private Frame? _liveFrame;
-    // Which record is on screen: 0 is the newest, -1 the screen as it is now.
-    private int _historyIndex = -1;
+    // The selection and the annotations of the views left behind, by the number of the record; 0 is the screen as it is now.
+    private readonly Dictionary<int, (AnnotationEditor Editor, RectI? Selection)> _views = new();
 
     private RegionHistory? _regions;
     private bool _altDown;
@@ -71,8 +72,7 @@ internal sealed partial class CaptureSession
         if (RegionsFile is not { } file) return;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            File.WriteAllText(file, Regions.ToText());
+            SafeFile.WriteText(file, Regions.ToText());
         }
         catch (Exception ex)
         {
@@ -93,14 +93,13 @@ internal sealed partial class CaptureSession
     private void CopySelectionSize()
     {
         if (Model?.Selection is not { } s) return;
-        ClipboardText.Set(_windows[0].Handle, $"{s.Width} × {s.Height}");
-        Log.Info("Selection size copied");
+        if (CopyText($"{s.Width} × {s.Height}")) Log.Info("Selection size copied");
     }
 
     /// <summary>Alt held down shows the magnifier whatever the state (spec 01 §1.6).</summary>
     public void OnAltKey(bool down)
     {
-        if (!IsActive || _altDown == down || _whiteboard) return;
+        if (!IsActive || _altDown == down || IsWhiteboard) return;
         _altDown = down;
         if (down)
         {
@@ -119,70 +118,84 @@ internal sealed partial class CaptureSession
 
     /// <summary>
     /// , and . : go back and forth through earlier successful captures. Each comes back as the
-    /// frozen screen it was taken from, with its selection; past the newest one is the screen as
-    /// it is now.
+    /// frozen screen it was taken from, with its selection and annotations; past the newest one
+    /// is the screen as it is now. What was drawn on a view is still there on coming back to it.
     /// </summary>
     private void StepHistory(bool older)
     {
-        if (Frame is null || Model is not { } model || FixedRegion) return;
-        CommitText();
-        Editor?.FinishPending();
-        if (PointerShown) TogglePointer();
+        if (Frame is not { } shown || _canvas is not { FixedRegion: false } canvas || (_replayed is null && !older)) return;
+        var entry = SnipHistory.Next(_replayed, older);
+        byte[]? pixels = null;
+        // A record made with another arrangement of screens cannot stand in for this one.
+        while (entry is not null && (entry.Bounds != shown.Bounds || (pixels = SnipHistory.Load(entry)) is null)) entry = SnipHistory.Next(entry, older);
+        if (entry is null && older) return;
 
-        int index = _historyIndex;
-        while (true)
+        Frame next;
+        if (pixels is null) next = _liveFrame!;
+        else
         {
-            index += older ? 1 : -1;
-            if (index < -1 || index >= SnipHistory.Count) return;
-            if (index == -1)
-            {
-                ShowFrame(_liveFrame!, null, -1);
-                return;
-            }
-            // A record made with another arrangement of screens cannot stand in for this one.
-            var entry = SnipHistory.At(index)!;
-            if (entry.Bounds != model.Bounds || SnipHistory.Load(entry) is not { } pixels) continue;
-            var frame = Capture.Frame.Create(entry.Bounds);
-            frame.Draw(pixels, entry.Bounds);
-            ShowFrame(frame, entry.Selection, index);
-            // The annotations the capture was made with come back too and can be changed (spec 01 §1.13).
-            if (SnipHistory.LoadAnnotations(entry) is { } stored &&
-                AnnotationJson.Read(stored, new PointF2(entry.Selection.Left, entry.Selection.Top)) is { } annotations)
-                Editor!.Document.Load(annotations);
-            InvalidateAll();
-            return;
+            next = Capture.Frame.Create(shown.Bounds);
+            next.Draw(pixels, shown.Bounds);
         }
+
+        CommitText();
+        canvas.Editor.FinishPending();
+        _views[_replayed?.Number ?? 0] = (canvas.Editor, canvas.Model.Selection);
+        if (_replayed is null) _liveFrame = shown;
+        else shown.Dispose();
+        if (entry is null) _liveFrame = null;
+        Frame = next;
+        _replayed = entry;
+        if (!_views.TryGetValue(entry?.Number ?? 0, out var view))
+        {
+            // The annotations the capture was made with can be changed (spec 01 §1.13).
+            view = (NewEditor(canvas.Gesture), entry!.Selection);
+            if (SnipHistory.LoadAnnotations(entry) is { } stored && AnnotationJson.Read(stored, new PointF2(entry.Selection.Left, entry.Selection.Top)) is { } annotations)
+                view.Editor.Document.Load(annotations);
+        }
+        ShowView(canvas, view);
+        foreach (var w in _windows) w.Show(next);
     }
 
-    private void ShowFrame(Frame frame, RectI? selection, int index)
+    private void ShowView(CaptureCanvas canvas, (AnnotationEditor Editor, RectI? Selection) view)
     {
-        if (_historyIndex == -1) _liveFrame = Frame;
-        else Frame?.Dispose();
-        Frame = frame;
-        if (index == -1) _liveFrame = null;
-        _historyIndex = index;
-
-        Editor = NewEditor();
+        canvas.Cancel();
+        canvas.Editor = view.Editor;
         _toolbarHidden = false;
         _elementRect = null;
         _elementAsked = null;
-        if (selection is { } s)
-        {
-            Model!.Select(s);
-        }
+        if (view.Selection is { } s) canvas.Model.Select(s);
         else
         {
-            Model!.Clear();
+            canvas.Model.Clear();
             UpdateHover();
         }
-        foreach (var w in _windows) w.Refresh(frame);
     }
 
-    private void ForgetHistoryFrame()
+    /// <summary>
+    /// The screen is frozen again: what is shown goes on with the new picture, unless something
+    /// was drawn on the one before the replay; then that comes back.
+    /// </summary>
+    private void LeaveReplay(CaptureCanvas canvas)
+    {
+        if (_replayed is not { } record) return;
+        if (_views.Remove(0, out var live) && live.Editor.HasContent)
+        {
+            _views[record.Number] = (canvas.Editor, canvas.Model.Selection);
+            ShowView(canvas, live);
+        }
+        else _views.Remove(record.Number);
+        _liveFrame?.Dispose();
+        _liveFrame = null;
+        _replayed = null;
+    }
+
+    private void ForgetReplays()
     {
         _liveFrame?.Dispose();
         _liveFrame = null;
-        _historyIndex = -1;
+        _replayed = null;
+        _views.Clear();
     }
 
     // ---- Captured pointer ----
@@ -230,10 +243,9 @@ internal sealed partial class CaptureSession
     /// </summary>
     public void TogglePointer()
     {
-        if (Frame is not { } frame || _pointer.IsNull || FixedRegion || _historyIndex != -1) return;
+        if (Frame is not { } frame || _pointer.IsNull || FixedRegion || _replayed is not null) return;
         if (!SwapPointer(frame)) return;
-        Editor?.ForgetSources();
-        foreach (var w in _windows) w.Refresh(frame);
+        foreach (var w in _windows) w.Show(frame);
     }
 
     /// <summary>Draws the captured pointer into the frame, or restores what was under it. Returns false if nothing changed.</summary>

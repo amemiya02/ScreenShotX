@@ -99,7 +99,7 @@ public class AnnotationJsonTests
     public void Read_SkipsWhatItCannotUse_AndKeepsTheRest()
     {
         const string json = """
-            { "version": 9, "annotations": [
+            { "version": 1, "annotations": [
               { "tool": "hologram", "points": [[1, 2]], "style": {} },
               { "tool": "rectangle", "points": [[1, 2]] },
               { "tool": "pencil", "points": "none" },
@@ -119,6 +119,16 @@ public class AnnotationJsonTests
     [InlineData("[1, 2]")]
     [InlineData("{ \"version\": 1 }")]
     public void Read_ReturnsNull_ForWhatIsNotADocument(string json) => Assert.Null(AnnotationJson.Read(json, default));
+
+    [Theory]
+    [InlineData("\"version\": 1,", true)]
+    [InlineData("", true)]
+    [InlineData("\"version\": 2,", false)]
+    public void Read_SkipsADocumentOfAVersionItDoesNotKnow(string version, bool known)
+    {
+        var read = AnnotationJson.Read($$"""{ {{version}} "annotations": [ { "tool": "pencil", "points": [[1, 2]], "style": {} } ] }""", default);
+        Assert.Equal(known ? 1 : null, read?.Count);
+    }
 
     [Fact]
     public void Document_Load_GivesFreshIdsAndNothingToUndo()
@@ -381,7 +391,6 @@ public class CaptureSettingsTests
     {
         var s = new Settings();
         Assert.False(s.CrossLinesOnStart);
-        Assert.False(s.CrossLinesDisabled);
         Assert.Empty(s.RegionPresets);
         Assert.DoesNotContain("regionPresets", s.ToJson());
 
@@ -396,14 +405,13 @@ public class CaptureSettingsTests
     public void RegionPresets_AreReadLeniently()
     {
         var s = Settings.FromJson("""
-            { "crossLinesDisabled": true, "regionPresets": [
+            { "regionPresets": [
                 { "name": "HD", "width": 1280, "height": 720 },
                 { "name": "", "width": 10, "height": 10 },
                 { "name": "no size" },
                 { "name": "negative", "width": -5, "height": 10 },
                 "text", { "name": " padded ", "width": 5, "height": 6.5 }, { "name": " ok ", "width": 5, "height": 6 } ] }
             """);
-        Assert.True(s.CrossLinesDisabled);
         Assert.Equal([new RegionPreset("HD", 1280, 720), new RegionPreset("ok", 5, 6)], s.RegionPresets);
         Assert.Empty(Settings.FromJson("""{ "regionPresets": "none" }""").RegionPresets);
     }

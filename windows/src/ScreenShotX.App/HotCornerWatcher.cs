@@ -37,7 +37,8 @@ internal sealed class HotCornerWatcher
 
     /// <summary>The command to run now, if the pointer has rested in a corner long enough.</summary>
     /// <param name="pointer">Where the pointer is, or null while corners must not fire (a capture is open).</param>
-    public Command? Tick(PointI? pointer, bool buttonDown, IEnumerable<RectI> screens, long milliseconds)
+    /// <param name="buttonDown">Whether a mouse button is held; only asked while the pointer is in a corner.</param>
+    public Command? Tick(PointI? pointer, Func<bool> buttonDown, IEnumerable<RectI> screens, long milliseconds)
     {
         if (pointer is not { } p)
         {
@@ -47,7 +48,7 @@ internal sealed class HotCornerWatcher
         ScreenCorner? corner = HotCorner.At(p, screens);
         // A corner without a command is like no corner.
         if (corner is { } at && !_commands.ContainsKey(at)) corner = null;
-        return _tracker.Update(corner, buttonDown, milliseconds) is { } fired ? _commands[fired] : null;
+        return _tracker.Update(corner, corner is not null && buttonDown(), milliseconds) is { } fired ? _commands[fired] : null;
     }
 
     public static string DisplayName(ScreenCorner corner) => corner switch

@@ -84,7 +84,8 @@ public class AutoScrollTests
     {
         var program = new Program(600, 600, 100);
         var (end, looks) = Run(program, 600);
-        Assert.Equal(AutoScrollEnd.Content, end);
+        // Not "the end reached": a program may just not take the wheel.
+        Assert.Equal(AutoScrollEnd.Unmoved, end);
         Assert.InRange(looks, 1, 25);
     }
 
@@ -163,7 +164,8 @@ public class AutoScrollTests
                 var program = new Program(content, c.View, c.PerNotch, c.Glide, c.Whole);
                 var (end, _) = Run(program, c.View);
                 Assert.NotEqual(AutoScrollEnd.None, end);
-                if (end == AutoScrollEnd.Content) Assert.Equal(content, program.Covered);
+                Assert.Equal(end == AutoScrollEnd.Unmoved, content == c.View);
+                if (end is AutoScrollEnd.Content or AutoScrollEnd.Unmoved) Assert.Equal(content, program.Covered);
                 // Giving up is for programs whose notch is longer than the region can follow.
                 else Assert.True(c.Whole && c.PerNotch > c.View * 0.85 || c.PerNotch / 4.0 > c.View * 0.85, $"gave up at {c}");
             },

@@ -44,6 +44,14 @@ internal static unsafe class Monitors
         return monitors.FirstOrDefault(m => m.Bounds.Contains(target), monitors[0]);
     }
 
+    /// <summary>The part of a monitor the taskbar leaves free, as it is now. Not in <see cref="MonitorInfo"/>: a taskbar that moves does not make it another monitor.</summary>
+    public static RectI WorkArea(MonitorInfo monitor)
+    {
+        var info = new MONITORINFO { cbSize = (uint)sizeof(MONITORINFO) };
+        if (!PInvoke.GetMonitorInfo((HMONITOR)monitor.Handle, ref info)) return monitor.Bounds;
+        return RectI.FromEdges(info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom);
+    }
+
     /// <summary>The primary monitor from a list, falling back safely when empty.</summary>
     public static MonitorInfo Primary(IReadOnlyList<MonitorInfo> monitors) =>
         monitors.Count == 0 ? Fallback : monitors.FirstOrDefault(m => m.IsPrimary, monitors[0]);

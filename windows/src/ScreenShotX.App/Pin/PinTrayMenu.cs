@@ -1,17 +1,14 @@
 namespace ScreenShotX.App.Pin;
 
 /// <summary>
-/// The pin entries of the tray menu: the groups, switching between them, and bringing back
-/// pins that are off every screen (spec 03 §3.3, §3.5). The app's menu calls <see cref="Append"/>
-/// while it is built and <see cref="Handle"/> with the entry that was chosen.
+/// The pin entries of the tray menu: the groups, and bringing back pins that are out of reach
+/// (spec 03 §3.3, §3.5). The app's menu calls <see cref="Append"/> while it is built and
+/// <see cref="Handle"/> with the entry that was chosen.
 /// </summary>
 internal static unsafe class PinTrayMenu
 {
     // Kept clear of the app's own menu ids.
-    private const int NextGroup = 5000, RestorePins = 5001, NewGroup = 5002, RenameGroup = 5003, CloseGroup = 5004, ClearGroup = 5005,
-        PreviousGroup = 5006, ManageGroups = 5007, EndSolo = 5008, ClickThroughOff = 5009;
-    // Each group has a submenu of its own: switch to it, rename it, close it.
-    public const int GroupFirst = 5100, GroupLast = 5999, GroupSwitch = 0, GroupRename = 1, GroupClose = 2, PerGroup = 3;
+    public const int RestorePins = 5001, NewGroup = 5002, RenameGroup = 5003, CloseGroup = 5004, ClearGroup = 5005, EndSolo = 5006, ClickThroughOff = 5007, GroupFirst = 5100;
     private static string[] _shown = [];
 
     /// <summary>Adds the pin entries to the tray menu.</summary>
@@ -20,86 +17,51 @@ internal static unsafe class PinTrayMenu
     {
         var groups = PInvoke.CreatePopupMenu();
         _shown = [.. PinWindow.GroupNames];
-        for (int i = 0; i < _shown.Length && GroupFirst + (i + 1) * PerGroup - 1 <= GroupLast; i++)
+        for (int i = 0; i < _shown.Length; i++)
         {
-            bool current = _shown[i] == PinWindow.CurrentGroup;
-            int first = GroupFirst + i * PerGroup;
-            var one = PInvoke.CreatePopupMenu();
-            PInvoke.AppendMenu(one, MENU_ITEM_FLAGS.MF_STRING | (current ? MENU_ITEM_FLAGS.MF_GRAYED : 0), (nuint)(first + GroupSwitch), Strings.MenuGroupSwitch);
-            PInvoke.AppendMenu(one, MENU_ITEM_FLAGS.MF_STRING, (nuint)(first + GroupRename), Strings.MenuGroupRename);
-            PInvoke.AppendMenu(one, MENU_ITEM_FLAGS.MF_STRING | (_shown.Length > 1 ? 0 : MENU_ITEM_FLAGS.MF_GRAYED), (nuint)(first + GroupClose), Strings.MenuGroupClose);
-            PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_POPUP | (current ? MENU_ITEM_FLAGS.MF_CHECKED : 0), (nuint)one.Value, PinWindow.GroupLabel(_shown[i]));
+            // The key that goes on to the next group is shown where it would lead.
+            bool next = nextGroupKey is not null && _shown.Length > 1 && _shown[i] == PinStore.State.NextGroup;
+            Add(groups, GroupFirst + i, PinWindow.GroupLabel(_shown[i]) + (next ? "\t" + nextGroupKey : ""), check: _shown[i] == PinWindow.CurrentGroup);
         }
         PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
-        PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_STRING | (_shown.Length > 1 ? 0 : MENU_ITEM_FLAGS.MF_GRAYED), NextGroup,
-            nextGroupKey is null ? Strings.MenuNextGroup : Strings.MenuNextGroup + (char)9 + nextGroupKey);
-        PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_STRING | (PinWindow.PreviousGroup is null ? MENU_ITEM_FLAGS.MF_GRAYED : 0), PreviousGroup, Strings.MenuPreviousGroup);
-        PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_STRING, ManageGroups, Strings.MenuManageGroups);
-        PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
-        PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_STRING, NewGroup, Strings.MenuNewGroup);
-        PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_STRING, RenameGroup, Strings.MenuRenameGroup);
-        PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_STRING | (_shown.Length > 1 ? 0 : MENU_ITEM_FLAGS.MF_GRAYED), CloseGroup, Strings.MenuCloseGroup);
-        PInvoke.AppendMenu(groups, MENU_ITEM_FLAGS.MF_STRING | (PinWindow.All.Count > 0 ? 0 : MENU_ITEM_FLAGS.MF_GRAYED), ClearGroup, Strings.MenuClearGroup);
+        Add(groups, NewGroup, Strings.MenuNewGroup);
+        Add(groups, RenameGroup, Strings.MenuRenameGroup);
+        Add(groups, ClearGroup, Strings.MenuClearGroup, enabled: PinWindow.CountToLose(PinWindow.CurrentGroup) > 0);
+        Add(groups, CloseGroup, Strings.MenuCloseGroup, enabled: _shown.Length > 1);
 
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_POPUP, (nuint)groups.Value, Strings.MenuGroups);
-        PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, RestorePins, Strings.MenuRestorePins);
-        // Two ways back that are only offered while there is something to come back from.
-        if (PinWindow.SoloActive) PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, EndSolo, Strings.MenuEndSolo);
-        if (PinWindow.AnyClickThrough) PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, ClickThroughOff, Strings.MenuClickThroughOff);
+        // Ways back, offered only while there is something to come back from.
+        if (PinWindow.AnyOffScreen) Add(menu, RestorePins, Strings.MenuRestorePins);
+        if (PinWindow.SoloActive) Add(menu, EndSolo, Strings.MenuEndSolo);
+        if (PinWindow.AnyClickThrough) Add(menu, ClickThroughOff, Strings.MenuClickThroughOff);
     }
 
-    /// <summary>The menu entry of one group's submenu: <see cref="GroupSwitch"/>, <see cref="GroupRename"/> or <see cref="GroupClose"/>.</summary>
-    public static int GroupEntry(int groupIndex, int action) => GroupFirst + groupIndex * PerGroup + action;
+    private static void Add(HMENU menu, int id, string text, bool check = false, bool enabled = true) =>
+        PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING | (check ? MENU_ITEM_FLAGS.MF_CHECKED : 0) | (enabled ? 0 : MENU_ITEM_FLAGS.MF_GRAYED), (nuint)id, text);
 
     /// <summary>Carries out a chosen entry. Returns false if the entry is not one of the pin entries.</summary>
     public static bool Handle(int chosen)
     {
         switch (chosen)
         {
-            case NextGroup:
-                PinWindow.SwitchToNextGroup();
-                return true;
-            case RestorePins:
-                RestoreOffScreen();
-                return true;
-            case NewGroup:
-                AskNewGroup(switchTo: true);
-                return true;
-            case RenameGroup:
-                AskRename(PinWindow.CurrentGroup);
-                return true;
-            case CloseGroup:
-                AskClose(PinWindow.CurrentGroup);
-                return true;
+            case RestorePins: RestoreOffScreen(); break;
+            case NewGroup: AskNewGroup(name => PinWindow.CreateGroup(name)); break;
+            case RenameGroup: AskRename(PinWindow.CurrentGroup); break;
+            case CloseGroup: AskClose(PinWindow.CurrentGroup); break;
             case ClearGroup:
-                int count = PinWindow.All.Count;
-                if (count > 0 && Confirm(string.Format(Strings.ConfirmClearGroup, count))) PinWindow.ClearCurrentGroup();
-                return true;
-            case PreviousGroup:
-                PinWindow.SwitchToPreviousGroup();
-                return true;
-            case ManageGroups:
-                GroupManagerWindow.Open();
-                return true;
-            case EndSolo:
-                PinWindow.EndSolo();
-                return true;
-            case ClickThroughOff:
-                PinWindow.ClickThroughOffAll();
-                return true;
-            case >= GroupFirst and <= GroupLast when (chosen - GroupFirst) / PerGroup < _shown.Length:
-                string group = _shown[(chosen - GroupFirst) / PerGroup];
+                int count = PinWindow.CountToLose(PinWindow.CurrentGroup);
+                if (count > 0 && PinWindow.Ask(string.Format(Strings.ConfirmClearGroup, count))) PinWindow.ClearCurrentGroup();
+                break;
+            case EndSolo: PinWindow.EndSolo(); break;
+            case ClickThroughOff: PinWindow.ClickThroughOffAll(); break;
+            case >= GroupFirst when chosen - GroupFirst < _shown.Length:
                 // The menu was built a moment ago; the group may be gone since.
-                if (!PinWindow.GroupNames.Contains(group)) return true;
-                switch ((chosen - GroupFirst) % PerGroup)
-                {
-                    case GroupSwitch: PinWindow.SwitchGroup(group); break;
-                    case GroupRename: AskRename(group); break;
-                    case GroupClose: AskClose(group); break;
-                }
-                return true;
+                string group = _shown[chosen - GroupFirst];
+                if (PinWindow.GroupNames.Contains(group)) PinWindow.SwitchGroup(group);
+                break;
+            default: return false;
         }
-        return false;
+        return true;
     }
 
     /// <summary>"Restore off-screen pins", with a line saying what happened.</summary>
@@ -109,56 +71,19 @@ internal static unsafe class PinTrayMenu
         PinHint.Show(moved > 0 ? string.Format(Strings.HintRestored, moved) : Strings.HintNothingOffScreen);
     }
 
-    /// <summary>Asks for a name and creates the group. Returns the group's name, or null if none was created.</summary>
-    public static string? AskNewGroup(bool switchTo)
-    {
-        if (NameDialog.Ask(Strings.GroupNewTitle, Strings.GroupNameLabel) is not { } name) return null;
-        name = PinManifest.NormalizeGroupName(name);
-        if (PinWindow.GroupNames.Contains(name))
-        {
-            Tell(string.Format(Strings.GroupExists, name));
-            return null;
-        }
-        return PinWindow.CreateGroup(name, switchTo) ? name : null;
-    }
+    /// <summary>Asks for a name that no group has yet and hands it on.</summary>
+    public static void AskNewGroup(Action<string> named) => NameDialog.Ask(Strings.GroupNewTitle, "", NameTaken, named);
 
-    public static void AskRename(string group)
-    {
-        if (NameDialog.Ask(Strings.GroupRenameTitle, Strings.GroupNameLabel, group) is not { } name) return;
-        name = PinManifest.NormalizeGroupName(name);
-        if (name == group) return;
-        if (PinWindow.GroupNames.Contains(name)) Tell(string.Format(Strings.GroupExists, name));
-        else PinWindow.RenameGroup(group, name);
-    }
+    private static void AskRename(string group) => NameDialog.Ask(Strings.GroupRenameTitle, group,
+        name => PinManifest.NormalizeGroupName(name) == group ? null : NameTaken(name), name => PinWindow.RenameGroup(group, name));
 
-    public static void AskClose(string group)
+    private static string? NameTaken(string name) =>
+        PinWindow.GroupNames.Contains(PinManifest.NormalizeGroupName(name)) ? string.Format(Strings.GroupExists, name) : null;
+
+    private static void AskClose(string group)
     {
-        if (PinWindow.GroupNames.Count < 2)
-        {
-            Tell(Strings.LastGroup);
-            return;
-        }
-        int count = PinWindow.CountInGroup(group);
+        int count = PinWindow.CountToLose(group);
         // An empty group has nothing to lose.
-        if (count > 0 && !Confirm(string.Format(Strings.ConfirmCloseGroup, group, count))) return;
-        PinWindow.CloseGroup(group);
-    }
-
-    private static bool Confirm(string question)
-    {
-        if (PinWindow.Confirm is { } answer) return answer(question);
-        return PInvoke.MessageBox(default, question, Strings.AppName,
-            MESSAGEBOX_STYLE.MB_OKCANCEL | MESSAGEBOX_STYLE.MB_ICONWARNING | MESSAGEBOX_STYLE.MB_TOPMOST | MESSAGEBOX_STYLE.MB_SETFOREGROUND) == MESSAGEBOX_RESULT.IDOK;
-    }
-
-    private static void Tell(string message)
-    {
-        if (PinWindow.Confirm is not null)
-        {
-            Log.Info("Pin group message not shown while answers are automatic");
-            return;
-        }
-        PInvoke.MessageBox(default, message, Strings.AppName,
-            MESSAGEBOX_STYLE.MB_OK | MESSAGEBOX_STYLE.MB_ICONINFORMATION | MESSAGEBOX_STYLE.MB_TOPMOST | MESSAGEBOX_STYLE.MB_SETFOREGROUND);
+        if (count == 0 || PinWindow.Ask(string.Format(Strings.ConfirmCloseGroup, group, count))) PinWindow.CloseGroup(group);
     }
 }

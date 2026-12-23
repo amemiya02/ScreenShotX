@@ -1,4 +1,5 @@
 using Microsoft.Win32;
+using Windows.UI.ViewManagement;
 using Windows.Win32.Graphics.Direct2D.Common;
 using Windows.Win32.Graphics.DirectWrite;
 using Windows.Win32.UI.Accessibility;
@@ -37,7 +38,6 @@ internal static unsafe class Theme
 
     // ---- Type ramp (Windows 11: caption 12, body 14) ----
     public const float CaptionDip = 12f;
-    public const float BodyDip = 14f;
     public const float IconDip = 16f;
     public const float SmallIconDip = 12f;
 
@@ -51,7 +51,8 @@ internal static unsafe class Theme
     public const int TooltipFadeMilliseconds = 100;
     public const float SlideDip = 4f;
 
-    private static bool _loaded;
+    // What was read from the system last; not Accent, which in high contrast is another colour.
+    private static (bool Dark, bool HighContrast, bool Animations, uint Accent, uint Fill)? _read;
 
     /// <summary>Changes each time the colours change, so that cached drawings can tell.</summary>
     public static int Version { get; private set; }
@@ -66,10 +67,17 @@ internal static unsafe class Theme
 
     /// <summary>The system accent colour: the selection border, the active pin, the cross lines.</summary>
     public static uint Accent { get; private set; } = 0x0067C0;
-    /// <summary>The accent as a fill under text or icons, lighter in dark mode as Windows 11 does it.</summary>
+    /// <summary>
+    /// The shade of the accent that Windows 11 puts under text and icons in this mode. Kept
+    /// for the one button that does what Enter does, and for the filled part of a slider.
+    /// </summary>
     public static Ink AccentFill { get; private set; }
     /// <summary>Text and icons on <see cref="AccentFill"/>.</summary>
     public static Ink OnAccent { get; private set; }
+    /// <summary>Behind what is selected or switched on: a tool, an option.</summary>
+    public static Ink SelectedFill { get; private set; }
+    /// <summary>Icons on <see cref="SelectedFill"/>.</summary>
+    public static Ink OnSelected { get; private set; }
 
     /// <summary>Tint of floating surfaces over a blurred copy of what is behind them.</summary>
     public static Ink Acrylic { get; private set; }
@@ -92,50 +100,46 @@ internal static unsafe class Theme
     public static Ink ThumbFill { get; private set; }
     public static Ink Shadow { get; private set; }
 
-    /// <summary>Latin text and numbers: Segoe UI Variable where Windows has it (Windows 11), else Segoe UI.</summary>
+    /// <summary>
+    /// All text of the interface: Segoe UI Variable where Windows has it (Windows 11), else Segoe
+    /// UI. For Chinese the system goes on to Microsoft YaHei UI by itself.
+    /// </summary>
     public static string UiFont { get; private set; } = "Segoe UI";
     /// <summary>Segoe Fluent Icons on Windows 11, Segoe MDL2 Assets on Windows 10; both ship with Windows.</summary>
     public static string IconFont { get; private set; } = "Segoe MDL2 Assets";
-    /// <summary>Chinese text (labels, hints).</summary>
-    public const string CjkFont = AnnotationRenderer.TextFont;
     public const string MonoFont = "Consolas";
 
     // The first use reads everything; the capture windows make that use while idle, at startup.
     static Theme() => Refresh();
 
-    /// <summary>Makes sure the values have been read. Called while idle, never on the capture path.</summary>
+    /// <summary>Makes the first use, if nobody has yet. Called while idle, never on the capture path.</summary>
     public static void EnsureLoaded()
     {
-        if (!_loaded) Refresh();
     }
 
     /// <summary>Reads the system's colours and settings again. Returns whether anything visible changed.</summary>
     public static bool Refresh()
     {
-        bool first = !_loaded;
-        _loaded = true;
-        if (first) PickFonts();
+        if (_read is null) PickFonts();
 
         bool dark = ReadDark(), highContrast = ReadHighContrast(), animations = ReadAnimations();
-        uint accent = ReadAccent();
-        bool changed = first || dark != Dark || highContrast != HighContrast || accent != Accent || animations != Animations;
-        Dark = dark;
-        HighContrast = highContrast;
-        Animations = animations;
-        Accent = accent;
-        if (!changed) return false;
+        var (accent, fill) = ReadAccent(dark);
+        // The colours of high contrast are read while they are applied, so they may always have changed.
+        if (!highContrast && _read == (dark, highContrast, animations, accent, fill)) return false;
+        _read = (dark, highContrast, animations, accent, fill);
 
+        (Dark, HighContrast, Animations, Accent) = (dark, highContrast, animations, accent);
         if (highContrast) ApplyHighContrast();
-        else if (dark) ApplyDark();
-        else ApplyLight();
+        else if (dark) ApplyDark(fill);
+        else ApplyLight(fill);
         Version++;
         return true;
     }
 
-    private static void ApplyDark()
+    private static void ApplyDark(uint accent)
     {
-        AccentFill = new Ink(Mix(Accent, 0xFFFFFF, 0.35f));
-        OnAccent = new Ink(0x000000);
+        SetAccent(accent, 0x202020);
+        SelectedFill = new Ink(0xFFFFFF, 0.12f);
         Acrylic = new Ink(0x202020, 0.82f);
         Surface = new Ink(0x2C2C2C, 0.98f);
         SurfaceStroke = new Ink(0xFFFFFF, 0.10f);
@@ -152,10 +156,10 @@ internal static unsafe class Theme
         Shadow = new Ink(0x000000, 0.26f);
     }
 
-    private static void ApplyLight()
+    private static void ApplyLight(uint accent)
     {
-        AccentFill = new Ink(Mix(Accent, 0x000000, 0.12f));
-        OnAccent = new Ink(0xFFFFFF);
+        SetAccent(accent, 0xF3F3F3);
+        SelectedFill = new Ink(0x000000, 0.08f);
         Acrylic = new Ink(0xF3F3F3, 0.86f);
         Surface = new Ink(0xF9F9F9, 0.98f);
         SurfaceStroke = new Ink(0x000000, 0.10f);
@@ -172,6 +176,14 @@ internal static unsafe class Theme
         Shadow = new Ink(0x000000, 0.16f);
     }
 
+    // Whatever accent colour the user has: what is drawn on it, and in it, can be made out.
+    private static void SetAccent(uint fill, uint surface)
+    {
+        AccentFill = new Ink(Contrast.Against(fill, surface, 3));
+        OnAccent = new Ink(Contrast.Background(AccentFill.Rgb));
+        OnSelected = new Ink(Contrast.Against(fill, surface, 4.5));
+    }
+
     // High contrast: the user's own colours, solid, with full-strength lines.
     private static void ApplyHighContrast()
     {
@@ -179,8 +191,8 @@ internal static unsafe class Theme
         uint highlight = SysColor(SYS_COLOR_INDEX.COLOR_HIGHLIGHT), onHighlight = SysColor(SYS_COLOR_INDEX.COLOR_HIGHLIGHTTEXT);
         uint gray = SysColor(SYS_COLOR_INDEX.COLOR_GRAYTEXT);
         Accent = highlight;
-        AccentFill = new Ink(highlight);
-        OnAccent = new Ink(onHighlight);
+        AccentFill = SelectedFill = new Ink(highlight);
+        OnAccent = OnSelected = new Ink(onHighlight);
         Acrylic = new Ink(window);
         Surface = new Ink(window);
         SurfaceStroke = new Ink(text);
@@ -232,23 +244,34 @@ internal static unsafe class Theme
         return !PInvoke.SystemParametersInfo(SYSTEM_PARAMETERS_INFO_ACTION.SPI_GETCLIENTAREAANIMATION, 0, &on, 0) || on;
     }
 
-    // The colour Windows uses for window frames and accents, 0xAARRGGBB.
-    private static uint ReadAccent()
+    // The user's accent colour, and the shade of it under text and icons that the system's own
+    // windows have. What DwmGetColorizationColor gives is that of window frames, which is another one.
+    private static (uint Accent, uint Fill) ReadAccent(bool dark)
     {
-        if (PInvoke.DwmGetColorizationColor(out uint argb, out _).Failed) return 0x0067C0;
-        uint rgb = argb & 0xFFFFFF;
+        try
+        {
+            var system = new UISettings();
+            return (Readable(Rgb(system.GetColorValue(UIColorType.Accent))), Rgb(system.GetColorValue(dark ? UIColorType.AccentLight2 : UIColorType.AccentDark1)));
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"The accent colour cannot be read: {ex.Message}");
+            return (0x0067C0, dark ? 0x4CC2FFu : 0x005FB8u);
+        }
+
+        static uint Rgb(global::Windows.UI.Color colour) => (uint)(colour.R << 16 | colour.G << 8 | colour.B);
+    }
+
+    private static uint Readable(uint rgb)
+    {
         // A very dark or very light colorization reads poorly as a border on either mode.
         float l = Luminance(rgb);
-        if (l < 0.04f) rgb = Mix(rgb, 0xFFFFFF, 0.25f);
-        else if (l > 0.85f) rgb = Mix(rgb, 0x000000, 0.25f);
+        if (l < 0.04f) rgb = Contrast.Mix(rgb, 0xFFFFFF, 0.25);
+        else if (l > 0.85f) rgb = Contrast.Mix(rgb, 0x000000, 0.25);
         return rgb;
     }
 
-    private static uint SysColor(SYS_COLOR_INDEX index)
-    {
-        uint bgr = PInvoke.GetSysColor(index);
-        return ((bgr & 0xFF) << 16) | (bgr & 0xFF00) | ((bgr >> 16) & 0xFF);
-    }
+    private static uint SysColor(SYS_COLOR_INDEX index) => Graphics.Swap(PInvoke.GetSysColor(index));
 
     private static void PickFonts()
     {
@@ -276,17 +299,6 @@ internal static unsafe class Theme
     }
 
     // ---- Colour arithmetic ----
-
-    /// <summary>a moved towards b by t (0 to 1), per channel.</summary>
-    public static uint Mix(uint a, uint b, float t)
-    {
-        uint Channel(int shift)
-        {
-            float x = (a >> shift) & 0xFF, y = (b >> shift) & 0xFF;
-            return (uint)Math.Clamp(MathF.Round(x + (y - x) * t), 0, 255) << shift;
-        }
-        return Channel(16) | Channel(8) | Channel(0);
-    }
 
     /// <summary>Relative luminance, 0 to 1.</summary>
     public static float Luminance(uint rgb) =>

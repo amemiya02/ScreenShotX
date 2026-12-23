@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using ScreenShotX.App.Pin;
 
@@ -22,6 +24,13 @@ internal static unsafe partial class SelfTest
     /// prepared folder cannot make it replace itself.
     /// </summary>
     private const string CopyMarker = "ScreenShotX.selftest-copy";
+
+    /// <summary>
+    /// What the names of the single-instance lock and window end with, for the program in a folder:
+    /// nothing, except in the copies made here. Each of those is an app of its own, whatever else runs.
+    /// </summary>
+    public static string InstanceSuffix(string folder) =>
+        File.Exists(Path.Combine(folder, CopyMarker)) ? "." + AutostartTask.PathId(Path.TrimEndingDirectorySeparator(folder), null) : "";
     private const string PretendVersion = "0.0.1";
     private const string LibraryName = "Library.dll";
     private const string ApiUrl = "https://" + UpdateCheck.Host + UpdateCheck.Path;
@@ -96,7 +105,7 @@ internal static unsafe partial class SelfTest
         {
             Directory.CreateDirectory(output);
             // This process stands for the running app, so it holds the app's single-instance lock.
-            using var instance = new Mutex(initiallyOwned: true, Program.InstanceMutexName, out bool first);
+            using var instance = new Mutex(initiallyOwned: true, SingleInstance.LockName, out bool first);
             if (!first)
             {
                 File.WriteAllText(Path.Combine(output, "result.txt"), "error: another instance is running\n");
@@ -116,7 +125,7 @@ internal static unsafe partial class SelfTest
             foreach (string line in served ? File.ReadAllLines(routesFile) : [])
                 if (line.Split('\t') is { Length: >= 3 } parts) routes[parts[0]] = parts;
             var requests = new List<string>();
-            if (served) Updater.Open = (host, path, headers) =>
+            if (served) Updater.Serve = (host, path, headers) =>
             {
                 string url = "https://" + host + path;
                 lock (requests) requests.Add(url);
@@ -129,7 +138,7 @@ internal static unsafe partial class SelfTest
 
             // A pin, as a user would have one open: it must be back after the restart.
             PinStore.Directory = Path.Combine(fixture, "pins");
-            PinStore.Restore();
+            RestorePins();
             var primary = Monitors.Enumerate().FirstOrDefault(m => m.IsPrimary).Bounds;
             var pixels = new byte[60 * 40 * 4];
             Array.Fill(pixels, (byte)0xC0);
@@ -164,7 +173,7 @@ internal static unsafe partial class SelfTest
             if (flow.Installing && !quit)
             {
                 lines.Add("error: the installation did not come to an end");
-                flow.Abandon();
+                flow.Cancel();
             }
 
             lines.Add($"quit: {quit}");
@@ -204,19 +213,13 @@ internal static unsafe partial class SelfTest
     {
         void Check(string name, bool ok, string detail = "") => check(name, ok, detail);
 
-        // The pieces that ask the system.
-        string abc = Convert.ToHexString(UpdateInstaller.Sha256("abc"u8) ?? []).ToLowerInvariant();
-        string empty = Convert.ToHexString(UpdateInstaller.Sha256([]) ?? []).ToLowerInvariant();
-        Check("update install: SHA-256 gives the published test values",
-            abc == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" && empty == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", abc);
-
         string own = Environment.ProcessPath!;
         string version = Updater.Version;
-        bool read = UpdateInstaller.ReadVersion(own, out uint most, out uint least, out string? product);
+        var resource = FileVersionInfo.GetVersionInfo(own);
         Check("update install: the program file's version resource names this program and this version",
-            read && product == UpdatePackage.ProductName && VersionNumber.IsFileVersion(version, most, least) && !VersionNumber.IsFileVersion("9.9.9", most, least),
-            $"{product} {most >> 16}.{most & 0xFFFF}.{least >> 16}.{least & 0xFFFF}");
-        Check("update install: a text file has no version", !UpdateInstaller.ReadVersion(Path.Combine(directory, "report.txt"), out _, out _, out _) && !UpdateInstaller.ReadVersion(AppSettings.FilePath, out _, out _, out _));
+            resource.ProductName == UpdatePackage.ProductName && VersionNumber.IsFileVersion(version, resource.FileMajorPart, resource.FileMinorPart, resource.FileBuildPart, resource.FilePrivatePart),
+            $"{resource.ProductName} {resource.FileVersion}");
+        Check("update install: a text file has no version", FileVersionInfo.GetVersionInfo(AppSettings.FilePath).ProductName is null);
 
         string secret = new('0', 32);
         Check("update install: the restart marker is only taken with a process number and the secret word",
@@ -228,13 +231,16 @@ internal static unsafe partial class SelfTest
 
         // The progress window, for a look at its layout.
         Dialogs.Silent = false;
-        var progress = UpdateProgressWindow.Open("9.9.9", () => { });
+        var progress = UpdateProgressWindow.Open("9.9.9", () => { })!;
         Dialogs.Silent = true;
         progress.Show(1_300_000, 2_000_000);
         Pump(150);
         SaveWindow(Path.Combine(directory, "update-progress.png"), progress.Handle);
         Check("update install: the progress window opens", PInvoke.IsWindowVisible(progress.Handle));
-        progress.Destroy();
+        progress.ShowInstalling();
+        Pump(100);
+        SaveWindow(Path.Combine(directory, "update-installing.png"), progress.Handle);
+        progress.Close();
 
         // A release this copy could install: the question offers it, and "later" does nothing.
         byte[] program = File.ReadAllBytes(own);
@@ -278,14 +284,15 @@ internal static unsafe partial class SelfTest
             Directory.CreateDirectory(folder);
             Directory.CreateDirectory(fixture);
             string exe = Path.Combine(folder, UpdatePackage.ProgramName);
-            // The program alone runs: what WinUI needs is loaded only when an ordinary window opens.
+            // The program alone runs: what WinUI needs is loaded only when an ordinary window opens,
+            // and an update goes on without the window that shows its progress.
             File.Copy(own, exe);
             File.WriteAllBytes(Path.Combine(folder, LibraryName), oldLibrary);
             File.WriteAllText(Path.Combine(folder, CopyMarker), "");
 
             string asset = ReleaseInfo.PackageName(release, ReleaseInfo.WindowsPlatform);
             string url = $"{UpdatePackage.DownloadPrefix}v{release}/{asset}";
-            string digest = digestOf ?? Convert.ToHexString(UpdateInstaller.Sha256(package) ?? []).ToLowerInvariant();
+            string digest = digestOf ?? Convert.ToHexStringLower(SHA256.HashData(package));
             File.WriteAllText(Path.Combine(fixture, "feed.json"), Feed(release, url, digest, package.Length));
             File.WriteAllBytes(Path.Combine(fixture, "package.zip"), package);
             if (oversize)
@@ -347,7 +354,7 @@ internal static unsafe partial class SelfTest
             !File.Exists(Path.Combine(root, "escaped.dll")) && !Directory.EnumerateFileSystemEntries(root, "escaped.dll", SearchOption.AllDirectories).Any());
         Refused("a package with two names for the same file", Run("twice", version, MakeZip([.. nextFiles, ("library.DLL", asset, false)])),
             UpdateProblem.NotAPackage, ApiUrl, packageUrl, StoreUrl);
-        Refused("a package with a damaged library", Run("damaged", version, MakeZip([.. nextFiles, ("Broken.dll", asset, true)], damage: "Broken.dll")),
+        Refused("a package with a damaged library", Run("damaged", version, MakeZip([.. nextFiles, ("Broken.dll", "a library to be damaged"u8.ToArray(), true)], damage: "Broken.dll")),
             UpdateProblem.Damaged, ApiUrl, packageUrl, StoreUrl);
         Refused("a package whose ScreenShotX.exe is not a program", Run("notprogram", version, MakeZip((UpdatePackage.ProgramName, Encoding.ASCII.GetBytes(new string('x', 5000)), true))),
             UpdateProblem.WrongProgram, ApiUrl, packageUrl, StoreUrl);
@@ -372,7 +379,7 @@ internal static unsafe partial class SelfTest
 
         // And the way it must: the right package, with a capture open when the package is ready.
         var done = Run("install", version, good, captureOpen: 1200);
-        string folder = Path.Combine(root, "install"), exe = Path.Combine(folder, UpdatePackage.ProgramName), old = UpdateInstaller.BackupFolder(exe);
+        string folder = Path.Combine(root, "install"), exe = Path.Combine(folder, UpdatePackage.ProgramName), old = ProgramSwap.PreviousFolder(folder);
         bool deferred = done.Text.Split('\n').Any(l => l.StartsWith("deferred: ", StringComparison.Ordinal) && int.Parse(l["deferred: ".Length..]) >= 1);
         Check("update install: the right package is installed once the capture is closed, and the copy asks to exit",
             done.Exit == 0 && done.Text.Contains("quit: True") && deferred && !done.Text.Contains(Strings.UpdateFailedTitle) && !done.Text.Contains("error: "),
@@ -385,7 +392,7 @@ internal static unsafe partial class SelfTest
         for (int i = 0; i < 200 && (app.IsNull || Directory.Exists(old)); i++)
         {
             Thread.Sleep(100);
-            app = PInvoke.FindWindow(AppHost.ClassName, null);
+            app = PInvoke.FindWindow("ScreenShotX.Host" + InstanceSuffix(folder), null);
         }
         uint processId = 0;
         if (!app.IsNull) PInvoke.GetWindowThreadProcessId(app, &processId);
@@ -471,52 +478,22 @@ internal static unsafe partial class SelfTest
         }
     }
 
-    /// <summary>
-    /// A zip archive. "Deflated" entries are written as deflate data made of stored blocks:
-    /// valid for any reader, and no compressor is needed here.
-    /// </summary>
-    private static byte[] MakeZip(params (string Name, byte[] Data, bool Deflated)[] entries) => MakeZip(entries, damage: null);
-
-    /// <param name="damage">An entry whose checksum is written wrong.</param>
+    /// <summary>A zip archive of these files, deflated or stored. The content of a damaged one does not match its checksum.</summary>
     private static byte[] MakeZip((string Name, byte[] Data, bool Deflated)[] entries, string? damage)
     {
         using var file = new MemoryStream();
-        using var directory = new MemoryStream();
-        var writer = new BinaryWriter(file);
-        var index = new BinaryWriter(directory);
-        foreach (var (name, data, deflated) in entries)
+        using (var archive = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: true))
         {
-            byte[] packed = data;
-            if (deflated)
+            foreach (var (name, data, deflated) in entries)
             {
-                using var blocks = new MemoryStream();
-                for (int at = 0; at == 0 || at < data.Length; at += 0xFFFF)
-                {
-                    int length = Math.Min(0xFFFF, data.Length - at);
-                    blocks.WriteByte((byte)(at + length >= data.Length ? 1 : 0));
-                    blocks.Write([(byte)length, (byte)(length >> 8), (byte)~length, (byte)(~length >> 8)]);
-                    blocks.Write(data, at, length);
-                }
-                packed = blocks.ToArray();
+                using var entry = archive.CreateEntry(name, deflated && name != damage ? CompressionLevel.Fastest : CompressionLevel.NoCompression).Open();
+                entry.Write(data);
             }
-            uint offset = (uint)file.Position, checksum = Crc32.Compute(data) ^ (name == damage ? 1u : 0u);
-            byte[] nameBytes = Encoding.ASCII.GetBytes(name);
-            ushort method = (ushort)(deflated ? 8 : 0);
-
-            writer.Write(0x04034B50u); writer.Write((ushort)20); writer.Write((ushort)0); writer.Write(method);
-            writer.Write(0u); writer.Write(checksum); writer.Write((uint)packed.Length); writer.Write((uint)data.Length);
-            writer.Write((ushort)nameBytes.Length); writer.Write((ushort)0); writer.Write(nameBytes); writer.Write(packed);
-
-            index.Write(0x02014B50u); index.Write((ushort)20); index.Write((ushort)20); index.Write((ushort)0); index.Write(method);
-            index.Write(0u); index.Write(checksum); index.Write((uint)packed.Length); index.Write((uint)data.Length);
-            index.Write((ushort)nameBytes.Length); index.Write((ushort)0); index.Write((ushort)0); index.Write((ushort)0);
-            index.Write((ushort)0); index.Write(0u); index.Write(offset); index.Write(nameBytes);
         }
-        uint directoryAt = (uint)file.Position;
-        writer.Write(directory.ToArray());
-        writer.Write(0x06054B50u); writer.Write((ushort)0); writer.Write((ushort)0);
-        writer.Write((ushort)entries.Length); writer.Write((ushort)entries.Length);
-        writer.Write((uint)directory.Length); writer.Write(directoryAt); writer.Write((ushort)0);
-        return file.ToArray();
+        byte[] zip = file.ToArray();
+        if (damage is not null) zip[zip.AsSpan().IndexOf(entries.Single(e => e.Name == damage).Data)] ^= 1;
+        return zip;
     }
+
+    private static byte[] MakeZip(params (string Name, byte[] Data, bool Deflated)[] entries) => MakeZip(entries, null);
 }

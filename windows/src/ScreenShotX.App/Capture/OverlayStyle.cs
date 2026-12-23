@@ -9,7 +9,6 @@ internal static class OverlayStyle
     public const uint HandleOutlineRgb = 0xFFFFFF;
     public const float DimAlpha = 0.55f;
 
-    public const float BorderDip = 3f;
     public const float HandleDip = 8f;
     /// <summary>The accent ring round the white middle of a handle.</summary>
     public const float HandleRingDip = 1.5f;
@@ -48,5 +47,5 @@ internal static class OverlayStyle
 
     public const float CrossLineAlpha = 0.85f;
 
-    public static int Px(float dip, float scale) => Math.Max(1, (int)MathF.Round(dip * scale));
+    public static int Px(float dip, float scale) => Dip.Px(dip, scale);
 }

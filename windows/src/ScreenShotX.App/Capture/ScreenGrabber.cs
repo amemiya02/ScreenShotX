@@ -3,19 +3,18 @@ using System.Runtime.InteropServices;
 namespace ScreenShotX.App.Capture;
 
 /// <summary>
-/// Grabs the current contents of the screen. For now this uses GDI to copy the whole virtual screen
-/// out of the screen DC in one go: no warm-up needed, all monitors are frozen at the same instant,
-/// and the result does not include the mouse pointer.
-/// For the rationale behind this choice and its known limitation (HDR), see docs/platform/windows.md.
+/// Grabs the current contents of the screen, without the mouse pointer, with GDI: all monitors at
+/// the same instant and nothing to keep ready. Why not another way, and that it knows no HDR, is in
+/// docs/platform/windows.md.
 /// </summary>
 internal static unsafe class ScreenGrabber
 {
-    public static Frame Grab(RectI bounds, bool includeLayeredWindows = true)
+    public static Frame Grab(RectI bounds)
     {
         var frame = Frame.Create(bounds);
         try
         {
-            GrabInto(frame, includeLayeredWindows);
+            GrabInto(frame, includeLayeredWindows: true);
             return frame;
         }
         catch

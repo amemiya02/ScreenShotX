@@ -35,18 +35,21 @@ internal enum AutostartResult
 /// administrator rights itself: this program is started once more, elevated, to do just that
 /// (<see cref="RunHelper"/>), which is the one moment Windows asks the user to confirm.
 /// </summary>
-internal static unsafe class Autostart
+internal static unsafe partial class Autostart
 {
-    /// <summary>First argument of the elevated helper launch: <c>--autostart-task on|off SID</c>.</summary>
+    /// <summary>First argument of the elevated helper launch: <c>--autostart-task on|off SID [SETTINGS]</c>.</summary>
     public const string HelperArgument = "--autostart-task";
 
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    /// <summary>Where Task Manager and the system's settings note which entries of the Run key the user has turned off.</summary>
+    private const string ApprovalKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
     private const int HelperDone = 0, HelperFailed = 1, HelperWrongUser = 3;
     private const int ErrorCancelled = 1223;
 
     private static string ExePath => Environment.ProcessPath ?? "";
 
-    private static string Command => $"\"{ExePath}\"";
+    /// <summary>The settings file this copy was started with (<c>--config</c>), or null: the next start is to use it too.</summary>
+    private static string? ConfigPath => AppSettings.IsCustomPath ? AppSettings.FilePath : null;
 
     private static string SchTasks => Path.Combine(Environment.SystemDirectory, "schtasks.exe");
 
@@ -75,52 +78,43 @@ internal static unsafe class Autostart
         }
     }
 
-    /// <summary>Set by the self-test: the state can be read but nothing is ever changed, and nobody is asked for rights.</summary>
-    public static bool ReadOnly { get; set; }
-
-    /// <summary>How this copy of the program is started at sign-in right now.</summary>
-    public static AutostartMode Current => IsElevatedEnabled ? AutostartMode.Elevated : IsEnabled ? AutostartMode.Plain : AutostartMode.Off;
-
-    /// <summary>True if this copy of the program is started at sign-in from the Run key.</summary>
-    public static bool IsEnabled
-    {
-        get
-        {
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(RunKey);
-                return key?.GetValue(Strings.AppName) is string value && string.Equals(value, Command, StringComparison.OrdinalIgnoreCase);
-            }
-            catch (Exception ex)
-            {
-                Log.Error("The autostart entry could not be read", ex);
-                return false;
-            }
-        }
-    }
-
     /// <summary>
-    /// True if the scheduled task exists and starts this copy of the program. Reading it needs
-    /// no special rights.
+    /// How this copy of the program, with its settings file, is started at sign-in right now; null
+    /// when the system did not say. Asks the task scheduler, which can take seconds: not for the
+    /// thread the windows live on.
     /// </summary>
-    public static bool IsElevatedEnabled
+    public static AutostartMode? Read()
     {
-        get
+        if (UserSid is not { } sid) return null;
+        // Reading a task needs no special rights. The scheduler answers with an error when there is none.
+        if (RunSchTasks(out string output, "/Query", "/TN", AutostartTask.Name(sid), "/XML") is not { } code) return null;
+        if (code == 0 && output.Contains(AutostartTask.PathId(ExePath, ConfigPath), StringComparison.Ordinal)) return AutostartMode.Elevated;
+        try
         {
-            if (UserSid is not { } sid) return false;
-            return RunSchTasks(out string output, "/Query", "/TN", AutostartTask.Name(sid), "/XML") == 0
-                   && output.Contains(AutostartTask.PathId(ExePath), StringComparison.Ordinal);
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey);
+            using var approval = Registry.CurrentUser.OpenSubKey(ApprovalKey);
+            bool on = key?.GetValue(Strings.AppName) is string value && string.Equals(value, AutostartTask.CommandLine(ExePath, ConfigPath), StringComparison.OrdinalIgnoreCase)
+                      && !AutostartTask.IsTurnedOff(approval?.GetValue(Strings.AppName) as byte[]);
+            return on ? AutostartMode.Plain : AutostartMode.Off;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("The autostart entry could not be read", ex);
+            return null;
         }
     }
 
     /// <summary>Turns the ordinary start on or off.</summary>
-    public static bool Set(bool enabled)
+    private static bool Set(bool enabled)
     {
         try
         {
             using var key = Registry.CurrentUser.CreateSubKey(RunKey);
-            if (enabled) key.SetValue(Strings.AppName, Command);
+            if (enabled) key.SetValue(Strings.AppName, AutostartTask.CommandLine(ExePath, ConfigPath));
             else key.DeleteValue(Strings.AppName, throwOnMissingValue: false);
+            // An entry turned off in Task Manager stays off whatever the Run key says: this is the newer word.
+            using var approval = Registry.CurrentUser.OpenSubKey(ApprovalKey, writable: true);
+            approval?.DeleteValue(Strings.AppName, throwOnMissingValue: false);
             Log.Info(enabled ? "Starting with Windows: on" : "Starting with Windows: off");
             return true;
         }
@@ -133,13 +127,15 @@ internal static unsafe class Autostart
 
     /// <summary>
     /// Changes how the program starts at sign-in. Going to or from the elevated start asks the
-    /// user for administrator rights; nothing changes when they are not given.
+    /// user for administrator rights and waits for the answer; nothing changes when they are not given.
     /// </summary>
-    public static AutostartResult Apply(AutostartMode wanted)
+    /// <param name="was">What <see cref="Read"/> said.</param>
+    public static AutostartResult Apply(AutostartMode was, AutostartMode wanted)
     {
-        var was = Current;
         if (wanted == was) return AutostartResult.Done;
-        if (ReadOnly) return AutostartResult.Failed;
+        bool refused = false;
+        Intercept(ref refused);
+        if (refused) return AutostartResult.Failed;
 
         if ((was == AutostartMode.Elevated) != (wanted == AutostartMode.Elevated))
         {
@@ -150,21 +146,22 @@ internal static unsafe class Autostart
         return Set(wanted == AutostartMode.Plain) ? AutostartResult.Done : AutostartResult.Failed;
     }
 
+    static partial void Intercept(ref bool refused);
+
     private static AutostartResult ChangeTask(bool enable)
     {
         if (UserSid is not { } sid) return AutostartResult.Failed;
         string mode = enable ? "on" : "off";
 
         // Already administrator (started by the task itself, for example): no need to ask.
-        if (Environment.IsPrivilegedProcess) return FromHelperCode(RunHelper(mode, sid));
+        if (Environment.IsPrivilegedProcess) return FromHelperCode(RunHelper(mode, sid, ConfigPath));
 
         try
         {
-            using var helper = Process.Start(new ProcessStartInfo(ExePath, $"{HelperArgument} {mode} {sid}")
-            {
-                UseShellExecute = true,
-                Verb = "runas",
-            });
+            var start = new ProcessStartInfo(ExePath) { UseShellExecute = true, Verb = "runas" };
+            foreach (string argument in new[] { HelperArgument, mode, sid }) start.ArgumentList.Add(argument);
+            if (ConfigPath is { } config) start.ArgumentList.Add(config);
+            using var helper = Process.Start(start);
             if (helper is null) return AutostartResult.Failed;
             if (!helper.WaitForExit(60_000))
             {
@@ -199,7 +196,8 @@ internal static unsafe class Autostart
     /// </summary>
     /// <param name="mode">"on" or "off".</param>
     /// <param name="forSid">The user who asked. When the rights came from another account, that user is not an administrator.</param>
-    public static int RunHelper(string mode, string forSid)
+    /// <param name="configPath">The settings file the program is to be started with, or null for the usual one.</param>
+    public static int RunHelper(string mode, string forSid, string? configPath)
     {
         try
         {
@@ -213,14 +211,14 @@ internal static unsafe class Autostart
             string name = AutostartTask.Name(forSid);
             if (mode == "off")
             {
-                int removed = RunSchTasks(out _, "/Delete", "/TN", name, "/F");
+                int? removed = RunSchTasks(out _, "/Delete", "/TN", name, "/F");
                 Log.Info($"Starting as administrator: off (schtasks {removed})");
                 return removed == 0 ? HelperDone : HelperFailed;
             }
-            if (mode != "on") return HelperFailed;
+            if (mode != "on" || (configPath is not null && (!Path.IsPathFullyQualified(configPath) || configPath.Contains('"')))) return HelperFailed;
 
             string definition = Path.Combine(Path.GetTempPath(), $"ScreenShotX-autostart-{Guid.NewGuid():N}.xml");
-            byte[] content = [.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes(AutostartTask.Xml(ExePath, forSid))];
+            byte[] content = [.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes(AutostartTask.Xml(ExePath, configPath, forSid))];
             try
             {
                 using (var written = new FileStream(definition, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -235,7 +233,7 @@ internal static unsafe class Autostart
                     Log.Warn("Starting as administrator: the task definition was changed before it could be registered");
                     return HelperFailed;
                 }
-                int created = RunSchTasks(out _, "/Create", "/TN", name, "/XML", definition, "/F");
+                int? created = RunSchTasks(out _, "/Create", "/TN", name, "/XML", definition, "/F");
                 Log.Info($"Starting as administrator: on (schtasks {created})");
                 return created == 0 ? HelperDone : HelperFailed;
             }
@@ -260,10 +258,10 @@ internal static unsafe class Autostart
     }
 
     /// <summary>
-    /// Runs the system's task tool without a window. Returns its exit code, or -1. When it fails,
+    /// Runs the system's task tool without a window. Returns its exit code, or null when there is none. When it fails,
     /// what it said is logged, except for a query: a task that does not exist is the usual answer.
     /// </summary>
-    private static int RunSchTasks(out string output, params string[] arguments)
+    private static int? RunSchTasks(out string output, params string[] arguments)
     {
         output = "";
         try
@@ -277,7 +275,7 @@ internal static unsafe class Autostart
             };
             foreach (string argument in arguments) start.ArgumentList.Add(argument);
             using var process = Process.Start(start);
-            if (process is null) return -1;
+            if (process is null) return null;
             // Drain both pipes on dedicated threads so neither buffer can deadlock and the timeout always applies,
             // without pulling async stream machinery into the NativeAOT binary.
             string localOutput = "", error = "";
@@ -289,7 +287,7 @@ internal static unsafe class Autostart
             {
                 process.Kill();
                 Log.Warn($"The task scheduler did not answer ({arguments[0]})");
-                return -1;
+                return null;
             }
             outReader.Join(2_000);
             errReader.Join(2_000);
@@ -301,7 +299,7 @@ internal static unsafe class Autostart
         catch (Exception ex)
         {
             Log.Warn($"The task scheduler could not be asked: {ex.GetType().Name}");
-            return -1;
+            return null;
         }
     }
 }

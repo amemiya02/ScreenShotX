@@ -50,6 +50,21 @@
   </PropertyGroup>
 
   <!--
+    The self-test runs the program's own code inside the program, so it is compiled into it, but only
+    with -p:SelfTest=true: never into what is shipped. That build goes to folders of its own, so
+    neither is ever taken for the other. What the self-test needs inside a class is in a file
+    beside it, <class>.SelfTest.cs, called through partial methods that vanish without it.
+  -->
+  <PropertyGroup Condition="'$(SelfTest)' == 'true'">
+    <DefineConstants>$(DefineConstants);SELFTEST</DefineConstants>
+    <OutputPath>bin\SelfTest\$(Configuration)\</OutputPath>
+    <IntermediateOutputPath>obj\SelfTest\$(Configuration)\</IntermediateOutputPath>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(SelfTest)' != 'true'">
+    <Compile Remove="SelfTest*.cs;**\*.SelfTest.cs" />
+  </ItemGroup>
+
+  <!--
     The application object must be the ApplicationDefinition: only then does it get the XAML type
     information, without which not even the Fluent control resources can be read.
   -->
@@ -60,6 +75,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ScreenShotX.Core\ScreenShotX.Core.csproj" />
+    <InternalsVisibleTo Include="ScreenShotX.App.Tests" />
+    <InternalsVisibleTo Include="ScreenShotX.Benchmarks" />
   </ItemGroup>
 
   <ItemGroup>

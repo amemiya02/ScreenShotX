@@ -17,8 +17,9 @@ public sealed class Settings
     public const int CurrentVersion = 1;
 
     // Keys from the file that this build does not know, in file order, written back as they were.
-    private JsonObject _unknown = new();
-    private JsonObject _unknownHotkeys = new();
+    private readonly JsonObject _unknown = new();
+    private readonly JsonObject _unknownHotkeys = new();
+    private int _version = CurrentVersion;
 
     public bool DetectWindows { get; set; } = true;
     public bool DetectElements { get; set; }
@@ -30,20 +31,15 @@ public sealed class Settings
     public bool ShowKeyTips { get; set; } = true;
     /// <summary>The full-screen cross lines through the pointer are on when a capture starts.</summary>
     public bool CrossLinesOnStart { get; set; }
-    /// <summary>The cross lines are never shown, whatever Alt does.</summary>
-    public bool CrossLinesDisabled { get; set; }
     /// <summary>Named sizes for the selection (spec 01 §1.4).</summary>
     public List<RegionPreset> RegionPresets { get; set; } = [];
     public int MaxHistoryRecords { get; set; } = 20;
     public int MaxHistoryAreas { get; set; } = 8;
     public bool PlaySoundOnCopy { get; set; }
     public bool PlaySoundOnQuickSave { get; set; }
-    /// <summary>A .wav file played instead of the system's default sound; empty for the default. Windows only.</summary>
-    public string SoundFile { get; set; } = "";
     public CaptureAction EnterAction { get; set; } = CaptureAction.Copy;
     public CaptureAction DoubleClickAction { get; set; } = CaptureAction.Copy;
     public CaptureAction MiddleClickAction { get; set; } = CaptureAction.Pin;
-    public bool WheelChangesStrokeWidth { get; set; } = true;
     public List<string> ColorFormats { get; set; } = ["rgb", "hex"];
     public bool UppercaseHex { get; set; }
     public bool OmitHexHash { get; set; }
@@ -65,11 +61,6 @@ public sealed class Settings
     /// <summary>How transparent parts of a new pin are shown (spec 03 §3.3).</summary>
     public PinBackground PinBackgroundMode { get; set; } = PinBackground.PseudoTransparent;
     public bool PinIgnoreHtml { get; set; }
-    public bool PinEdgeResize { get; set; } = true;
-    public bool PinDuplicateCheck { get; set; } = true;
-    public bool PinMultiSelectIncludesActive { get; set; }
-    public bool PinConfirmCloseMultiple { get; set; } = true;
-    public bool PinConfirmDestroyMultiple { get; set; } = true;
     public bool TextToImage { get; set; } = true;
     public bool NeverPinFilePaths { get; set; } = true;
     public int TextPinMargin { get; set; } = 10;
@@ -95,26 +86,15 @@ public sealed class Settings
     public bool CheckForUpdates { get; set; } = true;
     /// <summary>The interface language (spec 05 §5.7): "system", "en" or "zh-Hans". Any other text behaves as "system" and is kept.</summary>
     public string Language { get; set; } = InterfaceLanguages.SystemSetting;
-    /// <summary>Windows: a press of the Windows key on its own does nothing while a capture is open.</summary>
-    public bool BlockWinKey { get; set; }
     /// <summary>Windows: programs (file names such as "app.exe") whose windows are not offered as a region.</summary>
     public List<string> DetectExcludeProcesses { get; set; } = [];
-    /// <summary>Windows: programs whose interface elements are found without asking the program itself.</summary>
-    public List<string> DetectConservativeProcesses { get; set; } = [];
 
-    private sealed record Field(
-        string Key,
-        Action<Settings, JsonNode?> Apply,
-        Func<Settings, JsonNode?> Read,
-        Func<Settings, bool> IsDefault,
-        Action<Settings, Settings> Copy,
-        bool IsTextList = false);
+    private sealed record Field(string Key, Action<Settings, JsonNode?> Apply, Func<Settings, JsonNode?> Read, bool IsTextList = false, (int Min, int Max) Range = default);
 
     private static readonly Settings Defaults = new();
     private static readonly HotkeySettings DefaultHotkeys = new();
-    private static readonly HashSet<string> HotkeyActionSet = new(HotkeySettings.Actions, StringComparer.Ordinal);
 
-    // Every setting in the exact order of spec 05 §5.5, defined once for FromJson, ToJson, Value, With and Clone.
+    // Every key of the file, in the order it is written, defined once for reading, writing and access by key.
     private static readonly Field[] Fields =
     [
         BoolF("detectWindows", s => s.DetectWindows, (s, v) => s.DetectWindows = v),
@@ -126,21 +106,16 @@ public sealed class Settings
         BoolF("showAnchors", s => s.ShowAnchors, (s, v) => s.ShowAnchors = v),
         BoolF("showKeyTips", s => s.ShowKeyTips, (s, v) => s.ShowKeyTips = v),
         BoolF("crossLinesOnStart", s => s.CrossLinesOnStart, (s, v) => s.CrossLinesOnStart = v),
-        BoolF("crossLinesDisabled", s => s.CrossLinesDisabled, (s, v) => s.CrossLinesDisabled = v),
         new("regionPresets",
             (s, n) => s.RegionPresets = ReadPresets(n),
-            s => new JsonArray([.. s.RegionPresets.Select(p => (JsonNode?)new JsonObject { ["name"] = p.Name, ["width"] = p.Width, ["height"] = p.Height })]),
-            s => s.RegionPresets.Count == 0,
-            (src, dst) => dst.RegionPresets = [.. src.RegionPresets]),
+            s => new JsonArray([.. s.RegionPresets.Select(p => (JsonNode?)new JsonObject { ["name"] = p.Name, ["width"] = p.Width, ["height"] = p.Height })])),
         IntF("maxHistoryRecords", 0, 1000, s => s.MaxHistoryRecords, (s, v) => s.MaxHistoryRecords = v),
         IntF("maxHistoryAreas", 1, 100, s => s.MaxHistoryAreas, (s, v) => s.MaxHistoryAreas = v),
         BoolF("playSoundOnCopy", s => s.PlaySoundOnCopy, (s, v) => s.PlaySoundOnCopy = v),
         BoolF("playSoundOnQuickSave", s => s.PlaySoundOnQuickSave, (s, v) => s.PlaySoundOnQuickSave = v),
-        StrF("soundFile", s => s.SoundFile, (s, v) => s.SoundFile = v),
         ActionF("enterAction", s => s.EnterAction, (s, v) => s.EnterAction = v),
         ActionF("doubleClickAction", s => s.DoubleClickAction, (s, v) => s.DoubleClickAction = v),
         ActionF("middleClickAction", s => s.MiddleClickAction, (s, v) => s.MiddleClickAction = v),
-        BoolF("wheelChangesStrokeWidth", s => s.WheelChangesStrokeWidth, (s, v) => s.WheelChangesStrokeWidth = v),
         StrListF("colorFormats", s => s.ColorFormats, (s, v) => s.ColorFormats = v),
         BoolF("uppercaseHex", s => s.UppercaseHex, (s, v) => s.UppercaseHex = v),
         BoolF("omitHexHash", s => s.OmitHexHash, (s, v) => s.OmitHexHash = v),
@@ -158,15 +133,8 @@ public sealed class Settings
         BoolF("pinKeepOriginalOnDrop", s => s.PinKeepOriginalOnDrop, (s, v) => s.PinKeepOriginalOnDrop = v),
         new("pinBackgroundMode",
             (s, n) => s.PinBackgroundMode = PinBackgrounds.Parse(Json.String(n)) ?? Defaults.PinBackgroundMode,
-            s => PinBackgrounds.Name(s.PinBackgroundMode),
-            s => s.PinBackgroundMode == Defaults.PinBackgroundMode,
-            (src, dst) => dst.PinBackgroundMode = src.PinBackgroundMode),
+            s => PinBackgrounds.Name(s.PinBackgroundMode)),
         BoolF("pinIgnoreHtml", s => s.PinIgnoreHtml, (s, v) => s.PinIgnoreHtml = v),
-        BoolF("pinEdgeResize", s => s.PinEdgeResize, (s, v) => s.PinEdgeResize = v),
-        BoolF("pinDuplicateCheck", s => s.PinDuplicateCheck, (s, v) => s.PinDuplicateCheck = v),
-        BoolF("pinMultiSelectIncludesActive", s => s.PinMultiSelectIncludesActive, (s, v) => s.PinMultiSelectIncludesActive = v),
-        BoolF("pinConfirmCloseMultiple", s => s.PinConfirmCloseMultiple, (s, v) => s.PinConfirmCloseMultiple = v),
-        BoolF("pinConfirmDestroyMultiple", s => s.PinConfirmDestroyMultiple, (s, v) => s.PinConfirmDestroyMultiple = v),
         BoolF("textToImage", s => s.TextToImage, (s, v) => s.TextToImage = v),
         BoolF("neverPinFilePaths", s => s.NeverPinFilePaths, (s, v) => s.NeverPinFilePaths = v),
         IntF("textPinMargin", 0, 200, s => s.TextPinMargin, (s, v) => s.TextPinMargin = v),
@@ -185,123 +153,139 @@ public sealed class Settings
         BoolF("allowSimpleHotkeys", s => s.AllowSimpleHotkeys, (s, v) => s.AllowSimpleHotkeys = v),
         new("hotCorners",
             (s, n) => s.HotCorners = ReadTexts(n),
-            s => new JsonObject(s.HotCorners.Select(c => KeyValuePair.Create(c.Key, (JsonNode?)c.Value))),
-            s => s.HotCorners.Count == 0,
-            (src, dst) => dst.HotCorners = new Dictionary<string, string>(src.HotCorners, StringComparer.Ordinal)),
+            s => new JsonObject(s.HotCorners.Select(c => KeyValuePair.Create(c.Key, (JsonNode?)c.Value)))),
         BoolF("hotCornersEnabled", s => s.HotCornersEnabled, (s, v) => s.HotCornersEnabled = v),
         BoolF("checkForUpdates", s => s.CheckForUpdates, (s, v) => s.CheckForUpdates = v),
         StrF("language", s => s.Language, (s, v) => s.Language = v),
-        BoolF("blockWinKey", s => s.BlockWinKey, (s, v) => s.BlockWinKey = v),
         StrListF("detectExcludeProcesses", s => s.DetectExcludeProcesses, (s, v) => s.DetectExcludeProcesses = v),
-        StrListF("detectConservativeProcesses", s => s.DetectConservativeProcesses, (s, v) => s.DetectConservativeProcesses = v),
+        new("hotkeys",
+            (s, n) =>
+            {
+                if (n is not JsonObject hotkeys) return;
+                foreach (var (action, key) in hotkeys) s.SetHotkey(action, key);
+            },
+            s => s.ReadHotkeys()),
     ];
 
     private static readonly Dictionary<string, Field> FieldMap = Fields.ToDictionary(f => f.Key, StringComparer.Ordinal);
-    private static readonly HashSet<string> KnownKeys = [.. Fields.Select(f => f.Key), "version", "hotkeys"];
-
-    /// <summary>Every key accepted by <see cref="Value"/> and <see cref="With"/>.</summary>
-    public static IReadOnlyList<string> SettingKeys { get; } =
-        [.. Fields.Select(f => f.Key), .. HotkeySettings.Actions.Select(a => HotkeyPrefix + a), .. HotCorner.Names.Select(n => CornerPrefix + n)];
+    private static readonly Dictionary<string, JsonNode?> DefaultValues = Fields.ToDictionary(f => f.Key, f => f.Read(Defaults), StringComparer.Ordinal);
 
     private static Field BoolF(string key, Func<Settings, bool> get, Action<Settings, bool> set)
     {
         bool def = get(Defaults);
-        return new(key, (s, n) => set(s, Json.Bool(n) ?? def), s => get(s), s => get(s) == def, (src, dst) => set(dst, get(src)));
+        return new(key, (s, n) => set(s, Json.Bool(n) ?? def), s => get(s));
     }
 
     private static Field IntF(string key, int min, int max, Func<Settings, int> get, Action<Settings, int> set)
     {
         int def = get(Defaults);
-        return new(key, (s, n) => set(s, Json.Int(n, def, min, max)), s => get(s), s => get(s) == def, (src, dst) => set(dst, get(src)));
+        return new(key, (s, n) => set(s, Json.Int(n, def, min, max)), s => get(s), Range: (min, max));
     }
 
     private static Field StrF(string key, Func<Settings, string> get, Action<Settings, string> set)
     {
         string def = get(Defaults);
-        return new(key, (s, n) => set(s, Json.String(n) ?? def), s => get(s), s => get(s) == def, (src, dst) => set(dst, get(src)));
+        return new(key, (s, n) => set(s, Json.String(n) ?? def), s => get(s));
     }
 
     private static Field ActionF(string key, Func<Settings, CaptureAction> get, Action<Settings, CaptureAction> set)
     {
         var def = get(Defaults);
-        return new(key, (s, n) => set(s, ParseAction(Json.String(n), def)), s => ActionName(get(s)), s => get(s) == def, (src, dst) => set(dst, get(src)));
+        return new(key, (s, n) => set(s, ParseAction(Json.String(n), def)), s => ActionName(get(s)));
     }
 
     private static Field StrListF(string key, Func<Settings, List<string>> get, Action<Settings, List<string>> set)
     {
         var def = get(Defaults);
-        return new(key,
-            (s, n) => set(s, ReadStrings(n, def)),
-            s => new JsonArray([.. get(s).Select(f => (JsonNode?)f)]),
-            s => get(s).SequenceEqual(def, StringComparer.Ordinal),
-            (src, dst) => set(dst, [.. get(src)]),
-            IsTextList: true);
+        return new(key, (s, n) => set(s, ReadStrings(n, def)), s => new JsonArray([.. get(s).Select(f => (JsonNode?)f)]), IsTextList: true);
     }
 
     /// <summary>Reads the file's text. Throws <see cref="JsonException"/> only when it is not a JSON object at all.</summary>
     public static Settings FromJson(string json)
     {
-        JsonNode? parsed;
         try
         {
-            parsed = JsonNode.Parse(json, documentOptions: Json.ReadOptions);
+            return JsonNode.Parse(json, documentOptions: Json.ReadOptions) is JsonObject file
+                ? FromObject(file)
+                : throw new JsonException("The settings file is not a JSON object");
         }
         catch (ArgumentException ex)
         {
-            throw new JsonException("Invalid UTF-16 in settings JSON", ex);
+            throw new JsonException("Invalid UTF-16 or a key given twice in settings JSON", ex);
         }
-        if (parsed is not JsonObject file)
-            throw new JsonException("The settings file is not a JSON object");
-
-        var s = new Settings();
-        foreach (var (key, value) in file)
-        {
-            if (FieldMap.TryGetValue(key, out var field))
-                field.Apply(s, value);
-            else if (key == "hotkeys" && value is JsonObject hotkeys)
-            {
-                foreach (var (hk, hv) in hotkeys)
-                {
-                    if (HotkeyActionSet.Contains(hk))
-                        s.Hotkeys[hk] = Json.String(hv) ?? DefaultHotkeys[hk];
-                    else
-                        s._unknownHotkeys[hk] = hv?.DeepClone();
-                }
-            }
-            else if (!KnownKeys.Contains(key))
-            {
-                s._unknown[key] = value?.DeepClone();
-            }
-        }
-        return s;
     }
 
     /// <summary>The file's text: <c>version</c>, the values that differ from the defaults, then the keys this build does not know.</summary>
-    public string ToJson()
-    {
-        var result = new JsonObject { ["version"] = CurrentVersion };
-        foreach (var field in Fields)
-            if (!field.IsDefault(this)) result[field.Key] = field.Read(this);
+    public string ToJson() => ToObject().ToJsonString(Json.WriteOptions);
 
+    private static Settings FromObject(JsonObject file)
+    {
+        var settings = new Settings();
+        foreach (var (key, value) in file) settings.Set(key, value);
+        return settings;
+    }
+
+    private JsonObject ToObject()
+    {
+        var file = new JsonObject { ["version"] = _version };
+        foreach (var field in Fields)
+            if (field.Read(this) is var value && !JsonNode.DeepEquals(value, DefaultValues[field.Key])) file[field.Key] = value;
+        foreach (var (key, value) in _unknown) file[key] = value?.DeepClone();
+        return file;
+    }
+
+    private void Set(string key, JsonNode? value)
+    {
+        if (FieldMap.TryGetValue(key, out var field)) field.Apply(this, value);
+        else if (key == "version") _version = Json.Int(value, CurrentVersion, CurrentVersion, int.MaxValue);
+        else _unknown[key] = value?.DeepClone();
+    }
+
+    private void SetHotkey(string action, JsonNode? value)
+    {
+        if (HotkeySettings.Actions.Contains(action)) Hotkeys[action] = Json.String(value) ?? DefaultHotkeys[action];
+        else _unknownHotkeys[action] = value?.DeepClone();
+    }
+
+    /// <summary>The hotkeys that differ from the defaults, and those this build does not know.</summary>
+    private JsonObject ReadHotkeys()
+    {
         var hotkeys = new JsonObject();
         foreach (string action in HotkeySettings.Actions)
             if (Hotkeys[action] != DefaultHotkeys[action]) hotkeys[action] = Hotkeys[action];
         foreach (var (key, value) in _unknownHotkeys) hotkeys[key] = value?.DeepClone();
-        if (hotkeys.Count > 0) result["hotkeys"] = hotkeys;
-
-        foreach (var (key, value) in _unknown) result[key] = value?.DeepClone();
-        return result.ToJsonString(Json.WriteOptions);
+        return hotkeys;
     }
 
     /// <summary>An independent copy, unknown keys included.</summary>
-    public Settings Clone()
+    public Settings Clone() => FromObject(ToObject());
+
+    /// <summary>
+    /// A copy of these settings that also has what changed between two others: a key that is the
+    /// same in both stays as it is here. Hotkeys and corners count one by one.
+    /// </summary>
+    public Settings WithChanges(Settings before, Settings after)
     {
-        var copy = new Settings();
-        foreach (var field in Fields) field.Copy(this, copy);
-        foreach (string action in HotkeySettings.Actions) copy.Hotkeys[action] = Hotkeys[action];
-        foreach (var (key, value) in _unknownHotkeys) copy._unknownHotkeys[key] = value?.DeepClone();
-        foreach (var (key, value) in _unknown) copy._unknown[key] = value?.DeepClone();
-        return copy;
+        var result = ToObject();
+        CarryOver(before.ToObject(), after.ToObject(), result);
+        return FromObject(result);
+    }
+
+    private static void CarryOver(JsonObject before, JsonObject after, JsonObject onto)
+    {
+        foreach (string key in before.Concat(after).Select(p => p.Key).Distinct().ToList())
+        {
+            bool was = before.TryGetPropertyValue(key, out var old), stays = after.TryGetPropertyValue(key, out var now);
+            if (was == stays && JsonNode.DeepEquals(old, now)) continue;
+            if ((!was || old is JsonObject) && (!stays || now is JsonObject))
+            {
+                if (onto[key] is not JsonObject inner) onto[key] = inner = new JsonObject();
+                CarryOver(old as JsonObject ?? new(), now as JsonObject ?? new(), inner);
+                if (!stays && inner.Count == 0) onto.Remove(key);
+            }
+            else if (stays) onto[key] = now?.DeepClone();
+            else onto.Remove(key);
+        }
     }
 
     // ---- Access by key, for the preferences window ----
@@ -315,25 +299,16 @@ public sealed class Settings
     public JsonNode? Value(string key)
     {
         if (key.StartsWith(HotkeyPrefix, StringComparison.Ordinal))
-        {
-            string action = key[HotkeyPrefix.Length..];
-            return HotkeyActionSet.Contains(action) ? Hotkeys[action] : null;
-        }
+            return key[HotkeyPrefix.Length..] is var action && HotkeySettings.Actions.Contains(action) ? Hotkeys[action] : null;
         if (key.StartsWith(CornerPrefix, StringComparison.Ordinal))
             return HotCorners.GetValueOrDefault(key[CornerPrefix.Length..], "");
         if (!FieldMap.TryGetValue(key, out var field)) return null;
-        if (field.IsTextList)
-        {
-            var list = key switch
-            {
-                "colorFormats" => ColorFormats,
-                "detectExcludeProcesses" => DetectExcludeProcesses,
-                _ => DetectConservativeProcesses,
-            };
-            return string.Join(", ", list);
-        }
-        return field.Read(this);
+        var value = field.Read(this);
+        return field.IsTextList ? string.Join(", ", value!.AsArray().Select(t => t!.GetValue<string>())) : value;
     }
+
+    /// <summary>The smallest and the largest value of a key that holds a number.</summary>
+    public static (int Min, int Max) Range(string key) => FieldMap[key].Range;
 
     /// <summary>
     /// A copy with some keys changed, named as for <see cref="Value"/>. The values go through the
@@ -347,48 +322,21 @@ public sealed class Settings
         {
             if (key.StartsWith(HotkeyPrefix, StringComparison.Ordinal))
             {
-                string action = key[HotkeyPrefix.Length..];
-                if (HotkeyActionSet.Contains(action))
-                    copy.Hotkeys[action] = Json.String(value) ?? DefaultHotkeys[action];
-                else
-                    copy._unknownHotkeys[action] = value?.DeepClone();
+                copy.SetHotkey(key[HotkeyPrefix.Length..], value);
             }
             else if (key.StartsWith(CornerPrefix, StringComparison.Ordinal))
             {
                 string corner = key[CornerPrefix.Length..];
-                if (Json.String(value) is { } text && text.Trim() is { Length: > 0 } trimmed)
-                    copy.HotCorners[corner] = trimmed;
-                else
-                    copy.HotCorners.Remove(corner);
+                if (Json.String(value)?.Trim() is { Length: > 0 } command) copy.HotCorners[corner] = command;
+                else copy.HotCorners.Remove(corner);
             }
-            else if (FieldMap.TryGetValue(key, out var field))
+            else if (FieldMap.TryGetValue(key, out var field) && field.IsTextList && Json.String(value) is { } line)
             {
-                if (field.IsTextList && Json.String(value) is { } line)
-                {
-                    var array = new JsonArray([.. line.Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(t => (JsonNode?)t)]);
-                    field.Apply(copy, array);
-                }
-                else
-                {
-                    field.Apply(copy, value);
-                }
+                field.Apply(copy, new JsonArray([.. line.Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(t => (JsonNode?)t)]));
             }
-            else if (key == "hotkeys")
+            else
             {
-                copy.Hotkeys = new HotkeySettings();
-                copy._unknownHotkeys = new JsonObject();
-                if (value is JsonObject hotkeys)
-                {
-                    foreach (var (hk, hv) in hotkeys)
-                    {
-                        if (HotkeyActionSet.Contains(hk)) copy.Hotkeys[hk] = Json.String(hv) ?? DefaultHotkeys[hk];
-                        else copy._unknownHotkeys[hk] = hv?.DeepClone();
-                    }
-                }
-            }
-            else if (key != "version")
-            {
-                copy._unknown[key] = value?.DeepClone();
+                copy.Set(key, value);
             }
         }
         return copy;
@@ -451,7 +399,7 @@ public sealed class Settings
 public sealed class HotkeySettings
 {
     /// <summary>The action names used as keys in the file.</summary>
-    public static readonly string[] Actions = ["capture", "captureAndCopy", "scrollCapture", "customCapture", "pin", "togglePins", "toggleClickThrough", "switchGroup", "pasteAsImage", "pasteAsText"];
+    public static readonly string[] Actions = ["capture", "captureAndCopy", "scrollCapture", "customCapture", "pin", "togglePins", "toggleClickThrough", "switchGroup"];
 
     public string Capture { get; set; } = "F1";
     public string CaptureAndCopy { get; set; } = "Mod+F1";
@@ -468,12 +416,6 @@ public sealed class HotkeySettings
     /// <summary>Toggles click-through for the pin under the pointer (spec 03 §3.3). Not set by default.</summary>
     public string ToggleClickThrough { get; set; } = "";
 
-    /// <summary>Pastes the clipboard's text into the program in front as a picture (spec 03 §3.8). Not set by default.</summary>
-    public string PasteAsImage { get; set; } = "";
-
-    /// <summary>Pastes the clipboard's formatted text there as plain text. Not set by default.</summary>
-    public string PasteAsText { get; set; } = "";
-
     /// <summary>The hotkey of an action, by its name in <see cref="Actions"/>.</summary>
     public string this[string action]
     {
@@ -487,8 +429,6 @@ public sealed class HotkeySettings
             "togglePins" => TogglePins,
             "switchGroup" => SwitchGroup,
             "toggleClickThrough" => ToggleClickThrough,
-            "pasteAsImage" => PasteAsImage,
-            "pasteAsText" => PasteAsText,
             _ => throw new ArgumentOutOfRangeException(nameof(action)),
         };
         set
@@ -503,8 +443,6 @@ public sealed class HotkeySettings
                 case "togglePins": TogglePins = value; break;
                 case "switchGroup": SwitchGroup = value; break;
                 case "toggleClickThrough": ToggleClickThrough = value; break;
-                case "pasteAsImage": PasteAsImage = value; break;
-                case "pasteAsText": PasteAsText = value; break;
                 default: throw new ArgumentOutOfRangeException(nameof(action));
             }
         }

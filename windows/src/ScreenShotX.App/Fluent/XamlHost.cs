@@ -39,6 +39,21 @@ internal static unsafe partial class XamlHost
         Log.Info($"WinUI loaded in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:0} ms");
     }
 
+    /// <summary>Opens an ordinary window, or tells the user why there is none: the files of WinUI may be missing or damaged.</summary>
+    /// <param name="failed">What to say then, where there is more to say than that.</param>
+    public static void Open(string title, Action open, string? failed = null)
+    {
+        try
+        {
+            open();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("A window could not be opened", ex);
+            Dialogs.Warn(default, title, failed ?? Strings.WindowFailed);
+        }
+    }
+
     /// <summary>
     /// Gives WinUI first go at a message from the loop (keyboard navigation and accelerators of
     /// its windows). True when it has dealt with the message.

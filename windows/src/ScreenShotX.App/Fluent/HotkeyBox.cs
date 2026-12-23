@@ -14,7 +14,7 @@ internal sealed class HotkeyBox
 {
     private static Dictionary<int, string>? _names;
 
-    private string _title = "";
+    private readonly string _title;
     private readonly StackPanel _keys = new() { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _edit;
     private string _value = "";
@@ -23,10 +23,15 @@ internal sealed class HotkeyBox
     /// <summary>Called with true while the dialog is open, so that the app's own hotkeys do not fire instead.</summary>
     public static Action<bool>? Suspend { get; set; }
 
+    /// <summary>Raised when the user has chosen another shortcut, or none.</summary>
+    public event Action? Changed;
+
     public FrameworkElement Root { get; }
 
-    public HotkeyBox()
+    /// <param name="title">What the shortcut is for: the dialog's title and part of the edit button's name.</param>
+    public HotkeyBox(string title)
     {
+        _title = title;
         _edit = new Button
         {
             Content = FluentWindow.Glyph("", 14),
@@ -42,13 +47,6 @@ internal sealed class HotkeyBox
         panel.Children.Add(_keys);
         panel.Children.Add(_edit);
         Root = panel;
-        ShowKeys();
-    }
-
-    /// <summary>What the shortcut is for: the dialog's title and the edit button's name. Sets the texts again in the current language.</summary>
-    public void SetTitle(string title)
-    {
-        _title = title;
         ToolTipService.SetToolTip(_edit, Strings.HotkeyChange);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_edit, $"{Strings.HotkeyChange}: {title}");
         ShowKeys();
@@ -63,12 +61,6 @@ internal sealed class HotkeyBox
             _value = value;
             ShowKeys();
         }
-    }
-
-    public bool IsEnabled
-    {
-        get => _edit.IsEnabled;
-        set => _edit.IsEnabled = value;
     }
 
     private void ShowKeys() => Fill(_keys, _value, "SsxKeycapStyle");
@@ -138,7 +130,8 @@ internal sealed class HotkeyBox
                 e.Handled = true;
                 return;
             }
-            if (!down) return;
+            // Of PrintScreen the system only reports that it was let go.
+            if (!down && e.Key != VirtualKey.Snapshot) return;
             // Esc, Enter and Tab on their own keep their meaning in the dialog.
             if (modifiers == HotkeyModifiers.None && e.Key is VirtualKey.Escape or VirtualKey.Enter or VirtualKey.Tab) return;
             if (NameOf(key) is { } name)
@@ -162,8 +155,9 @@ internal sealed class HotkeyBox
         {
             Suspend?.Invoke(false);
         }
-        if (result == ContentDialogResult.Primary) Value = candidate;
-        else if (result == ContentDialogResult.Secondary) Value = "";
+        if (result == ContentDialogResult.None) return;
+        Value = result == ContentDialogResult.Primary ? candidate : "";
+        Changed?.Invoke();
     }
 
     private static string ModifiersOnly(HotkeyModifiers modifiers)

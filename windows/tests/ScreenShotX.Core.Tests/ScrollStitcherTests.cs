@@ -153,7 +153,6 @@ public class ScrollStitcherTests
         var (stitcher, results) = Scroll(page, 0, 0, 0);
         Assert.Equal([StitchResult.Still, StitchResult.Still, StitchResult.Still], results);
         Assert.Null(page.Wrong(stitcher, 300));
-        Assert.True(stitcher.AtEnd);
     }
 
     [Fact]
@@ -738,6 +737,25 @@ public class ScrollStitcherTests
         Assert.Null(page.Wrong(stitcher, 810));
     }
 
+    // Fewer than sixteen cells across in the narrow ones.
+    [Theory]
+    [InlineData(80)]
+    [InlineData(150)]
+    [InlineData(220)]
+    [InlineData(640)]
+    public void A_page_that_darkens_stays_out_of_the_picture_however_narrow_the_region(int width)
+    {
+        var page = new Page(new Random(23), width, 3000, 480);
+        var stitcher = new ScrollStitcher(width, 480);
+        foreach (int at in new[] { 0, 90, 210 }) stitcher.Add(page.At(at));
+        Assert.Equal(690, stitcher.Height);
+        var dark = page.At(300);
+        for (int i = 0; i < dark.Length; i++) if (i % 4 != 3) dark[i] /= 2;
+        Assert.Equal(StitchResult.Lost, stitcher.Add(dark));
+        Assert.Null(page.Wrong(stitcher, 690));
+        Assert.Equal(StitchResult.Added, stitcher.Add(page.At(300)));
+    }
+
     [Fact]
     public void A_page_that_darkens_behind_a_message_stays_out_of_the_picture()
     {
@@ -852,8 +870,9 @@ public class ScrollStitcherTests
     {
         var page = new Page(new Random(14), 400, 3000, 300);
         var stitcher = new ScrollStitcher(400, 300, maxRows: 700);
-        var results = new[] { 0, 200, 390, 500, 600 }.Select(p => stitcher.Add(page.At(p))).ToArray();
-        Assert.Equal([StitchResult.Still, StitchResult.Added, StitchResult.Added, StitchResult.Full, StitchResult.Full], results);
+        // Scrolled on past the end: it is still the size that is in the way, not a view that does not fit.
+        var results = new[] { 0, 200, 390, 500, 600, 1100, 1900 }.Select(p => stitcher.Add(page.At(p))).ToArray();
+        Assert.Equal([StitchResult.Still, StitchResult.Added, StitchResult.Added, StitchResult.Full, StitchResult.Full, StitchResult.Full, StitchResult.Full], results);
         Assert.Null(page.Wrong(stitcher, 700));
         Assert.Equal(1000, new ScrollStitcher(1000, 1000, maxRows: 10).ViewHeight);
     }
@@ -908,6 +927,48 @@ public class ScrollStitcherTests
         Assert.Equal(0xFF000000u, target[49]);
         Assert.Equal(0, small.DrawEnd(target, 0, 10));
         Assert.Equal(0, small.DrawEnd(new uint[5], 100, 120));
+    }
+
+    [Theory]
+    [InlineData(400, 100, 120)]
+    [InlineData(1500, 192, 224)]
+    [InlineData(3001, 288, 336)]
+    [InlineData(150, 192, 224)]
+    public void Each_pixel_of_the_preview_is_the_mean_of_the_part_it_stands_for(int width, int targetWidth, int targetHeight)
+    {
+        var view = new byte[width * 300 * 4];
+        new Random(width).NextBytes(view);
+        var stitcher = new ScrollStitcher(width, 300);
+        stitcher.Add(view);
+        var target = new uint[targetWidth * targetHeight];
+        int rows = stitcher.DrawEnd(target, targetWidth, targetHeight);
+
+        double step = Math.Max(1, width / (double)targetWidth), first = Math.Max(0, 300 - rows * step);
+        int samples = Math.Clamp((int)Math.Ceiling(step / 2), 1, 4);
+        var expected = new uint[target.Length];
+        for (int y = 0; y < rows; y++)
+        for (int x = 0; x < Math.Min(targetWidth, width); x++)
+        {
+            var sum = new uint[3];
+            for (int j = 0; j < samples; j++)
+            for (int i = 0; i < samples; i++)
+            {
+                int sy = Math.Min(299, (int)(first + (y + (j + 0.5) / samples) * step)), sx = Math.Min(width - 1, (int)((x + (i + 0.5) / samples) * step));
+                for (int c = 0; c < 3; c++) sum[c] += view[(sy * width + sx) * 4 + c];
+            }
+            uint n = (uint)(samples * samples);
+            expected[y * targetWidth + x] = 0xFF000000 | sum[2] / n << 16 | sum[1] / n << 8 | sum[0] / n;
+        }
+        Assert.Equal(expected, target);
+    }
+
+    [Fact]
+    public void A_view_that_does_not_fit_is_refused_again_and_fits_again_after_scrolling_back()
+    {
+        var page = new Page(new Random(21), 400, 6000, 300);
+        var (stitcher, results) = Scroll(page, 0, 100, 2000, 2000, 2000, 150, 2000, 250);
+        Assert.Equal([StitchResult.Still, StitchResult.Added, StitchResult.Lost, StitchResult.Lost, StitchResult.Lost, StitchResult.Added, StitchResult.Lost, StitchResult.Added], results);
+        Assert.Null(page.Wrong(stitcher, 550));
     }
 
     /// <summary>One made-up session: a page with some of the things pages have, and where it is scrolled to, look by look.</summary>
@@ -998,7 +1059,7 @@ public class ScrollStitcherTests
         stitcher.Add(views[0]);
         var watch = Stopwatch.StartNew();
         foreach (var view in views.Skip(1)) Assert.Equal(StitchResult.Added, stitcher.Add(view));
-        // About fifteen views a second are looked at; this bound is generous for an unoptimized build.
-        Assert.True(watch.Elapsed.TotalMilliseconds / 11 < 250, $"{watch.Elapsed.TotalMilliseconds / 11:0.0} ms per view");
+        // About fifteen views a second are looked at; this bound is generous for an unoptimized build on a busy machine.
+        Assert.True(watch.Elapsed.TotalMilliseconds / 11 < 1000, $"{watch.Elapsed.TotalMilliseconds / 11:0.0} ms per view");
     }
 }

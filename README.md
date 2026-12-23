@@ -43,7 +43,7 @@ Later versions are installed from the app's update check.
 | Pin the clipboard, or bring back the last closed pin | `F3` |
 | Hide / show all pins | `Shift+F3` |
 
-During a capture: `Enter` copies, `Mod+T` pins, `Mod+S` saves, `Esc` leaves. On Windows, `L` starts a scrolling capture of the selection. `Mod` is ⌘ on macOS and Ctrl on Windows. On a Mac keyboard, hold `Fn` for `F1`, or change the hotkeys in the settings. All keys are listed in [docs/spec/04-commands-hotkeys.md](docs/spec/04-commands-hotkeys.md).
+During a capture: `Enter` copies, `Mod+T` pins, `Mod+S` saves, `Esc` leaves. On Windows, `L` starts a scrolling capture of the selection and `H` lists all keys. `Mod` is ⌘ on macOS and Ctrl on Windows. On a Mac keyboard, hold `Fn` for `F1`, or change the hotkeys in the settings. All keys are listed in [docs/spec/04-commands-hotkeys.md](docs/spec/04-commands-hotkeys.md).
 
 The executable is also a command-line client (`--help` lists the commands):
 

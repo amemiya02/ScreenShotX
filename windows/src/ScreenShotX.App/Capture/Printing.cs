@@ -17,12 +17,7 @@ internal static unsafe class Printing
     /// </summary>
     public static HDC AskPrinter(HWND owner)
     {
-        // The self-test must never bring up a dialog, let alone print.
-        if (Dialogs.Silent)
-        {
-            Dialogs.Shown.Add("print dialog");
-            return default;
-        }
+        if (Dialogs.Skipped("print dialog")) return default;
         var dialog = new PRINTDLGW
         {
             lStructSize = (uint)sizeof(PRINTDLGW),
@@ -128,13 +123,5 @@ internal static unsafe class Printing
         {
             ArrayPool<byte>.Shared.Return(rows);
         }
-    }
-
-    /// <summary>A device context for a printer by its name, without any dialog; nothing when there is no such printer.</summary>
-    public static HDC Open(string printerName)
-    {
-        fixed (char* driver = "WINSPOOL")
-        fixed (char* device = printerName)
-            return PInvoke.CreateDCW(driver, device, null, null);
     }
 }

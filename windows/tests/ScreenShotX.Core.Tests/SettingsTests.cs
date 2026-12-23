@@ -7,6 +7,15 @@ namespace ScreenShotX.Core.Tests;
 public class HotkeyTests
 {
     [Theory]
+    [InlineData("Mod+F1", "ctrl + f1", true)]
+    [InlineData("Shift+Alt+a", "Alt+Shift+A", true)]
+    [InlineData("F1", "F2", false)]
+    [InlineData("F1", "Shift+F1", false)]
+    [InlineData("", "", false)] // two commands without a shortcut do not share one
+    [InlineData("nonsense", "nonsense", false)]
+    public void TwoTextsForOneCombinationAreRecognized(string one, string other, bool same) => Assert.Equal(same, Hotkey.Same(one, other));
+
+    [Theory]
     [InlineData("F1", HotkeyModifiers.None, "F1")]
     [InlineData("shift+f3", HotkeyModifiers.Shift, "F3")]
     [InlineData("Ctrl + Shift + a", HotkeyModifiers.Ctrl | HotkeyModifiers.Shift, "A")]
@@ -32,7 +41,7 @@ public class HotkeyTests
     [Fact]
     public void WritesModToTheFile_AndCtrlForPeople()
     {
-        Hotkey.TryParse("shift+ctrl+printscreen", out var hotkey);
+        Assert.True(Hotkey.TryParse("shift+ctrl+printscreen", out var hotkey));
         Assert.Equal("Mod+Shift+PrintScreen", hotkey.ToString());
         Assert.Equal("Ctrl+Shift+PrintScreen", hotkey.ToDisplayString());
         Assert.Equal("Shift+F3", new Hotkey(HotkeyModifiers.Shift, "F3").ToString());
@@ -208,7 +217,7 @@ public class SettingsTests
             {
               "version": 1,
               "somethingFromTheFuture": { "nested": [1, 2] },
-              "hotkeys": { "switchGroup": "Mod+F4", "pin": "F4" },
+              "hotkeys": { "commandOfTheFuture": "Mod+F4", "pin": "F4" },
               "uppercaseHex": true
             }
             """);
@@ -216,12 +225,49 @@ public class SettingsTests
         var json = Written(read);
 
         Assert.Equal(2, json["somethingFromTheFuture"]!["nested"]!.AsArray().Count);
-        Assert.Equal("Mod+F4", (string)json["hotkeys"]!["switchGroup"]!);
+        Assert.Equal("Mod+F4", (string)json["hotkeys"]!["commandOfTheFuture"]!);
         Assert.Equal("F4", (string)json["hotkeys"]!["pin"]!);
         Assert.True((bool)json["uppercaseHex"]!);
         Assert.True((bool)json["omitHexHash"]!);
         // And they stay through a copy, as the preferences window makes one.
         Assert.Equal(read.ToJson(), read.Clone().ToJson());
+    }
+
+    [Fact]
+    public void AFileOfALaterVersionKeepsItsNumber()
+    {
+        Assert.Equal(3, (int)Written(Settings.FromJson("""{ "version": 3, "autoSave": true }""").Clone())["version"]!);
+        foreach (string odd in new[] { "0", "-1", "\"x\"", "1.5" })
+            Assert.Equal(1, (int)Written(Settings.FromJson($"{{ \"version\": {odd} }}"))["version"]!);
+    }
+
+    [Fact]
+    public void AKeyGivenTwiceIsAFileThatCannotBeRead() =>
+        Assert.Throws<JsonException>(() => Settings.FromJson("""{ "autoSave": true, "autoSave": false }"""));
+
+    [Fact]
+    public void WhatChangedBetweenTwoVersionsIsCarriedOverToAThird()
+    {
+        var before = Settings.FromJson("""
+            { "autoSave": true, "maxHistoryAreas": 3, "hotkeys": { "pin": "F9", "future": "F7" }, "hotCorners": { "topLeft": "pin", "topRight": "quit" },
+              "colorFormats": ["hex"], "goes": { "a": 1 }, "partly": { "a": 1, "b": 2 }, "stays": null }
+            """);
+        var after = Settings.FromJson("""
+            { "maxHistoryAreas": 4, "hotkeys": { "capture": "F8", "future": "F7" }, "hotCorners": { "topLeft": "pin", "bottomLeft": "capture" },
+              "colorFormats": ["rgb"], "partly": { "a": 5 }, "stays": null, "comes": { "c": 1 } }
+            """);
+        var third = Settings.FromJson("""
+            { "autoSave": true, "uppercaseHex": true, "hotkeys": { "pin": "F9", "togglePins": "F6" }, "hotCorners": { "topLeft": "whiteboard", "topRight": "quit" },
+              "goes": { "a": 1 }, "partly": { "a": 1, "b": 2, "c": 3 } }
+            """);
+        var result = third.WithChanges(before, after);
+        var expected = Settings.FromJson("""
+            { "maxHistoryAreas": 4, "uppercaseHex": true, "hotkeys": { "capture": "F8", "togglePins": "F6" }, "hotCorners": { "topLeft": "whiteboard", "bottomLeft": "capture" },
+              "colorFormats": ["rgb"], "partly": { "a": 5, "c": 3 }, "comes": { "c": 1 } }
+            """);
+        Assert.True(JsonNode.DeepEquals(Written(expected), Written(result)), result.ToJson());
+        // Nothing changed: nothing is carried over.
+        Assert.Equal(third.ToJson(), third.WithChanges(before, before).ToJson());
     }
 
     [Fact]
@@ -308,23 +354,19 @@ public class FileNameTemplateTests
     public void Pin_keys_have_their_defaults_and_round_trip()
     {
         var s = new Settings();
-        Assert.Equal((20, true, false, PinBackground.PseudoTransparent, false, true, true, false, true, true),
-            (s.PinSnapDistance, s.PinFlashOnGroupSwitch, s.PinKeepOriginalOnDrop, s.PinBackgroundMode, s.PinIgnoreHtml, s.PinEdgeResize,
-             s.PinDuplicateCheck, s.PinMultiSelectIncludesActive, s.PinConfirmCloseMultiple, s.PinConfirmDestroyMultiple));
+        Assert.Equal((20, true, false, PinBackground.PseudoTransparent, false),
+            (s.PinSnapDistance, s.PinFlashOnGroupSwitch, s.PinKeepOriginalOnDrop, s.PinBackgroundMode, s.PinIgnoreHtml));
         Assert.Equal("Mod+F3", s.Hotkeys.SwitchGroup);
 
         var read = Settings.FromJson("""
             { "pinSnapDistance": 900, "pinFlashOnGroupSwitch": false, "pinKeepOriginalOnDrop": true,
-              "pinBackgroundMode": "lightCheckerboard", "pinIgnoreHtml": true, "pinEdgeResize": false,
-              "pinDuplicateCheck": false, "pinMultiSelectIncludesActive": true, "pinConfirmCloseMultiple": false,
-              "pinConfirmDestroyMultiple": false, "hotkeys": { "switchGroup": "Mod+Alt+G" } }
+              "pinBackgroundMode": "lightCheckerboard", "pinIgnoreHtml": true, "hotkeys": { "switchGroup": "Mod+Alt+G" } }
             """);
         Assert.Equal(200, read.PinSnapDistance);
         Assert.False(read.PinFlashOnGroupSwitch);
         Assert.True(read.PinKeepOriginalOnDrop);
         Assert.Equal(PinBackground.LightCheckerboard, read.PinBackgroundMode);
-        Assert.True(read.PinIgnoreHtml && read.PinMultiSelectIncludesActive);
-        Assert.False(read.PinEdgeResize || read.PinDuplicateCheck || read.PinConfirmCloseMultiple || read.PinConfirmDestroyMultiple);
+        Assert.True(read.PinIgnoreHtml);
         Assert.Equal("Mod+Alt+G", read.Hotkeys.SwitchGroup);
 
         var again = Settings.FromJson(read.ToJson());
@@ -332,5 +374,31 @@ public class FileNameTemplateTests
         Assert.Equal("Mod+Alt+G", again.Hotkeys.SwitchGroup);
         // An unknown mode keeps the default.
         Assert.Equal(PinBackground.PseudoTransparent, Settings.FromJson("""{ "pinBackgroundMode": "plaid" }""").PinBackgroundMode);
+    }
+
+    [Theory]
+    [InlineData("wheelChangesStrokeWidth", "false")]
+    [InlineData("blockWinKey", "true")]
+    [InlineData("crossLinesDisabled", "true")]
+    [InlineData("soundFile", "\"C:\\\\click.wav\"")]
+    [InlineData("detectConservativeProcesses", "[\"a.exe\"]")]
+    [InlineData("pinEdgeResize", "false")]
+    [InlineData("pinDuplicateCheck", "false")]
+    [InlineData("pinMultiSelectIncludesActive", "true")]
+    [InlineData("pinConfirmCloseMultiple", "false")]
+    [InlineData("pinConfirmDestroyMultiple", "false")]
+    [InlineData("hotkeys.pasteAsImage", "\"F9\"")]
+    [InlineData("hotkeys.pasteAsText", "\"F10\"")]
+    public void A_setting_that_is_gone_does_nothing_and_stays_in_the_file(string key, string value)
+    {
+        // The other platform, or an older version going back to, may still read it (spec 05 §5.1).
+        string[] path = key.Split('.');
+        string file = path.Length == 1 ? $"{{ \"{key}\": {value} }}" : $"{{ \"{path[0]}\": {{ \"{path[1]}\": {value} }} }}";
+        var read = Settings.FromJson(file);
+        Assert.Null(read.Value(key));
+        read.PinSnapDistance = 33;
+        var written = JsonNode.Parse(read.ToJson())!;
+        Assert.Equal(JsonNode.Parse(value)!.ToJsonString(), (path.Length == 1 ? written[key] : written[path[0]]![path[1]])!.ToJsonString());
+        Assert.Equal(33, (int)written["pinSnapDistance"]!);
     }
 }

@@ -24,8 +24,7 @@ internal sealed class ElementFinder
     private Worker _worker = new();
 
     /// <summary>Asks for the element at p inside window. The answer is announced by posting message to notify, with the query number as wParam.</summary>
-    /// <param name="conservative">Do not ask the program itself: only its child windows are looked at (spec 01 §1.5).</param>
-    public void Ask(int query, HWND window, PointI p, HWND notify, uint message, bool conservative = false)
+    public void Ask(int query, HWND window, PointI p, HWND notify, uint message)
     {
         if (_worker.BusyMilliseconds > StuckMilliseconds)
         {
@@ -33,7 +32,7 @@ internal sealed class ElementFinder
             _worker.Abandon();
             _worker = new Worker();
         }
-        _worker.Ask(new Request(query, window, p, notify, message, conservative));
+        _worker.Ask(new Request(query, window, p, notify, message));
     }
 
     /// <summary>
@@ -42,7 +41,7 @@ internal sealed class ElementFinder
     /// </summary>
     public (int Query, RectI? Rect, List<RectI> Chain)? Take() => _worker.Take();
 
-    private readonly record struct Request(int Query, HWND Window, PointI Point, HWND Notify, uint Message, bool Conservative);
+    private readonly record struct Request(int Query, HWND Window, PointI Point, HWND Notify, uint Message);
 
     /// <summary>The file name of the program a window belongs to, such as "app.exe"; null when it cannot be told.</summary>
     public static unsafe string? ProcessName(HWND window)
@@ -122,17 +121,10 @@ internal sealed class ElementFinder
         {
             IUIAutomation* automation = null;
             IUIAutomationTreeWalker* walker = null;
-            bool comInit = false;
+            bool comInit = false, unavailable = false;
             try
             {
                 comInit = PInvoke.CoInitializeEx(null, COINIT.COINIT_MULTITHREADED).Succeeded;
-                automation = Create();
-                if (automation is not null) ControlViewWalker(automation, &walker);
-                if (automation is null || walker is null)
-                {
-                    Log.Warn("UI Automation is not available; interface elements cannot be detected");
-                    return;
-                }
                 while (!_abandoned)
                 {
                     _wake.WaitOne();
@@ -149,8 +141,12 @@ internal sealed class ElementFinder
                         var chain = new List<RectI>();
                         try
                         {
-                            if (request.Conservative) FindChildWindows(request.Window, request.Point, chain);
-                            else Find(automation, walker, request.Window, request.Point, chain);
+                            // Made with the first question, and again when that failed.
+                            if (automation is null) automation = Create();
+                            if (automation is not null && walker is null) ControlViewWalker(automation, &walker);
+                            if (walker is not null) Find(automation, walker, request.Window, request.Point, chain);
+                            else if (!unavailable) Log.Warn("UI Automation is not available; interface elements cannot be detected");
+                            unavailable = walker is null;
                         }
                         catch (Exception ex)
                         {
@@ -276,40 +272,6 @@ internal sealed class ElementFinder
                 if (best is not null) best->Release();
                 if (element is not null) element->Release();
             }
-        }
-
-        [ThreadStatic] private static List<RectI>? _children;
-        [ThreadStatic] private static PointI _childPoint;
-
-        /// <summary>
-        /// The conservative way: the program is not asked anything. Only the child windows the
-        /// system itself knows about are looked at, the largest first.
-        /// </summary>
-        private static void FindChildWindows(HWND window, PointI p, List<RectI> chain)
-        {
-            _children = chain;
-            _childPoint = p;
-            try
-            {
-                PInvoke.EnumChildWindows(window, &ChildCallback, default);
-            }
-            finally
-            {
-                _children = null;
-            }
-            chain.Sort((a, b) => ((long)b.Width * b.Height).CompareTo((long)a.Width * a.Height));
-        }
-
-        [System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
-        private static BOOL ChildCallback(HWND child, LPARAM state)
-        {
-            if (_children is not { } list || list.Count >= MaxChildren) return false;
-            if (PInvoke.IsWindowVisible(child) && PInvoke.GetWindowRect(child, out var r))
-            {
-                var rect = RectI.FromEdges(r.left, r.top, r.right, r.bottom);
-                if (!rect.IsEmpty && rect.Contains(_childPoint)) list.Add(rect);
-            }
-            return true;
         }
     }
 }

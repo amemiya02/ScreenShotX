@@ -7,7 +7,7 @@ using Windows.Win32.UI.Input.KeyboardAndMouse;
 namespace ScreenShotX.App.Capture;
 
 // The annotation toolbar (spec 02 §2.6, §2.7) in the Windows 11 look: a floating rounded
-// acrylic surface, icons from the system icon font, three groups set off by thin dividers, and a
+// acrylic surface, icons from the system icon font, four groups set off by thin dividers, and a
 // second row of compact controls (swatches, a stepper, a slider, toggle chips). Where each
 // cell is comes from ToolbarLayout; only the drawing is here.
 internal sealed unsafe partial class OverlayWindow
@@ -16,7 +16,7 @@ internal sealed unsafe partial class OverlayWindow
     private const string GlyphRectangle = "", GlyphCircle = "", GlyphLine = "", GlyphArrow = "";
     private const string GlyphPencil = "", GlyphHighlighter = "", GlyphFont = "", GlyphEraser = "";
     private const string GlyphUndo = "", GlyphRedo = "", GlyphClose = "", GlyphRecognize = "", GlyphScroll = "";
-    private const string GlyphPin = "", GlyphSave = "", GlyphCopy = "";
+    private const string GlyphCheck = "", GlyphPin = "", GlyphSave = "", GlyphCopy = "";
     private const string GlyphMinus = "", GlyphPlus = "", GlyphBold = "", GlyphItalic = "";
     private const string GlyphFilled = "", GlyphInk = "";
 
@@ -44,7 +44,7 @@ internal sealed unsafe partial class OverlayWindow
         if (fading)
         {
             PushLayer(shown);
-            var slide = Translation(0, MathF.Round((1 - shown) * Theme.SlideDip * scale));
+            var slide = Graphics.Translation(0, MathF.Round((1 - shown) * Theme.SlideDip * scale));
             _target->SetTransform(&slide);
         }
 
@@ -79,16 +79,24 @@ internal sealed unsafe partial class OverlayWindow
                 _ => true,
             };
 
-            // Undo and redo, and the outputs, are groups of their own.
-            if (button is ToolbarButton.Undo or ToolbarButton.Cancel)
+            // Undo and redo, what reads the region, and the ways to end are groups of their own.
+            if (button is ToolbarButton.Undo or ToolbarButton.Ocr or ToolbarButton.Cancel)
             {
                 float cy = (box.top + box.bottom) / 2;
                 Fill(Graphics.Rect(box.left, MathF.Round(cy - divider / 2), box.left + hairline, MathF.Round(cy + divider / 2)), 0, Theme.Divider);
             }
 
-            if (selected) Fill(pill, control, hover ? Theme.AccentFill.WithAlpha(0.9f) : Theme.AccentFill);
-            else if (hover && enabled) Fill(pill, control, pressed ? Theme.PressedFill : Theme.HoverFill);
-            var ink = selected ? Theme.OnAccent : !enabled ? Theme.TextDisabled : hover && pressed ? Theme.TextSecondary : Theme.Text;
+            bool main = enabled && button == _session.MainButton;
+            if (main) Fill(pill, control, hover ? Theme.AccentFill.WithAlpha(pressed ? 0.8f : 0.9f) : Theme.AccentFill);
+            else if (selected) Fill(pill, control, Theme.SelectedFill);
+            if (hover && enabled && !main) Fill(pill, control, pressed ? Theme.PressedFill : Theme.HoverFill);
+            if (selected)
+            {
+                // The mark of the selected tool, as under the selected tab of a Windows 11 window.
+                float half = 6 * scale, thick = MathF.Max(2f, MathF.Round(2 * scale)), middle = (box.left + box.right) / 2;
+                Fill(Graphics.Rect(middle - half, pill.bottom - thick, middle + half, pill.bottom), thick / 2, Theme.OnSelected);
+            }
+            var ink = main ? Theme.OnAccent : selected ? Theme.OnSelected : !enabled ? Theme.TextDisabled : hover && pressed ? Theme.TextSecondary : Theme.Text;
             DrawIcon(button, box, scale, ink);
         }
 
@@ -96,7 +104,7 @@ internal sealed unsafe partial class OverlayWindow
 
         if (fading)
         {
-            var identity = Identity;
+            var identity = Graphics.Identity;
             _target->SetTransform(&identity);
             _target->PopLayer();
         }
@@ -121,7 +129,7 @@ internal sealed unsafe partial class OverlayWindow
             ToolbarButton.Cancel => GlyphClose,
             ToolbarButton.Ocr => GlyphRecognize,
             ToolbarButton.Scroll => GlyphScroll,
-            ToolbarButton.Pin => GlyphPin,
+            ToolbarButton.Pin => _session.IsPinEditing ? GlyphCheck : GlyphPin,
             ToolbarButton.Save => GlyphSave,
             ToolbarButton.Copy => GlyphCopy,
             _ => null,
@@ -263,7 +271,7 @@ internal sealed unsafe partial class OverlayWindow
             case ToolOption.Opacity:
             {
                 // A Windows 11 slider: a thin track, filled in the accent colour up to the thumb.
-                var (trackLeft, trackRight) = CaptureSession.OpacityTrack(cell);
+                var (trackLeft, trackRight) = AnnotationEditor.OpacityTrack(cell);
                 float left = trackLeft - Bounds.Left, right = trackRight - Bounds.Left;
                 float knob = left + (right - left) * style.Opacity, half = MathF.Max(1f, 2f * scale);
                 Fill(Graphics.Rect(left, cy - half, right, cy + half), half, Theme.TrackFill);
@@ -276,7 +284,7 @@ internal sealed unsafe partial class OverlayWindow
             }
         }
 
-        // The rest are toggle chips: the accent colour while they are on.
+        // The rest are toggles, marked like a selected tool while they are on.
         bool on = option switch
         {
             ToolOption.Filled => style.Filled,
@@ -289,9 +297,9 @@ internal sealed unsafe partial class OverlayWindow
             _ => false,
         };
         var chip = Inset(box, Theme.ControlInsetDip * scale);
-        if (on) Fill(chip, control, hover ? Theme.AccentFill.WithAlpha(0.9f) : Theme.AccentFill);
-        else if (hover) Fill(chip, control, pressed ? Theme.PressedFill : Theme.HoverFill);
-        var ink = on ? Theme.OnAccent : pressed ? Theme.TextSecondary : Theme.Text;
+        if (on) Fill(chip, control, Theme.SelectedFill);
+        if (hover) Fill(chip, control, pressed ? Theme.PressedFill : Theme.HoverFill);
+        var ink = on ? Theme.OnSelected : pressed ? Theme.TextSecondary : Theme.Text;
         float icon = Theme.IconDip * scale;
 
         switch (option)
@@ -373,10 +381,10 @@ internal sealed unsafe partial class OverlayWindow
         float scale = Monitor.Scale;
         var (name, detail) = TooltipParts(text);
         float font = OverlayStyle.LabelFontDip * scale;
-        var first = Text(name, Theme.CjkFont, font, false, out float nameW, out float th);
+        var first = Text(name, Theme.UiFont, font, false, out float nameW, out float th);
         float detailW = 0, gap = OverlayStyle.Px(8f, scale);
         IDWriteTextLayout* second = null;
-        if (detail is not null) second = Text(detail, Theme.CjkFont, font, false, out detailW, out _);
+        if (detail is not null) second = Text(detail, Theme.UiFont, font, false, out detailW, out _);
         float tw = nameW + (second is null ? 0 : gap + detailW);
 
         int padX = OverlayStyle.Px(9f, scale), padY = OverlayStyle.Px(5f, scale);

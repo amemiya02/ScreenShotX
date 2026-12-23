@@ -38,8 +38,8 @@ internal static unsafe class TrayIcon
 
                 float coverage = tile / (Samples * Samples), white = mark / tile;
                 // A gentle vertical gradient on the tile.
-                uint back = Mix(TopRgb, BottomRgb, (y + 0.5f) / size);
-                uint rgb = Mix(back, 0xFFFFFF, white);
+                uint back = Contrast.Mix(TopRgb, BottomRgb, (y + 0.5f) / size);
+                uint rgb = Contrast.Mix(back, 0xFFFFFF, white);
                 // Icon bitmaps require premultiplied alpha.
                 uint a = (uint)(coverage * 255 + 0.5f);
                 uint r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF;
@@ -79,15 +79,5 @@ internal static unsafe class TrayIcon
 
         return ((onLeft || onRight) && (nearTop || nearBottom)) ||
                ((onTop || onBottom) && (nearLeft || nearRight));
-    }
-
-    private static uint Mix(uint a, uint b, float t)
-    {
-        uint Channel(int shift)
-        {
-            float x = (a >> shift) & 0xFF, y = (b >> shift) & 0xFF;
-            return (uint)Math.Clamp(MathF.Round(x + (y - x) * t), 0, 255) << shift;
-        }
-        return Channel(16) | Channel(8) | Channel(0);
     }
 }

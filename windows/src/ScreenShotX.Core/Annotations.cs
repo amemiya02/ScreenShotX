@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 
 namespace ScreenShotX.Core;
@@ -102,87 +103,98 @@ public sealed record Annotation
     }
 }
 
+/// <summary>The parts of a style that can be changed one by one on an annotation picked up again (spec 02 §2.7).</summary>
+public enum StylePart
+{
+    Color,
+    Opacity,
+    LineWidth,
+    FontSize,
+    Strength,
+    LineStyle,
+    Filled,
+    Rounded,
+    /// <summary>Bold, italic, outline and the font.</summary>
+    Text,
+}
+
+/// <summary>A document at one moment. It never changes, so it can be kept and put back.</summary>
+public sealed record AnnotationState(IReadOnlyList<Annotation> Items, ImmutableStack<IReadOnlyList<Annotation>> Undo, ImmutableStack<IReadOnlyList<Annotation>> Redo)
+{
+    public static readonly AnnotationState Empty = new([], [], []);
+
+    /// <summary>The annotation changed last and how, when more changes of that kind belong to the same undo step.</summary>
+    public (int Id, string Change)? Last { get; init; }
+}
+
 /// <summary>The annotations on one image, with undo and redo (spec 02 §2.5).</summary>
 public sealed class AnnotationDocument
 {
-    private readonly Stack<IReadOnlyList<Annotation>> _undo = new();
-    private readonly Stack<IReadOnlyList<Annotation>> _redo = new();
-    private List<Annotation> _items = new();
     private int _nextId = 1;
 
-    public IReadOnlyList<Annotation> Items => _items;
-    public bool CanUndo => _undo.Count > 0;
-    public bool CanRedo => _redo.Count > 0;
+    public AnnotationState State { get; set; } = AnnotationState.Empty;
+
+    public IReadOnlyList<Annotation> Items => State.Items;
+    public bool CanUndo => !State.Undo.IsEmpty;
+    public bool CanRedo => !State.Redo.IsEmpty;
 
     /// <summary>Adds an annotation; the id of the one passed in is replaced with a fresh one.</summary>
     public Annotation Add(Annotation annotation)
     {
-        Remember();
         var added = annotation with { Id = _nextId++ };
-        _items.Add(added);
+        Change([.. Items, added]);
         return added;
     }
 
-    /// <summary>Replaces the annotation with the same id. Counts as one undoable step.</summary>
-    public bool Replace(Annotation annotation)
+    /// <summary>
+    /// Replaces the annotation with the same id. Counts as one undoable step, or as none when
+    /// nothing is different. Changes of the same annotation that follow each other and have the
+    /// same <paramref name="change"/> are one step together.
+    /// </summary>
+    public bool Replace(Annotation annotation, string? change = null)
     {
-        int index = _items.FindIndex(a => a.Id == annotation.Id);
-        if (index < 0) return false;
-        Remember();
-        _items[index] = annotation;
+        if (Find(annotation.Id) is not { } old || Same(old, annotation)) return false;
+        Change([.. Items.Select(a => a == old ? annotation : a)], change is null ? null : (annotation.Id, change));
         return true;
     }
 
     public bool Remove(int id)
     {
-        int index = _items.FindIndex(a => a.Id == id);
-        if (index < 0) return false;
-        Remember();
-        _items.RemoveAt(index);
+        if (Find(id) is null) return false;
+        Change([.. Items.Where(a => a.Id != id)]);
         return true;
     }
 
-    public Annotation? Find(int id) => _items.Find(a => a.Id == id);
+    public Annotation? Find(int id) => Items.FirstOrDefault(a => a.Id == id);
 
     /// <summary>
     /// Starts over with stored annotations (a replayed capture, spec 01 §1.8). Each gets a fresh
     /// id; there is nothing to undo afterwards.
     /// </summary>
-    public void Load(IEnumerable<Annotation> annotations)
-    {
-        ClearAll();
-        foreach (var a in annotations) _items.Add(a with { Id = _nextId++ });
-    }
+    public void Load(IEnumerable<Annotation> annotations) =>
+        State = AnnotationState.Empty with { Items = [.. annotations.Select(a => a with { Id = _nextId++ })] };
 
     public bool Undo()
     {
-        if (_undo.Count == 0) return false;
-        _redo.Push(_items);
-        _items = new List<Annotation>(_undo.Pop());
+        if (!CanUndo) return false;
+        State = new AnnotationState(State.Undo.Peek(), State.Undo.Pop(), State.Redo.Push(Items));
         return true;
     }
 
     public bool Redo()
     {
-        if (_redo.Count == 0) return false;
-        _undo.Push(_items);
-        _items = new List<Annotation>(_redo.Pop());
+        if (!CanRedo) return false;
+        State = new AnnotationState(State.Redo.Peek(), State.Undo.Push(Items), State.Redo.Pop());
         return true;
     }
 
     /// <summary>Removes everything. This cannot be undone (spec 02 §2.5).</summary>
-    public void ClearAll()
-    {
-        _items = new List<Annotation>();
-        _undo.Clear();
-        _redo.Clear();
-    }
+    public void ClearAll() => State = AnnotationState.Empty;
 
-    private void Remember()
-    {
-        _undo.Push(_items.ToArray());
-        _redo.Clear();
-    }
+    private void Change(IReadOnlyList<Annotation> items, (int Id, string Change)? change = null) =>
+        State = new AnnotationState(items, change is not null && change == State.Last ? State.Undo : State.Undo.Push(Items), []) { Last = change };
+
+    private static bool Same(Annotation a, Annotation b) => a.Points.SequenceEqual(b.Points) && a with { Points = b.Points } == b;
 }
 
 /// <summary>What of a selected annotation the pointer is on (spec 02 §2.5, re-editing).</summary>
@@ -445,6 +457,30 @@ public static class AnnotationGeometry
                 return original with { Points = [new PointF2(l, t), new PointF2(r, b)] };
             }
         }
+    }
+
+    /// <summary>
+    /// The annotation with one part of a style, or as it is when its kind has no such part: a
+    /// text has no line width, a mosaic no colour.
+    /// </summary>
+    /// <param name="scale">Scale factor of the screen the annotation is on; sizes in a style are in logical units.</param>
+    public static Annotation Restyled(Annotation a, StylePart part, ToolStyle style, float scale)
+    {
+        bool outline = a.Kind is AnnotationKind.Rectangle or AnnotationKind.Ellipse;
+        bool line = outline || a.Kind is AnnotationKind.Line or AnnotationKind.Arrow or AnnotationKind.Pen;
+        return part switch
+        {
+            StylePart.Color when UsesColor(a.Kind) => a with { Color = style.Color },
+            StylePart.Opacity when UsesColor(a.Kind) => a with { Opacity = style.Opacity },
+            StylePart.LineWidth when line || IsStroke(a) || a.Kind == AnnotationKind.Number => a with { StrokeWidth = style.LinePx(scale) },
+            StylePart.FontSize when a.Kind == AnnotationKind.Text => a with { FontSize = style.FontPx(scale) },
+            StylePart.Strength when a.Kind is AnnotationKind.Mosaic or AnnotationKind.Blur => a with { Strength = style.StrengthPx(scale) },
+            StylePart.LineStyle when line => a with { Line = style.Line },
+            StylePart.Filled when outline => a with { Filled = style.Filled },
+            StylePart.Rounded when a.Kind == AnnotationKind.Rectangle => a with { CornerRadius = style.CornerRadius * scale },
+            StylePart.Text when a.Kind == AnnotationKind.Text => a with { Bold = style.Bold, Italic = style.Italic, Outline = style.Outline, FontName = style.FontName },
+            _ => a,
+        };
     }
 
     /// <summary>

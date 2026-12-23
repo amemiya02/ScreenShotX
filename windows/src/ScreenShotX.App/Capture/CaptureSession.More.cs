@@ -13,16 +13,17 @@ internal sealed unsafe partial class CaptureSession
     /// <summary>Posted to a capture window when the answer to an element query is in; wParam is the query's number.</summary>
     public const uint ElementResultMessage = PInvoke.WM_APP + 21;
 
-    private const int ScanE = 0x12, ScanP = 0x19, Scan2 = 0x03, ScanLeftBracket = 0x1A, ScanRightBracket = 0x1B;
+    private const int ScanE = 0x12, ScanH = 0x23, ScanP = 0x19, Scan2 = 0x03, ScanLeftBracket = 0x1A, ScanRightBracket = 0x1B;
     private const double AltTapMilliseconds = 400, EscapeTwiceMilliseconds = 700;
     private const nuint MessageTimer = 7;
 
     // The sixteen custom colours of the colour dialog, kept while the app runs.
     private static readonly uint[] CustomColors = new uint[16];
 
-    private bool _whiteboard;
     private bool _singleScreenWhiteboard;
     private bool _toolbarHidden;
+    /// <summary>The hints list every key that works, not just the most useful ones.</summary>
+    private bool _allKeys;
     private bool _spaceDown;
     private bool _refreshing;
     private bool _inDialog;
@@ -42,7 +43,7 @@ internal sealed unsafe partial class CaptureSession
     private long _messageUntil;
 
     /// <summary>True while the capture screen is a whiteboard (spec 01 §1.9).</summary>
-    public bool IsWhiteboard => _whiteboard;
+    public bool IsWhiteboard => _canvas is { Whiteboard: true };
 
     /// <summary>True while interface elements, not just windows, are offered as the region (spec 01 §1.5).</summary>
     public bool ElementMode => _elementMode;
@@ -66,15 +67,14 @@ internal sealed unsafe partial class CaptureSession
     public bool CanScroll => !FixedRegion;
 
     /// <summary>A pin being annotated and the whiteboard keep their area: it cannot be moved, resized or chosen again.</summary>
-    private bool FixedRegion => _editingPin is not null || _whiteboard;
+    private bool FixedRegion => _canvas is { FixedRegion: true };
 
     private void ResetExtras()
     {
-        _whiteboard = false;
         _singleScreenWhiteboard = false;
         _scrollPending = false;
-        _toolbarHidden = false;
-        _spaceDown = false;
+        _toolbarHidden = _allKeys = false;
+        _spaceDown = _altDown = false;
         _elementRect = null;
         // Answers still on their way belong to a capture that is over.
         _elementFloor = ++_elementQuery;
@@ -130,10 +130,7 @@ internal sealed unsafe partial class CaptureSession
         {
             _elementAsked = Cursor;
             _elements ??= new ElementFinder();
-            // Programs on the conservative list are not asked anything themselves (spec 01 §1.13).
-            var conservative = AppSettings.Current.DetectConservativeProcesses;
-            _elements.Ask(++_elementQuery, target, Cursor, _windows[0].Handle, ElementResultMessage,
-                conservative.Count > 0 && ProcessList.Contains(conservative, ElementFinder.ProcessName(target)));
+            _elements.Ask(++_elementQuery, target, Cursor, _windows[0].Handle, ElementResultMessage);
         }
         if (_elementRect is { } found && found.Contains(Cursor)) return found;
         // The pointer left what the wheel had chosen.
@@ -165,16 +162,20 @@ internal sealed unsafe partial class CaptureSession
 
     // ---- Key hints ----
 
-    /// <summary>The key hints are shown unless turned off, and never on the whiteboard (spec 01 §1.9).</summary>
-    public bool KeyTipsVisible => AppSettings.Current.ShowKeyTips && !_whiteboard && Model is { Drag: DragKind.None } && Editor is { Draft: null, IsDragging: false };
+    /// <summary>The key hints are shown unless turned off, or when asked for, and never on the whiteboard (spec 01 §1.9).</summary>
+    public bool KeyTipsVisible => (_allKeys || AppSettings.Current.ShowKeyTips) && !IsWhiteboard && Model is { Drag: DragKind.None } && Editor is { Draft: null, IsDragging: false };
 
     /// <summary>What the hints say right now; it depends on what the keys would do (spec 01 §1.4).</summary>
     public IReadOnlyList<(string Keys, string Text)> KeyTipRows()
     {
         if (Model is not { } model) return [];
-        if (Editor is { Tool: not null }) return Strings.TipsAnnotating;
-        if (_editingPin is not null) return Strings.TipsPin;
-        return model.HasSelection ? Strings.TipsRegion : Strings.TipsNoRegion;
+        if (Editor is { Tool: not null }) return _allKeys ? Strings.KeysAnnotating : Strings.TipsAnnotating;
+        if (_editingPin is not null) return _allKeys ? Strings.KeysAnnotating : Strings.TipsPin;
+        // After a command that asked for scrolling, Enter starts it.
+        if (_scrollPending && model.HasSelection) return _allKeys ? Strings.KeysRegion(CaptureAction.None) : Strings.TipsScroll;
+        var enter = AppSettings.Current.EnterAction;
+        if (model.HasSelection) return _allKeys ? Strings.KeysRegion(enter) : Strings.TipsRegion(enter);
+        return _allKeys ? Strings.KeysNoRegion : Strings.TipsNoRegion;
     }
 
     private bool NearKeyTips(PointI p) =>
@@ -184,7 +185,7 @@ internal sealed unsafe partial class CaptureSession
 
     public void ToggleCrossLines()
     {
-        if (AppSettings.Current.CrossLinesDisabled || _whiteboard || !IsActive) return;
+        if (IsWhiteboard || !IsActive) return;
         CrossLines = !CrossLines;
         InvalidateAll();
     }
@@ -193,10 +194,10 @@ internal sealed unsafe partial class CaptureSession
 
     private void OnSpace()
     {
-        if (Model is not { } model) return;
+        if (_canvas is not { Model: var model } canvas) return;
         _spaceDown = true;
-        // While the selection is being drawn or resized, Space makes the pointer carry it (see OnMouseMove).
-        if (model.Drag != DragKind.None) return;
+        // While the selection is being drawn or resized, Space makes the pointer carry it.
+        if (canvas.Gesture.IsHeld) return;
         // Space takes the highlighted area (spec 01 §1.4).
         if (model.AdoptHover())
         {
@@ -268,7 +269,7 @@ internal sealed unsafe partial class CaptureSession
     /// <summary>The menu behind the size label and the P key: the presets, saving the current size, removing one.</summary>
     public void ShowPresetMenu(OverlayWindow window)
     {
-        if (Model is not { } model || FixedRegion || model.Drag != DragKind.None) return;
+        if (_canvas is not { FixedRegion: false, Gesture.IsHeld: false, Model: var model } canvas) return;
         CommitText();
         var presets = AppSettings.Current.RegionPresets.ToList();
         const int first = 100, firstRemove = 10000, save = 1, typeSize = 2, freeRatio = 50, currentRatio = 51, firstRatio = 60;
@@ -300,7 +301,7 @@ internal sealed unsafe partial class CaptureSession
         int chosen = PInvoke.TrackPopupMenuEx(menu, flags, pt.X, pt.Y, window.Handle, null).Value;
         if (presets.Count == 0) PInvoke.DestroyMenu(remove);
         PInvoke.DestroyMenu(menu);
-        if (!IsActive) return;
+        if (!ReferenceEquals(canvas, _canvas)) return;
 
         if (chosen == save && Model?.Selection is { } s)
         {
@@ -337,9 +338,9 @@ internal sealed unsafe partial class CaptureSession
     /// </summary>
     public bool Refresh()
     {
-        if (Frame is null || Model is not { } model || FixedRegion || model.Drag != DragKind.None) return false;
+        if (Frame is null || _canvas is not { FixedRegion: false, Gesture.IsHeld: false } canvas) return false;
         CommitText();
-        Editor?.FinishPending();
+        canvas.Editor.FinishPending();
         bool pointerShown = PointerShown;
         _refreshing = true;
         try
@@ -348,35 +349,29 @@ internal sealed unsafe partial class CaptureSession
             // Twice: the first pass of the compositor may still hold the picture with our windows in it.
             PInvoke.DwmFlush();
             PInvoke.DwmFlush();
-
-            Frame fresh;
-            try
-            {
-                _finder = WindowFinder.Snapshot();
-                _finder.Exclude(AppSettings.Current.DetectExcludeProcesses);
-                fresh = ScreenGrabber.Grab(model.Bounds);
-            }
-            catch (Exception ex)
-            {
-                Log.Error("Screen grab failed", ex);
-                fresh = Frame;
-            }
-            if (!ReferenceEquals(fresh, Frame))
+            var fresh = GrabScreen(canvas.Model.Bounds);
+            if (fresh is not null)
             {
                 // A replayed capture is left behind: this is the screen as it is now.
-                ForgetHistoryFrame();
+                LeaveReplay(canvas);
                 Frame.Dispose();
                 Frame = fresh;
-                GrabPointer();
+                // Whatever pointer was in the old picture is gone with it.
+                _underPointer = null;
                 if (pointerShown) SwapPointer(fresh);
-                Editor?.ForgetSources();
             }
             _elementRect = null;
             _elementAsked = null;
             foreach (var w in _windows) w.Show(Frame);
-            var target = _windows.FirstOrDefault(w => w.Monitor.Bounds.Contains(Cursor)) ?? _windows[0];
-            if (!PInvoke.SetForegroundWindow(target.Handle))
-                Log.Warn("Capture window could not get foreground focus back after the refresh");
+            TakeFocus();
+            if (fresh is null) ShowMessage(Strings.NoticeNotRefreshed, 2500);
+            else Log.Info("Capture refreshed");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Showing the capture UI failed", ex);
+            Finish();
+            return false;
         }
         finally
         {
@@ -384,7 +379,6 @@ internal sealed unsafe partial class CaptureSession
         }
         UpdateHover();
         InvalidateAll();
-        Log.Info("Capture refreshed");
         return true;
     }
 
@@ -398,49 +392,30 @@ internal sealed unsafe partial class CaptureSession
     /// </summary>
     public bool StartWhiteboard(WhiteboardCommand? options = null)
     {
-        if (IsBusy) return false;
-        Prepare();
-        if (_monitors.Count == 0) return false;
-        PInvoke.GetCursorPos(out var pt);
-        Cursor = new PointI(pt.X, pt.Y);
-        var bounds = options is { CurrentScreen: true } ? MonitorAt(Cursor).Bounds : Monitors.VirtualBounds(_monitors);
+        if (!GetReady()) return false;
+        bool singleScreen = options is { CurrentScreen: true };
+        var bounds = singleScreen ? MonitorAt(Cursor).Bounds : Monitors.VirtualBounds(_monitors);
         uint fill = options?.Color ?? 0xFFFFFF;
         _windowTitle = null;
+        Frame frame;
         try
         {
-            Frame = Frame.Create(bounds);
-            // Pixels are blue, green, red, unused.
-            MemoryMarshal.Cast<byte, uint>(new Span<byte>(Frame.Pixels, checked(Frame.Stride * Frame.Height))).Fill(fill & 0xFFFFFF);
+            frame = Frame.Create(bounds);
         }
         catch (Exception ex)
         {
             Log.Error("The whiteboard could not be created", ex);
-            Frame?.Dispose();
-            Frame = null;
             return false;
         }
+        // Pixels are blue, green, red, unused.
+        MemoryMarshal.Cast<byte, uint>(new Span<byte>(frame.Pixels, checked(frame.Stride * frame.Height))).Fill(fill & 0xFFFFFF);
 
-        _whiteboard = true;
-        _singleScreenWhiteboard = options is { CurrentScreen: true };
+        _singleScreenWhiteboard = singleScreen;
         _toolbarHidden = true;
-        Model = new SelectionModel(bounds);
-        Model.Select(bounds);
-        Editor = NewEditor();
-        Editor.SelectTool(AnnotationKind.Pen);
-        try
-        {
-            // With one screen only, the others stay as they are and can be used.
-            foreach (var w in _windows)
-                if (w.Monitor.Bounds.Intersect(bounds) == w.Monitor.Bounds) w.Show(Frame);
-        }
-        catch (Exception ex)
-        {
-            Log.Error("Showing the whiteboard failed", ex);
-            Finish();
-            return false;
-        }
-        if (AppSettings.Current.BlockWinKey) WinKeyHook.Install();
-        PInvoke.SetForegroundWindow(WindowAt(Cursor).Handle);
+        var canvas = NewCanvas(bounds, fixedRegion: true, whiteboard: true);
+        canvas.Model.Select(bounds);
+        canvas.Editor.SelectTool(AnnotationKind.Pen);
+        if (!Open(frame, canvas)) return false;
         Log.Info($"Whiteboard opened {bounds.Width}×{bounds.Height}, fill #{fill & 0xFFFFFF:x6}");
         return true;
     }
@@ -463,7 +438,7 @@ internal sealed unsafe partial class CaptureSession
         if (Editor is not { } editor) return;
         switch (option)
         {
-            case ToolOption.MoreColors: PickColor(window); break;
+            case ToolOption.MoreColors: PickColor(); break;
             case ToolOption.SizeDown: editor.StepSize(-1); break;
             case ToolOption.SizeUp: editor.StepSize(1); break;
             case ToolOption.LineStyle: editor.StepLineStyle(); break;
@@ -473,41 +448,30 @@ internal sealed unsafe partial class CaptureSession
             case ToolOption.Bold: editor.ToggleBold(); break;
             case ToolOption.Italic: editor.ToggleItalic(); break;
             case ToolOption.Outline: editor.ToggleOutline(); break;
-            case ToolOption.Font: PickFont(window); break;
+            case ToolOption.Font: PickFont(); break;
         }
         InvalidateAll();
     }
 
     /// <summary>The system colour dialog, for a colour that is not among the presets (spec 02 §2.3).</summary>
-    private void PickColor(OverlayWindow window)
+    private void PickColor()
     {
-        if (Editor is not { } editor) return;
-        uint rgb = editor.Color;
-        fixed (uint* custom = CustomColors)
+        if (Editor is not { } editor || Dialogs.Skipped("colour dialog")) return;
+        var chosen = Ask<uint?>(Cursor, owner =>
         {
-            var dialog = new CHOOSECOLORW
+            fixed (uint* custom = CustomColors)
             {
-                lStructSize = (uint)sizeof(CHOOSECOLORW),
-                hwndOwner = window.Handle,
-                // The dialog counts colours as 0x00BBGGRR.
-                rgbResult = new COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF)),
-                lpCustColors = (COLORREF*)custom,
-                Flags = CHOOSECOLOR_FLAGS.CC_RGBINIT | CHOOSECOLOR_FLAGS.CC_FULLOPEN | CHOOSECOLOR_FLAGS.CC_ANYCOLOR,
-            };
-            bool ok;
-            _inDialog = true;
-            try
-            {
-                ok = PInvoke.ChooseColor(&dialog);
+                var dialog = new CHOOSECOLORW
+                {
+                    lStructSize = (uint)sizeof(CHOOSECOLORW),
+                    hwndOwner = owner,
+                    rgbResult = new COLORREF(Graphics.Swap(editor.Color)),
+                    lpCustColors = (COLORREF*)custom,
+                    Flags = CHOOSECOLOR_FLAGS.CC_RGBINIT | CHOOSECOLOR_FLAGS.CC_FULLOPEN | CHOOSECOLOR_FLAGS.CC_ANYCOLOR,
+                };
+                return PInvoke.ChooseColor(&dialog) ? Graphics.Swap(dialog.rgbResult.Value) : null;
             }
-            finally
-            {
-                _inDialog = false;
-            }
-            if (!ok || !IsActive || !ReferenceEquals(Editor, editor)) return;
-            uint chosen = dialog.rgbResult.Value;
-            editor.SetColor(((chosen & 0xFF) << 16) | (chosen & 0xFF00) | ((chosen >> 16) & 0xFF));
-        }
-        PInvoke.SetForegroundWindow(window.Handle);
+        });
+        if (chosen is { } rgb) editor.SetColor(rgb);
     }
 }

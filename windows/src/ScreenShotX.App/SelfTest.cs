@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using ScreenShotX.App.Capture;
 using ScreenShotX.App.Pin;
@@ -18,8 +19,8 @@ internal static unsafe partial class SelfTest
 {
     private const int TimingRuns = 20;
 
-    /// <param name="scrollOnly">Only the section on scrolling capture, for work on it.</param>
-    public static int Run(string directory, bool testClipboard, bool scrollOnly = false)
+    /// <param name="only">One section alone, for work on it: pins, windows (the ordinary ones) or scroll.</param>
+    public static int Run(string directory, bool testClipboard, string? only = null)
     {
         // The checks compare paths as text, so one spelling, whatever was typed.
         directory = Path.GetFullPath(directory);
@@ -56,9 +57,13 @@ internal static unsafe partial class SelfTest
             foreach (var m in monitors)
                 report.AppendLine($"  {m.Bounds.Width}x{m.Bounds.Height} at ({m.Bounds.X},{m.Bounds.Y}) scale {m.Scale * 100:0}%{(m.IsPrimary ? " primary" : "")}");
 
-            if (scrollOnly)
+            if (only is not null)
             {
-                RunScrollCapture(directory, bounds, Monitors.Primary(monitors).Bounds, testClipboard, report, Check);
+                var screen = Monitors.Primary(monitors).Bounds;
+                if (only == "pins") RunPins(directory, bounds, screen, testClipboard, Check);
+                else if (only == "windows") RunAppSections(directory, Check, report);
+                else if (only == "scroll") RunScrollCapture(directory, bounds, screen, testClipboard, report, Check);
+                else Check("there is such a section", false, only);
                 return Finish();
             }
 
@@ -83,21 +88,6 @@ internal static unsafe partial class SelfTest
                 report.AppendLine($"  first run (cold): {session.ReadyTimes[0]:0.0}");
                 Check("median ready time <= 80 ms", median <= 80, $"{median:0.0}");
                 Check("p90 ready time <= 150 ms", p90 <= 150, $"{p90:0.0}");
-            }
-
-            // Raw grab cost, with and without layered windows, to judge the capture method itself.
-            foreach (bool layered in new[] { true, false })
-            {
-                var grabs = new List<double>();
-                for (int i = 0; i < 10; i++)
-                {
-                    long t = Stopwatch.GetTimestamp();
-                    using (ScreenGrabber.Grab(bounds, layered)) { }
-                    grabs.Add(Stopwatch.GetElapsedTime(t).TotalMilliseconds);
-                    Pump(30);
-                }
-                grabs.Sort();
-                report.AppendLine($"Grab only, layered windows {(layered ? "included" : "excluded")} (ms): min {grabs[0]:0.0}, median {Percentile(grabs, 0.5):0.0}, max {grabs[^1]:0.0}");
             }
 
             // 2. What the capture UI looks like with a selection, on every monitor.
@@ -148,7 +138,7 @@ internal static unsafe partial class SelfTest
                 PinWindow.DestroyAll();
 
                 // Text on the clipboard is rendered into an image and remembered.
-                ClipboardText.Set(default, "ScreenShotX self-test\nsecond line 第二行");
+                Clipboard.SetText(default, "ScreenShotX self-test\nsecond line 第二行");
                 var textPin = PinWindow.PasteOrRestore(default);
                 Pump(150);
                 Check("paste pins clipboard text as an image", textPin is { SourceText: not null });
@@ -181,7 +171,7 @@ internal static unsafe partial class SelfTest
                 Check("pin is kept out of Alt-Tab (tool window)", style.HasFlag(WINDOW_EX_STYLE.WS_EX_TOOLWINDOW));
 
                 var before = pin.WindowBounds;
-                pin.ZoomBy(5);
+                pin.SetZoom(pin.Zoom + 0.5);
                 Pump(150);
                 var after = pin.WindowBounds;
                 SaveScreen(Path.Combine(directory, "pin-zoomed.png"), bounds, out _);
@@ -329,10 +319,11 @@ internal static unsafe partial class SelfTest
             string store = Path.Combine(directory, "pins");
             if (Directory.Exists(store)) Directory.Delete(store, recursive: true);
             PinStore.Directory = store;
+            RestorePins();
 
             var asText = PinWindow.CreateFromText("#2D7FF9", new PointI(primary.X + 40, primary.Y + 40));
             Check("pin --text keeps a colour value as text", asText is { Kind: PinKind.Text, SourceText: "#2D7FF9" });
-            asText?.Discard();
+            asText?.Destroy();
             var card = PinWindow.CreateFromText("#2D7FF9", new PointI(primary.X + 40, primary.Y + 40), detectColor: true);
             Pump(100);
             Check("a colour value is pinned as a colour card", card is { SourceText: "#2D7FF9", Kind: PinKind.Color });
@@ -363,17 +354,17 @@ internal static unsafe partial class SelfTest
 
             // Close the card (it must not survive the exit), then "exit" and "start again".
             var keptOrigin = kept.ImageOrigin;
-            string keptId = kept.Id, cardId = card!.Id;
+            string keptId = kept.Id, keptFile = kept.ImageFile, cardId = card!.Id;
             card.Close();
             PinWindow.ShutDown();
             Pump(100);
             Check("exit leaves no pin windows", PinWindow.All.Count == 0 && PinWindow.ClosedCount == 0);
             Check("exit keeps the open pin on disk and deletes the closed one",
-                File.Exists(Path.Combine(store, keptId + ".png")) && !File.Exists(Path.Combine(store, cardId + ".png")) && File.Exists(Path.Combine(store, "manifest.json")));
-            Check("pin ids are upper-case UUIDs", Guid.TryParseExact(keptId, "D", out _) && keptId == keptId.ToUpperInvariant(), keptId);
-            CheckManifestShape(Path.Combine(store, "manifest.json"), keptId, keptOrigin, selection, Check);
+                File.Exists(Path.Combine(store, keptFile)) && !File.Exists(Path.Combine(store, cardId + ".png")) && File.Exists(Path.Combine(store, "manifest.json")));
+            Check("pin ids are upper-case UUIDs", Guid.TryParseExact(keptId, "D", out _) && !keptId.Any(char.IsAsciiLetterLower), keptId);
+            CheckManifestShape(Path.Combine(store, "manifest.json"), keptId, keptFile, keptOrigin, selection, Check);
 
-            int back = PinStore.Restore();
+            int back = RestorePins();
             Pump(150);
             var again = PinWindow.All.Count == 1 ? PinWindow.All[0] : null;
             Check("the next start restores the pin", back == 1 && again is not null);
@@ -387,7 +378,7 @@ internal static unsafe partial class SelfTest
             PinWindow.DestroyAll();
             Pump(100);
             PinStore.Flush();
-            Check("destroying a pin deletes its file", !File.Exists(Path.Combine(store, keptId + ".png")));
+            Check("destroying a pin deletes its file", !File.Exists(Path.Combine(store, keptFile)));
 
             // A record written by a platform that keeps turns and flips in the manifest, placed off
             // every screen: the pixels are turned here, the pin comes back on a screen, and the
@@ -395,7 +386,7 @@ internal static unsafe partial class SelfTest
             string turnedId = PinRecord.NewId();
             var turnedImage = new byte[30 * 20 * 4];
             for (int i = 0; i < turnedImage.Length; i += 4) (turnedImage[i], turnedImage[i + 1], turnedImage[i + 2], turnedImage[i + 3]) = ((byte)(i / 4 % 30 * 8), 80, 160, 255);
-            PngWriter.Write(Path.Combine(store, turnedId + ".png"), turnedImage, 30, 20);
+            ImageCodec.Save(Path.Combine(store, turnedId + ".png"), turnedImage, 30, 20);
             var foreign = new PinManifest();
             foreign.Pins.Add(new PinRecord
             {
@@ -403,7 +394,7 @@ internal static unsafe partial class SelfTest
                 BaseWidth = 30, BaseHeight = 20, QuarterTurns = 1, FlippedHorizontally = true, Opacity = 70,
             });
             File.WriteAllText(Path.Combine(store, "manifest.json"), foreign.ToJson());
-            Check("a turned record is restored", PinStore.Restore() == 1 && PinWindow.All.Count == 1);
+            Check("a turned record is restored", RestorePins() == 1 && PinWindow.All.Count == 1);
             Pump(100);
             PinStore.Flush();
             if (PinWindow.All.Count == 1)
@@ -415,9 +406,11 @@ internal static unsafe partial class SelfTest
                 Check("a pin off every screen is moved back onto one", monitors.Any(m => !m.Bounds.Intersect(turned.WindowBounds).IsEmpty),
                     $"({turned.ImageOrigin.X},{turned.ImageOrigin.Y})");
                 var rewritten = PinManifest.FromJson(File.ReadAllText(Path.Combine(store, "manifest.json"))).Pins.SingleOrDefault();
-                var file = ImageCodec.Load(Path.Combine(store, turnedId + ".png"), out int fw, out int fh);
+                int fw = 0, fh = 0;
+                var file = rewritten is null ? null : ImageCodec.Load(Path.Combine(store, rewritten.ImageFile), out fw, out fh);
                 Check("the record and its file are written again with the turn in the image",
-                    rewritten is { QuarterTurns: 0, FlippedHorizontally: false, BaseWidth: 20, BaseHeight: 30, Opacity: 70 } && (fw, fh) == (20, 30) && file is not null,
+                    rewritten is { QuarterTurns: 0, FlippedHorizontally: false, BaseWidth: 20, BaseHeight: 30, Opacity: 70 } && (fw, fh) == (20, 30) && file is not null
+                    && !File.Exists(Path.Combine(store, turnedId + ".png")),
                     rewritten is null ? "no record" : $"turns {rewritten.QuarterTurns}, {rewritten.BaseWidth}x{rewritten.BaseHeight}, file {fw}x{fh}");
             }
             PinWindow.DestroyAll();
@@ -426,7 +419,7 @@ internal static unsafe partial class SelfTest
             // A manifest that cannot be parsed is kept aside, not overwritten.
             PinStore.Flush();
             File.WriteAllText(Path.Combine(store, "manifest.json"), "{ this is not json");
-            int none = PinStore.Restore();
+            int none = RestorePins();
             PinStore.Flush();
             Check("an unreadable manifest is renamed aside and kept",
                 none == 0 && Directory.GetFiles(store, "manifest.unreadable-*.json").Any(f => File.ReadAllText(f) == "{ this is not json"));
@@ -526,7 +519,7 @@ internal static unsafe partial class SelfTest
                 $"newest {newestShown}, older {olderShown}, pixels {replayed.AsSpan().SequenceEqual(lastCaptured)}");
             regionSession.OnKeyDown(0, 0x34);
             regionSession.OnKeyDown(0, 0x34);
-            Check(". comes back to the screen as it is now", regionSession.Model.Selection is null && regionSession.IsActive);
+            Check(". comes back to the screen as it is now, with the region chosen on it", regionSession.Model.Selection == earlier && regionSession.IsActive);
             regionSession.OnKeyDown(0, 0x33);
             Pump(100);
             regionSession.PinSelection();
@@ -568,7 +561,7 @@ internal static unsafe partial class SelfTest
                 int Offset(int x, int y) => (y * selection.Width + x) * 4;
                 // Under the marker each channel sits between the picture and the marker colour.
                 int m = Offset(130, 40);
-                uint colour = AnnotationEditor.Styles[AnnotationKind.Marker].Color;
+                uint colour = SavedStyles.Current[AnnotationKind.Marker].Color;
                 bool between = true, changed = false;
                 for (int c = 0; c < 3; c++)
                 {
@@ -617,7 +610,7 @@ internal static unsafe partial class SelfTest
     }
 
     /// <summary>The manifest on disk has the shared shape of spec 03 §3.10, read as plain JSON.</summary>
-    private static void CheckManifestShape(string path, string id, PointI origin, RectI selection, Action<string, bool, string> check)
+    private static void CheckManifestShape(string path, string id, string imageFile, PointI origin, RectI selection, Action<string, bool, string> check)
     {
         try
         {
@@ -627,7 +620,7 @@ internal static unsafe partial class SelfTest
             check("manifest: version, current group, groups and allHidden at the top",
                 (int)file["version"]! == 1 && (string)file["currentGroup"]! == "Default" && (string)file["groups"]![0]! == "Default" && file["allHidden"] is not null, "");
             check("manifest: the open pin with id, kind, imageFile, origin, baseSize, zoom and opacity in percent",
-                pin is not null && (string)pin["id"]! == id && (string)pin["kind"]! == "image" && (string)pin["imageFile"]! == id + ".png"
+                pin is not null && (string)pin["id"]! == id && (string)pin["kind"]! == "image" && (string)pin["imageFile"]! == imageFile
                 && (int)pin["origin"]![0]! == origin.X && (int)pin["origin"]![1]! == origin.Y
                 && (int)pin["baseSize"]![0]! == selection.Width && (int)pin["baseSize"]![1]! == selection.Height
                 && (double)pin["zoom"]! == 0.5 && (int)pin["opacity"]! == 80 && (int)pin["quarterTurns"]! == 0
@@ -640,17 +633,28 @@ internal static unsafe partial class SelfTest
         }
     }
 
+    /// <summary>Brings the pins of the store back and waits until all are there. Returns how many there are.</summary>
+    private static int RestorePins()
+    {
+        PinStore.Restore();
+        for (int i = 0; i < 500 && PinStore.IsRestoring; i++) Pump(20);
+        return PinWindow.Everything.Count;
+    }
+
+    /// <summary>Lets the program run for a while, the way its own message loop does.</summary>
     private static void Pump(int milliseconds)
     {
         long start = Stopwatch.GetTimestamp();
-        while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < milliseconds)
+        while (milliseconds - Stopwatch.GetElapsedTime(start).TotalMilliseconds is > 0 and var left)
         {
             while (PInvoke.PeekMessage(out var msg, default, 0, 0, PEEK_MESSAGE_REMOVE_TYPE.PM_REMOVE))
             {
+                if (Fluent.XamlHost.PreTranslate(&msg)) continue;
                 PInvoke.TranslateMessage(in msg);
                 PInvoke.DispatchMessage(in msg);
             }
-            Thread.Sleep(1);
+            // Not a sleep: that takes a sixtieth of a second each time, and drawing a window takes dozens of messages.
+            PInvoke.MsgWaitForMultipleObjects(0, null, false, (uint)Math.Ceiling(left), QUEUE_STATUS_FLAGS.QS_ALLINPUT);
         }
     }
 
@@ -659,9 +663,11 @@ internal static unsafe partial class SelfTest
 
     private static void SaveScreen(string path, RectI bounds, out byte[] pixels)
     {
-        using var frame = ScreenGrabber.Grab(bounds);
+        // Always with GDI: the witness must not be the one that is being tested.
+        using var frame = Frame.Create(bounds);
+        ScreenGrabber.GrabInto(frame, includeLayeredWindows: true);
         pixels = frame.CopyOpaque(bounds);
-        PngWriter.Write(path, pixels, bounds.Width, bounds.Height);
+        ImageCodec.Save(path, pixels, bounds.Width, bounds.Height);
     }
 
     private static RectI Inset(RectI r, int by) => new(r.X + by, r.Y + by, r.Width - by * 2, r.Height - by * 2);

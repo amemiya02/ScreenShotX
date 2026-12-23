@@ -44,133 +44,93 @@ public static class PinBackgrounds
 /// </summary>
 public static unsafe class AlphaImage
 {
-    private const int ParallelPixelThreshold = 32_768;
-
     /// <summary>True if any pixel is not fully opaque.</summary>
     public static bool HasTransparency(ReadOnlySpan<byte> bgra)
     {
-        int usable = bgra.Length & ~3;
-        int i = 0;
-        if (Avx2.IsSupported && usable >= 32)
+        int count = bgra.Length / 4, i = 0;
+        var alpha = Vector128.Create(0xFF000000u);
+        fixed (byte* p = bgra)
         {
-            fixed (byte* p = bgra)
+            uint* pixels = (uint*)p;
+            for (; i <= count - 16; i += 16)
             {
-                var alphaMask = Vector256.Create(0xFF000000u).AsByte();
-                for (; i <= usable - 32; i += 32)
-                    if (!Avx.TestC(Avx.LoadVector256(p + i), alphaMask)) return true;
+                var all = Vector128.Load(pixels + i) & Vector128.Load(pixels + i + 4) & Vector128.Load(pixels + i + 8) & Vector128.Load(pixels + i + 12);
+                if ((all & alpha) != alpha) return true;
             }
+            for (; i < count; i++)
+                if (pixels[i] < 0xFF000000) return true;
         }
-        for (i += 3; i < bgra.Length; i += 4)
-            if (bgra[i] != 255) return true;
         return false;
     }
 
     /// <summary>The image over a plain background, fully opaque.</summary>
-    public static byte[] Flatten(ReadOnlySpan<byte> bgra, uint backgroundRgb = 0xFFFFFF)
+    public static byte[] Flatten(ReadOnlySpan<byte> bgra, uint backgroundRgb = 0xFFFFFF) => ImageOps.PerPixel(bgra, (s, d, count) =>
     {
-        int bb = (int)(backgroundRgb & 0xFF), bg = (int)((backgroundRgb >> 8) & 0xFF), br = (int)((backgroundRgb >> 16) & 0xFF);
-        var result = new byte[bgra.Length];
-        int usable = bgra.Length & ~3;
-
-        fixed (byte* sBase = bgra)
-        fixed (byte* dBase = result)
+        int i = 0;
+        var under = Vector128.WidenLower(Vector128.Create(backgroundRgb).AsByte());
+        var full = Vector128.Create((ushort)255);
+        var opaque = Vector128.Create(0xFF000000u);
+        var alphas = Vector128.Create((byte)3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15);
+        for (; i <= count - 4; i += 4)
         {
-            nint sp = (nint)sBase, dp = (nint)dBase;
-            void ProcessRange(int from, int to)
-            {
-                byte* s = (byte*)sp, d = (byte*)dp;
-                int i = from;
-                if (Avx2.IsSupported)
-                {
-                    var vBg = Vector256.Create(
-                        (ushort)bb, (ushort)bg, (ushort)br, 0,
-                        (ushort)bb, (ushort)bg, (ushort)br, 0,
-                        (ushort)bb, (ushort)bg, (ushort)br, 0,
-                        (ushort)bb, (ushort)bg, (ushort)br, 0);
-                    var v255 = Vector256.Create((ushort)255);
-                    var v128 = Vector256.Create((ushort)128);
-                    var vAlphaOut = Vector128.Create(0xFF000000u).AsByte();
-                    var alphaShuf = Vector128.Create(
-                        (byte)3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15);
-
-                    for (; i <= to - 16; i += 16)
-                    {
-                        var px = Sse2.LoadVector128(s + i);
-                        var aBytes = Ssse3.Shuffle(px, alphaShuf);
-                        var c = Avx2.ConvertToVector256Int16(px).AsUInt16();
-                        var a = Avx2.ConvertToVector256Int16(aBytes).AsUInt16();
-                        var invA = Avx2.Subtract(v255, a);
-                        // Exact: (c*a + bg*(255-a) + 127) / 255 == (t + (t >> 8)) >> 8 where t = c*a + bg*(255-a) + 128.
-                        var t = Avx2.Add(Avx2.Add(Avx2.MultiplyLow(c, a), Avx2.MultiplyLow(vBg, invA)), v128);
-                        var blended = Avx2.ShiftRightLogical(Avx2.Add(t, Avx2.ShiftRightLogical(t, 8)), 8);
-                        var packed = Avx2.PackUnsignedSaturate(blended.AsInt16(), blended.AsInt16());
-                        var perm = Avx2.Permute4x64(packed.AsUInt64(), 0b11_01_10_00).AsByte();
-                        Sse2.Store(d + i, Sse2.Or(perm.GetLower(), vAlphaOut));
-                    }
-                }
-                for (; i < to; i += 4)
-                {
-                    int a = s[i + 3];
-                    int inv = 255 - a;
-                    d[i] = Div255Round(s[i] * a + bb * inv);
-                    d[i + 1] = Div255Round(s[i + 1] * a + bg * inv);
-                    d[i + 2] = Div255Round(s[i + 2] * a + br * inv);
-                    d[i + 3] = 255;
-                }
-            }
-
-            if (usable >= ParallelPixelThreshold * 4)
-            {
-                int chunks = Math.Min(Environment.ProcessorCount, usable / 65536);
-                Parallel.For(0, chunks, c =>
-                {
-                    int from = (int)(((long)c * usable / chunks) & ~15);
-                    int to = c == chunks - 1 ? usable : (int)(((long)(c + 1) * usable / chunks) & ~15);
-                    ProcessRange(from, to);
-                });
-            }
-            else
-            {
-                ProcessRange(0, usable);
-            }
+            var pixels = Vector128.Load(s + i).AsByte();
+            var (low, high) = Vector128.Widen(pixels);
+            var (alphaLow, alphaHigh) = Vector128.Widen(Ssse3.Shuffle(pixels, alphas));
+            var blended = Sse2.PackUnsignedSaturate(Blend(low, alphaLow).AsInt16(), Blend(high, alphaHigh).AsInt16());
+            (blended.AsUInt32() | opaque).Store(d + i);
         }
-        return result;
-    }
+        for (; i < count; i++)
+        {
+            byte* from = (byte*)(s + i), to = (byte*)(d + i);
+            int a = from[3];
+            for (int c = 0; c < 3; c++) to[c] = Div255Round(from[c] * a + (int)(backgroundRgb >> c * 8 & 0xFF) * (255 - a));
+            to[3] = 255;
+        }
+
+        // The same rounded division by 255 as Div255Round, on eight values.
+        Vector128<ushort> Blend(Vector128<ushort> colour, Vector128<ushort> alpha)
+        {
+            var t = colour * alpha + under * (full - alpha) + Vector128.Create((ushort)128);
+            return t + (t >>> 8) >>> 8;
+        }
+    });
 
     /// <summary>
-    /// A stable 64-bit fingerprint of an image, for the duplicate check (spec 03 §3.2). Not
-    /// cryptographic.
+    /// A stable 64-bit fingerprint of what a pin was made from, for the duplicate check (spec 03
+    /// §3.2): the text if there was one, however large it was drawn, else the image. Not cryptographic.
     /// </summary>
     public static ulong Fingerprint(ReadOnlySpan<byte> bgra, int width, int height, string? text = null)
     {
         const ulong prime = 1099511628211;
         ulong hash = 14695981039346656037;
+        if (text is not null)
+        {
+            foreach (char c in text) hash = (hash ^ c) * prime;
+            return hash;
+        }
         hash = (hash ^ (uint)width) * prime;
         hash = (hash ^ (uint)height) * prime;
         var words = MemoryMarshal.Cast<byte, uint>(bgra);
         foreach (uint word in words) hash = (hash ^ word) * prime;
-        if (text is not null)
-            foreach (char c in text) hash = (hash ^ c) * prime;
         return hash;
     }
 
     /// <summary>
     /// Draws a part of a straight-alpha image, scaled, as the picture a layered window shows:
-    /// premultiplied BGRA of destination size.
+    /// premultiplied BGRA.
     /// </summary>
     /// <param name="sourceArea">The part of the source to show (the whole image, or a thumbnail's window onto it).</param>
+    /// <param name="target">Where to: rows of <paramref name="stride"/> pixels, of which the first <paramref name="width"/> are written.</param>
     /// <param name="smooth">Interpolate between pixels; otherwise the nearest pixel is taken, which keeps enlarged text sharp.</param>
     /// <param name="mode">What transparent areas become: nothing, almost nothing (alpha 1, so the window still takes the mouse there), or a checkerboard.</param>
     /// <param name="cell">Side of a checkerboard square in destination pixels.</param>
-    public static byte[] Render(ReadOnlySpan<byte> source, int sourceWidth, int sourceHeight, RectI sourceArea,
-        int width, int height, bool smooth, PinBackground mode, int cell = 8)
+    public static void Render(ReadOnlySpan<byte> source, int sourceWidth, int sourceHeight, RectI sourceArea,
+        Span<uint> target, int stride, int width, int height, bool smooth, PinBackground mode, int cell = 8)
     {
-        if (width <= 0 || height <= 0) return [];
-        long totalBytes = (long)width * height * 4;
-        if (totalBytes > Array.MaxLength) throw new ArgumentOutOfRangeException(nameof(width));
-        var result = new byte[(int)totalBytes];
-        if (sourceWidth <= 0 || sourceHeight <= 0 || sourceArea.IsEmpty || (long)sourceWidth * sourceHeight * 4 > source.Length)
-            return result;
+        if (width <= 0 || height <= 0) return;
+        ArgumentOutOfRangeException.ThrowIfLessThan(stride, width);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan((long)stride * (height - 1) + width, target.Length, nameof(target));
+        if (sourceWidth <= 0 || sourceHeight <= 0 || sourceArea.IsEmpty || (long)sourceWidth * sourceHeight * 4 > source.Length) return;
 
         cell = Math.Max(1, cell);
         bool checker = mode is PinBackground.DarkCheckerboard or PinBackground.LightCheckerboard;
@@ -178,94 +138,15 @@ public static unsafe class AlphaImage
         int cOdd = mode == PinBackground.DarkCheckerboard ? 0x3A : 0xCC;
         bool pseudo = mode == PinBackground.PseudoTransparent;
 
-        // 1:1 fast path (most common pin state: 100% zoom, sourceArea fully inside source).
-        // At 1:1, both smooth (samples=1, tx=ty=0) and nearest hit the exact same source pixel.
-        if (sourceArea.Width == width && sourceArea.Height == height
-            && sourceArea.Left >= 0 && sourceArea.Top >= 0
-            && (long)sourceArea.Left + width <= sourceWidth && (long)sourceArea.Top + height <= sourceHeight)
-        {
-            RenderOneToOne(source, sourceWidth, sourceArea.Left, sourceArea.Top, result, width, height, checker, cEven, cOdd, pseudo, cell);
-            return result;
-        }
+        // At 100 % both ways of scaling take the very pixel, so the plain one does.
+        if (sourceArea.Width == width && sourceArea.Height == height) smooth = false;
 
-        if (!smooth)
-        {
-            RenderNearest(source, sourceWidth, sourceHeight, sourceArea, result, width, height, checker, cEven, cOdd, pseudo, cell);
-            return result;
-        }
-
-        RenderSmooth(source, sourceWidth, sourceHeight, sourceArea, result, width, height, checker, cEven, cOdd, pseudo, cell);
-        return result;
-    }
-
-    private static void RenderOneToOne(ReadOnlySpan<byte> source, int sourceWidth, int sx0, int sy0,
-        byte[] result, int width, int height, bool checker, int cEven, int cOdd, bool pseudo, int cell)
-    {
-        fixed (byte* sBase = source)
-        fixed (byte* dBase = result)
-        {
-            nint sp = (nint)sBase, dp = (nint)dBase;
-            void ProcessRange(int y0, int y1)
-            {
-                byte* s = (byte*)sp, d = (byte*)dp;
-                for (int y = y0; y < y1; y++)
-                {
-                    byte* sr = s + ((long)(sy0 + y) * sourceWidth + sx0) * 4;
-                    byte* dr = d + (long)y * width * 4;
-                    if (!checker)
-                    {
-                        for (int x = 0; x < width; x++)
-                        {
-                            int o = x * 4;
-                            int a = sr[o + 3];
-                            if (a == 255)
-                            {
-                                *(uint*)(dr + o) = *(uint*)(sr + o);
-                            }
-                            else if (a == 0)
-                            {
-                                *(uint*)(dr + o) = pseudo ? 0x01000000u : 0u;
-                            }
-                            else
-                            {
-                                dr[o] = Div255Round(sr[o] * a);
-                                dr[o + 1] = Div255Round(sr[o + 1] * a);
-                                dr[o + 2] = Div255Round(sr[o + 2] * a);
-                                dr[o + 3] = (byte)a;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        int rowParity = (y / cell) & 1;
-                        for (int x = 0; x < width; x++)
-                        {
-                            int o = x * 4;
-                            int a = sr[o + 3];
-                            if (a == 255)
-                            {
-                                *(uint*)(dr + o) = *(uint*)(sr + o);
-                            }
-                            else
-                            {
-                                int under = (((x / cell) & 1) ^ rowParity) != 0 ? cOdd : cEven;
-                                int inv = 255 - a;
-                                dr[o] = Div255Round(sr[o] * a + under * inv);
-                                dr[o + 1] = Div255Round(sr[o + 1] * a + under * inv);
-                                dr[o + 2] = Div255Round(sr[o + 2] * a + under * inv);
-                                dr[o + 3] = 255;
-                            }
-                        }
-                    }
-                }
-            }
-
-            RunRows(width, height, ProcessRange);
-        }
+        if (smooth) RenderSmooth(source, sourceWidth, sourceHeight, sourceArea, target, stride, width, height, checker, cEven, cOdd, pseudo, cell);
+        else RenderNearest(source, sourceWidth, sourceHeight, sourceArea, target, stride, width, height, checker, cEven, cOdd, pseudo, cell);
     }
 
     private static void RenderNearest(ReadOnlySpan<byte> source, int sourceWidth, int sourceHeight, RectI sourceArea,
-        byte[] result, int width, int height, bool checker, int cEven, int cOdd, bool pseudo, int cell)
+        Span<uint> target, int stride, int width, int height, bool checker, int cEven, int cOdd, bool pseudo, int cell)
     {
         double stepX = (double)sourceArea.Width / width, stepY = (double)sourceArea.Height / height;
         int maxX = sourceWidth - 1, maxY = sourceHeight - 1;
@@ -276,7 +157,7 @@ public static unsafe class AlphaImage
                 sxLut[x] = Math.Clamp(sourceArea.X + (int)((x + 0.5) * stepX), 0, maxX) * 4;
 
             fixed (byte* sBase = source)
-            fixed (byte* dBase = result)
+            fixed (uint* dBase = target)
             fixed (int* lxBase = sxLut)
             {
                 nint sp = (nint)sBase, dp = (nint)dBase, lp = (nint)lxBase;
@@ -288,7 +169,7 @@ public static unsafe class AlphaImage
                     {
                         int sy = Math.Clamp(sourceArea.Y + (int)((y + 0.5) * stepY), 0, maxY);
                         byte* sr = s + (long)sy * sourceWidth * 4;
-                        byte* dr = d + (long)y * width * 4;
+                        byte* dr = d + (long)y * stride * 4;
                         int rowParity = (y / cell) & 1;
                         for (int x = 0; x < width; x++)
                         {
@@ -323,7 +204,7 @@ public static unsafe class AlphaImage
                     }
                 }
 
-                RunRows(width, height, ProcessRange);
+                Rows.Run(height, width, ProcessRange);
             }
         }
         finally
@@ -340,7 +221,7 @@ public static unsafe class AlphaImage
     }
 
     private static void RenderSmooth(ReadOnlySpan<byte> source, int sourceWidth, int sourceHeight, RectI sourceArea,
-        byte[] result, int width, int height, bool checker, int cEven, int cOdd, bool pseudo, int cell)
+        Span<uint> target, int stride, int width, int height, bool checker, int cEven, int cOdd, bool pseudo, int cell)
     {
         double stepX = (double)sourceArea.Width / width, stepY = (double)sourceArea.Height / height;
         int maxX = sourceWidth - 1, maxY = sourceHeight - 1;
@@ -392,7 +273,7 @@ public static unsafe class AlphaImage
             long cHalf = cDiv >> 1;
 
             fixed (byte* sBase = source)
-            fixed (byte* dBase = result)
+            fixed (uint* dBase = target)
             fixed (SampleTap* xtBase = xTaps)
             fixed (SampleTap* ytBase = yTaps)
             {
@@ -404,7 +285,7 @@ public static unsafe class AlphaImage
 
                     for (int y = y0; y < y1; y++)
                     {
-                        byte* dr = d + (long)y * width * 4;
+                        byte* dr = d + (long)y * stride * 4;
                         SampleTap* yRow = yt + y * samplesY;
                         int rowParity = (y / cell) & 1;
 
@@ -455,7 +336,7 @@ public static unsafe class AlphaImage
                     }
                 }
 
-                RunRows(width, height, ProcessRange);
+                Rows.Run(height, width, ProcessRange);
             }
         }
         finally
@@ -474,19 +355,6 @@ public static unsafe class AlphaImage
         g += px[1] * aw;
         r += px[2] * aw;
         a += aw;
-    }
-
-    private static void RunRows(int width, int height, Action<int, int> range)
-    {
-        if ((long)width * height >= ParallelPixelThreshold && height >= 32)
-        {
-            int chunks = Math.Min(Environment.ProcessorCount * 2, height / 16);
-            Parallel.For(0, chunks, c => range(c * height / chunks, (c + 1) * height / chunks));
-        }
-        else
-        {
-            range(0, height);
-        }
     }
 
     // Exact (v + 127) / 255 for all 0 <= v <= 65025.

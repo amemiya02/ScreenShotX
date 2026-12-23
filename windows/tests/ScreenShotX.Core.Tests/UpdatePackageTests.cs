@@ -189,14 +189,14 @@ public class UpdatePlanTests
     [Fact]
     public void AProgramFilesVersionMustBeExactlyTheReleases()
     {
-        Assert.True(VersionNumber.IsFileVersion("0.1.0", 0x0000_0001, 0x0000_0000));
-        Assert.True(VersionNumber.IsFileVersion("1.2.3.4", 0x0001_0002, 0x0003_0004));
-        Assert.True(VersionNumber.IsFileVersion("1.2", 0x0001_0002, 0));
-        Assert.False(VersionNumber.IsFileVersion("1.2.3", 0x0001_0002, 0x0003_0004));
-        Assert.False(VersionNumber.IsFileVersion("0.1.0", 0x0000_0002, 0));
-        Assert.False(VersionNumber.IsFileVersion("0.1.0", 0x0000_0001, 1));
-        Assert.False(VersionNumber.IsFileVersion("v0.1.0", 0x0000_0001, 0));
-        Assert.False(VersionNumber.IsFileVersion("0.1.0-beta", 0x0000_0001, 0));
+        Assert.True(VersionNumber.IsFileVersion("0.1.0", 0, 1, 0, 0));
+        Assert.True(VersionNumber.IsFileVersion("1.2.3.4", 1, 2, 3, 4));
+        Assert.True(VersionNumber.IsFileVersion("1.2", 1, 2, 0, 0));
+        Assert.False(VersionNumber.IsFileVersion("1.2.3", 1, 2, 3, 4));
+        Assert.False(VersionNumber.IsFileVersion("0.1.0", 0, 2, 0, 0));
+        Assert.False(VersionNumber.IsFileVersion("0.1.0", 0, 1, 0, 1));
+        Assert.False(VersionNumber.IsFileVersion("v0.1.0", 0, 1, 0, 0));
+        Assert.False(VersionNumber.IsFileVersion("0.1.0-beta", 0, 1, 0, 0));
     }
 
     [Fact]
@@ -231,7 +231,7 @@ public class UpdatePlanTests
     }
 }
 
-public class ZipReaderTests
+public class PackageTests
 {
     private const string Program = UpdatePackage.ProgramName;
 
@@ -313,105 +313,100 @@ public class ZipReaderTests
         return packed.ToArray();
     }
 
+    /// <summary>Takes a package apart as the installer does: names first, then file by file.</summary>
+    private static Dictionary<string, byte[]>? Extract(byte[] zip, out UpdateProblem problem)
+    {
+        problem = UpdatePackage.Open(new MemoryStream(zip), out var entries);
+        if (problem != UpdateProblem.None) return null;
+        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var entry in entries)
+        {
+            var file = new MemoryStream();
+            problem = UpdatePackage.Unpack(entry, file) ? UpdateProblem.None : UpdateProblem.Damaged;
+            Assert.True(file.Length <= entry.Length);
+            file.Position = 0;
+            if (problem == UpdateProblem.None) problem = UpdatePackage.Check(entry, file);
+            if (problem != UpdateProblem.None) return null;
+            files[entry.FullName] = file.ToArray();
+        }
+        return files;
+    }
+
+    private static void Refused(byte[] zip, params UpdateProblem[] expected)
+    {
+        Assert.Null(Extract(zip, out var problem));
+        Assert.Contains(problem, expected);
+    }
+
     [Theory]
     [InlineData(CompressionLevel.NoCompression)]
     [InlineData(CompressionLevel.Fastest)]
     [InlineData(CompressionLevel.Optimal)]
     [InlineData(CompressionLevel.SmallestSize)]
-    public void TheProgramIsTakenOutOfAnOrdinaryArchive(CompressionLevel level)
+    public void AnOrdinaryArchiveIsUnpacked(CompressionLevel level)
     {
         foreach (bool compressible in new[] { true, false })
         {
             byte[] program = Bytes(300_000, seed: 7, compressible), license = Encoding.UTF8.GetBytes("MIT License\n");
-            byte[] zip = RealZip(level, ("LICENSE", license), (Program, program));
-            byte[]? found = ZipReader.Extract(zip, Program, 1 << 20, out var problem);
+            var files = Extract(RealZip(level, ("LICENSE", license), (Program, program), ("empty.txt", [])), out var problem);
             Assert.Equal(UpdateProblem.None, problem);
-            Assert.Equal(program, found);
-            Assert.Equal(license, ZipReader.Extract(zip, "LICENSE", 1 << 20, out _));
-            Assert.Equal(program, UpdatePackage.ExtractProgram(zip, out problem));
+            Assert.Equal(program, files![Program]);
+            Assert.Equal(license, files["LICENSE"]);
+            Assert.Empty(files["empty.txt"]);
         }
-    }
-
-    [Fact]
-    public void OnlyTheEntryWithExactlyThatNameCounts()
-    {
-        byte[] program = Bytes(5000, 1, true), other = Bytes(4000, 2, true);
-        foreach (string name in new[] { "screenshotx.exe", "ScreenShotX.EXE", "app/ScreenShotX.exe", "./ScreenShotX.exe", "..\\ScreenShotX.exe", "ScreenShotX.exe ", "ScreenShotX.exe.txt", "/ScreenShotX.exe" })
-        {
-            Assert.Null(ZipReader.Extract(RealZip(CompressionLevel.Optimal, (name, other)), Program, 1 << 20, out var problem));
-            Assert.Equal(UpdateProblem.NoProgram, problem);
-        }
-        // Entries with names that would step out of a folder are simply never read.
-        byte[] zip = RealZip(CompressionLevel.Optimal, ("../../evil.exe", other), ("C:\\Windows\\evil.exe", other), (Program, program), ("ScreenShotX.exe/x", other));
-        Assert.Equal(program, ZipReader.Extract(zip, Program, 1 << 20, out _));
-    }
-
-    [Fact]
-    public void TwoEntriesOfTheNameOrNoneAreRefused()
-    {
-        byte[] program = Bytes(5000, 1, true);
-        Assert.Null(ZipReader.Extract(new Handmade().Add(Program, program).Add(Program, Bytes(5000, 2, true)).Build(), Program, 1 << 20, out var problem));
-        Assert.Equal(UpdateProblem.NoProgram, problem);
-        Assert.Null(ZipReader.Extract(new Handmade().Add("LICENSE", program).Build(), Program, 1 << 20, out problem));
-        Assert.Equal(UpdateProblem.NoProgram, problem);
-        Assert.Null(ZipReader.Extract(new Handmade().Add(Program, []).Build(), Program, 1 << 20, out problem));
-        Assert.Equal(UpdateProblem.NoProgram, problem);
-        // An archive without entries is still an archive.
-        Assert.Null(ZipReader.Extract(new Handmade().Build(), Program, 1 << 20, out problem));
-        Assert.Equal(UpdateProblem.NoProgram, problem);
     }
 
     [Fact]
     public void AHandmadeArchiveIsReadStoredAndDeflated()
     {
         byte[] program = Bytes(70_000, 3, true);
-        Assert.Equal(program, ZipReader.Extract(new Handmade().Add("LICENSE", [1, 2, 3]).Add(Program, program).Build(), Program, 1 << 20, out _));
-        Assert.Equal(program, ZipReader.Extract(new Handmade().Add(Program, program, method: 8).Add("LICENSE", [1, 2, 3]).Build(), Program, 1 << 20, out _));
-        var commented = new Handmade { Comment = "made by hand" }.Add(Program, program, method: 8);
-        Assert.Equal(program, ZipReader.Extract(commented.Build(), Program, 1 << 20, out _));
+        Assert.Equal(program, Extract(new Handmade().Add("LICENSE", [1, 2, 3]).Add(Program, program).Build(), out _)![Program]);
+        Assert.Equal(program, Extract(new Handmade { Comment = "made by hand" }.Add(Program, program, method: 8).Add("LICENSE", [1, 2, 3]).Build(), out _)![Program]);
     }
 
     [Fact]
-    public void AnEntryLargerThanTheLimitIsNotUnpacked()
+    public void WhatIsTooLargeIsRefusedByWhatItSays()
     {
-        byte[] program = Bytes(70_000, 3, true);
-        Assert.Null(ZipReader.Extract(new Handmade().Add(Program, program, method: 8).Build(), Program, 69_999, out var problem));
-        Assert.Equal(UpdateProblem.TooLarge, problem);
-        // A small entry that claims to be huge: refused by the claim, nothing is allocated.
-        Assert.Null(ZipReader.Extract(new Handmade().Add(Program, program, method: 8, size: 0xF0000000).Build(), Program, UpdatePackage.MaxProgramBytes, out problem));
-        Assert.Equal(UpdateProblem.TooLarge, problem);
+        byte[] program = Bytes(5000, 3, true);
+        // Nothing is unpacked or made room for.
+        Refused(new Handmade().Add(Program, program, method: 8, size: UpdatePackage.MaxProgramBytes + 1).Build(), UpdateProblem.TooLarge);
+        Refused(new Handmade().Add(Program, program, method: 8, size: 0xF0000000).Build(), UpdateProblem.TooLarge);
+        var many = new Handmade().Add(Program, program);
+        for (int i = 0; i < 5; i++) many.Add($"a{i}.dll", program, method: 8, size: UpdatePackage.MaxProgramBytes);
+        Refused(many.Build(), UpdateProblem.TooLarge);
+        var files = new Handmade().Add(Program, program);
+        for (int i = 1; i < UpdatePackage.MaxFiles; i++) files.Add($"a{i}.dll", [1]);
+        Assert.Equal(UpdatePackage.MaxFiles, Extract(files.Build(), out _)!.Count);
+        Refused(files.Add("one-more.dll", [1]).Build(), UpdateProblem.NotAPackage);
+        var folders = new Handmade().Add(Program, program);
+        for (int i = 0; i < 2 * UpdatePackage.MaxFiles; i++) folders.Add($"f{i}/", []);
+        Refused(folders.Build(), UpdateProblem.NotAPackage);
     }
 
     [Fact]
     public void WrongSizesChecksumsAndMethodsAreRefused()
     {
         byte[] program = Bytes(20_000, 4, true);
-        void Refused(Handmade zip, UpdateProblem expected)
-        {
-            Assert.Null(ZipReader.Extract(zip.Build(), Program, 1 << 20, out var problem));
-            Assert.Equal(expected, problem);
-        }
-        Refused(new Handmade().Add(Program, program, crc: 12345), UpdateProblem.Damaged);
-        Refused(new Handmade().Add(Program, program, method: 8, crc: 12345), UpdateProblem.Damaged);
+        void Bad(Handmade zip, params UpdateProblem[] expected) => Refused(zip.Build(), expected);
+        Bad(new Handmade().Add(Program, program, crc: 12345), UpdateProblem.Damaged);
+        Bad(new Handmade().Add(Program, program, method: 8, crc: 12345), UpdateProblem.Damaged);
         // The data unpacks to more, or to less, than the entry says.
-        Refused(new Handmade().Add(Program, program, method: 8, size: 19_999), UpdateProblem.Damaged);
-        Refused(new Handmade().Add(Program, program, method: 8, size: 20_001), UpdateProblem.Damaged);
-        Refused(new Handmade().Add(Program, program, method: 0, size: 19_999), UpdateProblem.Damaged);
-        // The packed data is said to be shorter than it is: the stream does not end where it should.
-        Refused(new Handmade().Add(Program, program, method: 8, packed: 100), UpdateProblem.Damaged);
-        // Reaching past the directory, encrypted, an unknown method, Zip64 markers.
-        Refused(new Handmade().Add(Program, program, packed: 0x7FFFFFFF), UpdateProblem.NotAPackage);
-        Refused(new Handmade().Add(Program, program, flags: 1), UpdateProblem.NotAPackage);
-        Refused(new Handmade().Add(Program, program, method: 12), UpdateProblem.NotAPackage);
-        Refused(new Handmade().Add(Program, program, method: 9), UpdateProblem.NotAPackage);
-        Refused(new Handmade().Add(Program, program, size: 0xFFFFFFFF), UpdateProblem.NotAPackage);
-        Refused(new Handmade().Add(Program, program, packed: 0xFFFFFFFF), UpdateProblem.NotAPackage);
-        // The directory names the program but the entry's own header names another file.
-        Refused(new Handmade().Add(Program, program, localName: "ScreenShotY.exe"), UpdateProblem.NotAPackage);
+        Bad(new Handmade().Add(Program, program, method: 8, size: 19_999), UpdateProblem.Damaged);
+        Bad(new Handmade().Add(Program, program, method: 8, size: 20_001), UpdateProblem.Damaged);
+        Bad(new Handmade().Add(Program, program, size: 19_999), UpdateProblem.Damaged);
+        Bad(new Handmade().Add(Program, program, size: 20_001), UpdateProblem.Damaged);
+        // The packed data is said to be shorter than it is, or to reach past the end.
+        Bad(new Handmade().Add(Program, program, method: 8, packed: 100), UpdateProblem.Damaged);
+        Bad(new Handmade().Add(Program, program, packed: 0x7FFFFFFF), UpdateProblem.Damaged, UpdateProblem.NotAPackage);
+        // Encrypted, an unknown method, numbers that point to a Zip64 field that is not there.
+        Bad(new Handmade().Add(Program, program, flags: 1), UpdateProblem.NotAPackage);
+        Bad(new Handmade().Add(Program, program).Add("a.dll", program, flags: 1), UpdateProblem.NotAPackage);
+        Bad(new Handmade().Add(Program, program, method: 12), UpdateProblem.Damaged);
+        Bad(new Handmade().Add(Program, program, size: 0xFFFFFFFF), UpdateProblem.TooLarge, UpdateProblem.NotAPackage);
+        Bad(new Handmade().Add(Program, program, packed: 0xFFFFFFFF), UpdateProblem.Damaged, UpdateProblem.NotAPackage);
         // More or fewer entries than the end record says.
-        Refused(new Handmade { Count = 2 }.Add(Program, program), UpdateProblem.NotAPackage);
-        Refused(new Handmade { Count = 0 }.Add(Program, program), UpdateProblem.NotAPackage);
-        Refused(new Handmade { Count = 0xFFFF }.Add(Program, program), UpdateProblem.NotAPackage);
+        Bad(new Handmade { Count = 2 }.Add(Program, program), UpdateProblem.NotAPackage);
+        Bad(new Handmade { Count = 0 }.Add(Program, program), UpdateProblem.NotAPackage, UpdateProblem.NoProgram);
     }
 
     [Fact]
@@ -419,28 +414,18 @@ public class ZipReaderTests
     {
         byte[] program = Bytes(20_000, 4, true);
         byte[] zip = new Handmade().Add(Program, program, method: 8).Build();
-        // Nothing, noise, a web page, a bare program, and an archive with a byte too many, one missing, or data in front.
-        foreach (byte[] data in new[] { [], new byte[21], new byte[5000], Encoding.ASCII.GetBytes("<html>Not found</html>"), program, [.. zip, 0], [.. zip.AsSpan(0, zip.Length - 1)], [.. new byte[10], .. zip] })
-        {
-            Assert.Null(ZipReader.Extract(data, Program, 1 << 20, out var problem));
-            Assert.Equal(UpdateProblem.NotAPackage, problem);
-        }
-        // An archive in the comment of another one: its end record is the last in the file, and its
-        // directory is not where that record says. Refused rather than guessed at.
-        byte[] inner = new Handmade().Add(Program, Bytes(900, 9, true)).Build();
-        var outer = new Handmade { Comment = Encoding.Latin1.GetString(inner) }.Add(Program, program);
-        Assert.Null(ZipReader.Extract(outer.Build(), Program, 1 << 20, out var nested));
-        Assert.Equal(UpdateProblem.NotAPackage, nested);
+        // Nothing, noise, a web page, a bare program, and an archive with its end missing.
+        foreach (byte[] data in new[] { [], new byte[21], new byte[5000], Encoding.ASCII.GetBytes("<html>Not found</html>"), program, [.. zip.AsSpan(0, zip.Length - 1)] })
+            Refused(data, UpdateProblem.NotAPackage);
+        // An archive without entries is one, without the program.
+        Refused(new Handmade().Build(), UpdateProblem.NoProgram);
     }
 
     [Fact]
     public void AProgramMustLookLikeOne()
     {
-        byte[] text = Encoding.ASCII.GetBytes(new string('x', 2000));
-        Assert.Null(UpdatePackage.ExtractProgram(new Handmade().Add(Program, text).Build(), out var problem));
-        Assert.Equal(UpdateProblem.WrongProgram, problem);
-        Assert.Null(UpdatePackage.ExtractProgram(new Handmade().Add(Program, "MZ"u8.ToArray()).Build(), out problem));
-        Assert.Equal(UpdateProblem.WrongProgram, problem);
+        foreach (byte[] odd in new[] { Encoding.ASCII.GetBytes(new string('x', 2000)), "MZ"u8.ToArray(), [] })
+            Refused(new Handmade().Add(Program, odd).Build(), UpdateProblem.WrongProgram);
     }
 
     [Fact]
@@ -449,20 +434,18 @@ public class ZipReaderTests
         byte[] program = Bytes(3000, 5, true);
         foreach (byte[] zip in new[] { new Handmade().Add("LICENSE", [1, 2, 3]).Add(Program, program, method: 8).Build(), RealZip(CompressionLevel.Optimal, (Program, program)) })
         {
-            // Every single byte changed, and every truncation: the result is the program as it was, or nothing. Never an exception.
+            // Every single byte changed, and every truncation: the program is as it was, or refused. Never an exception.
             for (int i = 0; i < zip.Length; i++)
             {
                 foreach (byte mask in new byte[] { 0x01, 0x80, 0xFF })
                 {
                     byte[] damaged = (byte[])zip.Clone();
                     damaged[i] ^= mask;
-                    byte[]? result = ZipReader.Extract(damaged, Program, 1 << 16, out var problem);
-                    if (result is not null) Assert.Equal(program, result);
+                    if (Extract(damaged, out var problem) is { } files) Assert.Equal(program, files[Program]);
                     else Assert.NotEqual(UpdateProblem.None, problem);
                 }
             }
-            for (int length = 0; length < zip.Length; length++)
-                Assert.Null(ZipReader.Extract(zip.AsSpan(0, length), Program, 1 << 16, out _));
+            for (int length = 0; length < zip.Length; length++) Assert.Null(Extract(zip[..length], out _));
         }
     }
 
@@ -474,17 +457,16 @@ public class ZipReaderTests
         byte[] program = ProgramBytes(1), library = Bytes(3000, 2, false), text = Bytes(800, 3, true);
         byte[] zip = RealZip(CompressionLevel.Optimal, (Program, program), ("Microsoft.UI.Xaml.dll", library),
             ("zh-CN/Microsoft.ui.xaml.dll.mui", text), ("Microsoft.UI.Xaml/Assets/map.html", text), ("LICENSE", text));
-        var files = UpdatePackage.ExtractFiles(zip, out var problem);
+        var files = Extract(zip, out var problem);
         Assert.Equal(UpdateProblem.None, problem);
-        Assert.NotNull(files);
-        Assert.Equal(["ScreenShotX.exe", "Microsoft.UI.Xaml.dll", "zh-CN/Microsoft.ui.xaml.dll.mui", "Microsoft.UI.Xaml/Assets/map.html", "LICENSE"], files.Select(f => f.Path));
-        Assert.Equal(program, files[0].Data);
-        Assert.Equal(library, files[1].Data);
-        Assert.Equal(text, files[2].Data);
+        Assert.Equal(["ScreenShotX.exe", "Microsoft.UI.Xaml.dll", "zh-CN/Microsoft.ui.xaml.dll.mui", "Microsoft.UI.Xaml/Assets/map.html", "LICENSE"], files!.Keys);
+        Assert.Equal(program, files[Program]);
+        Assert.Equal(library, files["Microsoft.UI.Xaml.dll"]);
+        Assert.Equal(text, files["zh-CN/Microsoft.ui.xaml.dll.mui"]);
 
         // Folder entries, as some tools write them, are no files of their own.
         var withFolders = new Handmade().Add("zh-CN/", []).Add(Program, program).Add("zh-CN/a.mui", text).Build();
-        Assert.Equal(["ScreenShotX.exe", "zh-CN/a.mui"], UpdatePackage.ExtractFiles(withFolders, out _)!.Select(f => f.Path));
+        Assert.Equal(["ScreenShotX.exe", "zh-CN/a.mui"], Extract(withFolders, out _)!.Keys);
     }
 
     [Theory]
@@ -511,7 +493,7 @@ public class ZipReaderTests
     {
         Assert.False(UpdatePackage.IsSafeName(name));
         byte[] zip = new Handmade().Add(Program, ProgramBytes(1)).Add(name, Bytes(100, 2, true)).Build();
-        Assert.Null(UpdatePackage.ExtractFiles(zip, out var problem));
+        Assert.Null(Extract(zip, out var problem));
         Assert.Equal(UpdateProblem.UnsafeName, problem);
     }
 
@@ -529,138 +511,35 @@ public class ZipReaderTests
         foreach (var second in new[] { "screenshotx.exe", "LICENSE" })
         {
             byte[] zip = new Handmade().Add(Program, program).Add("LICENSE", other).Add(second, other).Build();
-            Assert.Null(UpdatePackage.ExtractFiles(zip, out var problem));
+            Assert.Null(Extract(zip, out var problem));
             Assert.Equal(UpdateProblem.NotAPackage, problem);
         }
-        // A file where another file needs a folder.
-        byte[] clash = new Handmade().Add(Program, program).Add("zh-CN", other).Add("zh-CN/a.mui", other).Build();
-        Assert.Null(UpdatePackage.ExtractFiles(clash, out var clashed));
-        Assert.Equal(UpdateProblem.NotAPackage, clashed);
+        // A file where another file needs a folder, and one where an entry makes a folder.
+        Refused(new Handmade().Add(Program, program).Add("zh-CN", other).Add("zh-CN/a.mui", other).Build(), UpdateProblem.NotAPackage);
+        Refused(new Handmade().Add(Program, program).Add("zh-CN/x/a.mui", other).Add("ZH-cn", other).Build(), UpdateProblem.NotAPackage);
+        Refused(new Handmade().Add("screenshotx.EXE/", []).Add(Program, program).Build(), UpdateProblem.NotAPackage);
     }
+
+    [Theory]
+    [InlineData("screenshotx.exe")]
+    [InlineData("ScreenShotX.EXE")]
+    [InlineData("app/ScreenShotX.exe")]
+    [InlineData("ScreenShotX.exe.txt")]
+    public void OnlyTheEntryWithExactlyThatNameIsTheProgram(string name) =>
+        Refused(new Handmade().Add(name, ProgramBytes(1)).Build(), UpdateProblem.NoProgram);
 
     [Fact]
     public void APackageWithoutTheProgramAtItsTopOrWithADamagedFileIsRefused()
     {
         byte[] program = ProgramBytes(1), other = Bytes(100, 2, true);
-        Assert.Null(UpdatePackage.ExtractFiles(new Handmade().Add("bin/ScreenShotX.exe", program).Add("LICENSE", other).Build(), out var problem));
+        Assert.Null(Extract(new Handmade().Add("bin/ScreenShotX.exe", program).Add("LICENSE", other).Build(), out var problem));
         Assert.Equal(UpdateProblem.NoProgram, problem);
-        Assert.Null(UpdatePackage.ExtractFiles(new Handmade().Add(Program, Encoding.ASCII.GetBytes(new string('x', 5000))).Build(), out problem));
+        Assert.Null(Extract(new Handmade().Add(Program, Encoding.ASCII.GetBytes(new string('x', 5000))).Build(), out problem));
         Assert.Equal(UpdateProblem.WrongProgram, problem);
-        Assert.Null(UpdatePackage.ExtractFiles(new Handmade().Add(Program, program).Add("a.dll", other, crc: 1).Build(), out problem));
+        Assert.Null(Extract(new Handmade().Add(Program, program).Add("a.dll", other, crc: 1).Build(), out problem));
         Assert.Equal(UpdateProblem.Damaged, problem);
-        Assert.Null(UpdatePackage.ExtractFiles([1, 2, 3], out problem));
+        Assert.Null(Extract([1, 2, 3], out problem));
         Assert.Equal(UpdateProblem.NotAPackage, problem);
-    }
-}
-
-public class InflaterTests
-{
-    private static byte[] Deflate(byte[] data, CompressionLevel level)
-    {
-        using var packed = new MemoryStream();
-        using (var deflate = new DeflateStream(packed, level, leaveOpen: true)) deflate.Write(data);
-        return packed.ToArray();
-    }
-
-    private static readonly byte[][] All = MakeSamples();
-
-    private static byte[][] MakeSamples()
-    {
-        var random = new Random(11);
-        byte[] noise = new byte[40_000];
-        random.NextBytes(noise);
-        byte[] text = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Range(0, 4000).Select(i => $"line {i % 37} of the text, 第 {i} 行\n")));
-        byte[] zeros = new byte[100_000];
-        byte[] mixed = [.. text.AsSpan(0, 20_000), .. noise.AsSpan(0, 5000), .. zeros.AsSpan(0, 70_000), .. text];
-        byte[] few = [.. Enumerable.Range(0, 30_000).Select(i => (byte)(random.Next(3) == 0 ? 'a' : 'b'))];
-        byte[] far = new byte[70_000];
-        random.NextBytes(far.AsSpan(0, 33_000));
-        far.AsSpan(0, 33_000).CopyTo(far.AsSpan(32_768)); // copies from the far end of the window
-        return [[], [65], [65, 65, 65, 65, 65, 65, 65, 65, 65, 65], noise, text, zeros, mixed, few, far];
-    }
-
-    public static IEnumerable<object[]> Samples() =>
-        from sample in Enumerable.Range(0, All.Length)
-        from level in new[] { CompressionLevel.NoCompression, CompressionLevel.Fastest, CompressionLevel.Optimal, CompressionLevel.SmallestSize }
-        select new object[] { sample, level };
-
-    [Theory]
-    [MemberData(nameof(Samples))]
-    public void UnpacksWhatAnOrdinaryCompressorWrote(int sample, CompressionLevel level)
-    {
-        byte[] data = All[sample];
-        byte[] packed = Deflate(data, level);
-        byte[] output = new byte[data.Length];
-        Assert.True(Inflater.Inflate(packed, output));
-        Assert.Equal(data, output);
-
-        // The buffer must be exactly as large as the data.
-        Assert.False(Inflater.Inflate(packed, new byte[data.Length + 1]));
-        if (data.Length > 0) Assert.False(Inflater.Inflate(packed, new byte[data.Length - 1]));
-        // Nothing may follow the end of the data, and nothing may be missing.
-        Assert.False(Inflater.Inflate([.. packed, 0], output));
-        Assert.False(Inflater.Inflate(packed.AsSpan(0, packed.Length - 1), new byte[data.Length]));
-    }
-
-    [Fact]
-    public void ABlockWithTheFixedCodeIsUnpacked()
-    {
-        // A short text is written with the fixed code (block type 1); so is an empty block.
-        byte[] packed = Deflate("abcabcabc"u8.ToArray(), CompressionLevel.Optimal);
-        Assert.Equal(1, packed[0] >> 1 & 3);
-        byte[] output = new byte[9];
-        Assert.True(Inflater.Inflate(packed, output));
-        Assert.Equal("abcabcabc", Encoding.ASCII.GetString(output));
-        Assert.True(Inflater.Inflate([0x03, 0x00], []));
-    }
-
-    [Fact]
-    public void WhatIsNotDeflateDataIsRefused()
-    {
-        byte[] output = new byte[100];
-        Assert.False(Inflater.Inflate([], output));
-        // Block type 3 does not exist.
-        Assert.False(Inflater.Inflate([0x07], output));
-        // A stored block whose length and its complement disagree, and one longer than the data.
-        Assert.False(Inflater.Inflate([0x01, 0x05, 0x00, 0x00, 0x00, 1, 2, 3, 4, 5], new byte[5]));
-        Assert.False(Inflater.Inflate([0x01, 0x05, 0x00, 0xFA, 0xFF, 1, 2, 3], new byte[5]));
-        Assert.True(Inflater.Inflate([0x01, 0x05, 0x00, 0xFA, 0xFF, 1, 2, 3, 4, 5], new byte[5]));
-        // A copy from before the start of the output: fixed code, length 3, distance 1, as the first symbol.
-        Assert.False(Inflater.Inflate([0x03, 0x02, 0x00], new byte[3]));
-        // A dynamic block that says it has more codes than there can be.
-        Assert.False(Inflater.Inflate([0xFD, 0xFF, 0xFF, 0xFF, 0xFF], output));
-    }
-
-    [Fact]
-    public void RandomAndDamagedDataNeverReadsOrWritesOutsideTheBuffers()
-    {
-        var random = new Random(23);
-        byte[] text = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Range(0, 300).Select(i => $"row {i % 13}: {i * 7919 % 1000}\n")));
-        byte[] packed = Deflate(text, CompressionLevel.Optimal);
-        byte[] output = new byte[text.Length + 64];
-        var room = output.AsSpan(32, text.Length);
-
-        for (int round = 0; round < 60_000; round++)
-        {
-            byte[] data;
-            if (round % 3 == 0)
-            {
-                data = new byte[random.Next(1, 200)];
-                random.NextBytes(data);
-                // Steer the first block towards each compressed kind in turn.
-                data[0] = (byte)((data[0] & 0xF8) | (round / 3 % 2 == 0 ? 0x05 : 0x03));
-            }
-            else
-            {
-                data = (byte[])packed.Clone();
-                for (int n = random.Next(1, 4); n > 0; n--) data[random.Next(data.Length)] ^= (byte)(1 << random.Next(8));
-                if (round % 5 == 0) data = data[..random.Next(data.Length)];
-            }
-            output.AsSpan().Fill(0xEE);
-            Inflater.Inflate(data, room);
-            // The guard bytes around the buffer are untouched whatever the data was.
-            Assert.True(output.AsSpan(0, 32).IndexOfAnyExcept((byte)0xEE) < 0 && output.AsSpan(32 + text.Length).IndexOfAnyExcept((byte)0xEE) < 0);
-        }
     }
 
     [Fact]

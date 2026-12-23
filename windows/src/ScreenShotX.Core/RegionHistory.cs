@@ -27,7 +27,6 @@ public sealed class RegionHistory
         {
             _capacity = Math.Max(1, value);
             if (_regions.Count > _capacity) _regions.RemoveRange(_capacity, _regions.Count - _capacity);
-            _position = -1;
         }
     }
 
@@ -75,27 +74,28 @@ public sealed class RegionHistory
     }
 
     /// <summary>One region per line, "x,y,width,height", newest first.</summary>
-    public string ToText() => string.Join("\n", _regions.Select(r =>
-        string.Create(CultureInfo.InvariantCulture, $"{r.X},{r.Y},{r.Width},{r.Height}")));
+    public string ToText() => string.Join("\n", _regions.Select(Line));
 
     /// <summary>Reads what ToText wrote. Lines that make no sense are skipped.</summary>
     public static RegionHistory FromText(string text, int capacity = DefaultCapacity)
     {
         var history = new RegionHistory(capacity);
         foreach (string line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            string[] parts = line.Split(',');
-            if (parts.Length == 4
-                && int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int x)
-                && int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int y)
-                && int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int w)
-                && int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out int h)
-                && w > 0 && h > 0 && history._regions.Count < history._capacity)
-            {
-                var region = new RectI(x, y, w, h);
-                if (!history._regions.Contains(region)) history._regions.Add(region);
-            }
-        }
+            if (Parse(line) is { } region && history._regions.Count < history._capacity && !history._regions.Contains(region)) history._regions.Add(region);
         return history;
+    }
+
+    /// <summary>A rectangle as "x,y,width,height".</summary>
+    public static string Line(RectI r) => string.Create(CultureInfo.InvariantCulture, $"{r.X},{r.Y},{r.Width},{r.Height}");
+
+    /// <summary>The rectangle <see cref="Line"/> wrote, or null when the text is something else or has no area.</summary>
+    public static RectI? Parse(string line)
+    {
+        string[] parts = line.Split(',');
+        Span<int> v = stackalloc int[4];
+        if (parts.Length != 4) return null;
+        for (int i = 0; i < 4; i++)
+            if (!int.TryParse(parts[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out v[i])) return null;
+        return v[2] > 0 && v[3] > 0 ? new RectI(v[0], v[1], v[2], v[3]) : null;
     }
 }

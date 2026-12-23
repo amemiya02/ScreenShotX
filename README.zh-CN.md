@@ -43,7 +43,7 @@ macOS 与 Windows 上的原生截图贴图工具。
 | 贴出剪贴板内容，或找回上一张关闭的贴图 | `F3` |
 | 隐藏 / 显示所有贴图 | `Shift+F3` |
 
-截图时：`Enter` 复制，`Mod+T` 贴图，`Mod+S` 保存，`Esc` 退出。在 Windows 上按 `L` 可对选区进行滚动截图。`Mod` 在 macOS 上是 ⌘，在 Windows 上是 Ctrl。在 Mac 键盘上按 `F1` 需同时按住 `Fn`，或在设置中更换快捷键。全部按键见 [docs/spec/04-commands-hotkeys.md](docs/spec/04-commands-hotkeys.md)。
+截图时：`Enter` 复制，`Mod+T` 贴图，`Mod+S` 保存，`Esc` 退出。在 Windows 上按 `L` 可对选区进行滚动截图，按 `H` 显示全部按键。`Mod` 在 macOS 上是 ⌘，在 Windows 上是 Ctrl。在 Mac 键盘上按 `F1` 需同时按住 `Fn`，或在设置中更换快捷键。全部按键见 [docs/spec/04-commands-hotkeys.md](docs/spec/04-commands-hotkeys.md)。
 
 程序本身也是命令行客户端（`--help` 列出所有命令）：
 

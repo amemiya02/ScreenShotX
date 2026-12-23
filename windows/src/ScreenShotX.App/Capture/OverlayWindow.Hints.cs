@@ -59,7 +59,7 @@ internal sealed unsafe partial class OverlayWindow
         for (int i = 0; i < rows.Count; i++)
         {
             Text(rows[i].Keys, Theme.UiFont, font, false, out _tipKeyWidths[i], out float kh);
-            Text(rows[i].Text, Theme.CjkFont, font, false, out _tipTextWidths[i], out float th);
+            Text(rows[i].Text, Theme.UiFont, font, false, out _tipTextWidths[i], out float th);
             keyColumn = MathF.Max(keyColumn, _tipKeyWidths[i] + keyPad * 2);
             textColumn = MathF.Max(textColumn, _tipTextWidths[i]);
             rowHeight = MathF.Max(rowHeight, MathF.Max(kh, th) + keyPadY * 2);
@@ -90,7 +90,7 @@ internal sealed unsafe partial class OverlayWindow
         {
             float top = y + pad + i * (rowHeight + rowGap);
             var key = Text(rows[i].Keys, Theme.UiFont, font, false, out _, out float kh);
-            var text = Text(rows[i].Text, Theme.CjkFont, font, false, out _, out float th);
+            var text = Text(rows[i].Text, Theme.UiFont, font, false, out _, out float th);
             var cap = Graphics.Rect(x + pad, top, x + pad + _tipKeyWidths[i] + keyPad * 2, top + rowHeight);
             Fill(cap, keyRadius, Theme.ControlFill);
             Stroke(cap, keyRadius, Theme.ControlStroke, hairline);
@@ -106,7 +106,7 @@ internal sealed unsafe partial class OverlayWindow
     {
         if (_session.Message is not { } message || !Bounds.Contains(_session.Cursor)) return;
         float scale = Monitor.Scale;
-        var layout = Text(message, Theme.CjkFont, OverlayStyle.NoticeFontDip * scale, false, out float tw, out float th);
+        var layout = Text(message, Theme.UiFont, OverlayStyle.NoticeFontDip * scale, false, out float tw, out float th);
         float padX = OverlayStyle.Px(16f, scale), padY = OverlayStyle.Px(10f, scale);
         float x = MathF.Round((Bounds.Width - tw) / 2 - padX), y = MathF.Round(Bounds.Height * 0.12f);
         Card(Graphics.Rect(x, y, x + tw + padX * 2, y + th + padY * 2), Theme.OverlayRadiusDip * scale, scale);
@@ -124,7 +124,7 @@ internal sealed unsafe partial class OverlayWindow
         // A rectangle's own outline is its frame; one drawn over it would hide its colour.
         if (a.Kind is not (AnnotationKind.Line or AnnotationKind.Arrow or AnnotationKind.Rectangle) || (a.Kind is AnnotationKind.Line or AnnotationKind.Arrow && a.Points.Count > 2))
         {
-            var (l, t, r, b) = AnnotationGeometry.Bounds(a, AnnotationEditor.TextSize(a));
+            var (l, t, r, b) = AnnotationGeometry.Bounds(a, AnnotationRenderer.MeasureText(a));
             // Around a stroke or a polyline, clear of the line itself.
             float grow = a.Kind is AnnotationKind.Text or AnnotationKind.Number ? half
                 : AnnotationGeometry.IsStroke(a) || a.Kind is AnnotationKind.Line or AnnotationKind.Arrow ? a.StrokeWidth / 2 + half : 0;

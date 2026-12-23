@@ -43,15 +43,14 @@ internal sealed unsafe class PinHint : Win32Window
     private PinHint(string text)
     {
         PInvoke.GetCursorPos(out var pt);
-        var monitors = Monitors.Enumerate();
         var cursor = new PointI(pt.X, pt.Y);
-        var screen = monitors.FirstOrDefault(m => m.Bounds.Contains(cursor), monitors[0]);
+        var screen = Monitors.At();
         float scale = screen.Scale;
         Theme.EnsureLoaded();
 
         // The text, laid out once.
         IDWriteTextFormat* format;
-        Graphics.DWrite->CreateTextFormat(Theme.CjkFont, null, DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE.DWRITE_FONT_STYLE_NORMAL,
+        Graphics.DWrite->CreateTextFormat(Theme.UiFont, null, DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE.DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH.DWRITE_FONT_STRETCH_NORMAL, FontDip * scale, "zh-CN", &format);
         format->SetWordWrapping(DWRITE_WORD_WRAPPING.DWRITE_WORD_WRAPPING_NO_WRAP);
         IDWriteTextLayout* layout;

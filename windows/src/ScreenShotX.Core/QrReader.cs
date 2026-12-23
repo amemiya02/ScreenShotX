@@ -69,14 +69,11 @@ public static class QrReader
     {
         ReadOnlySpan<uint> source = MemoryMarshal.Cast<byte, uint>(bgra);
         int i = 0;
-        if (Vector256.IsHardwareAccelerated)
+        for (; i + 16 <= source.Length; i += 16)
         {
-            for (; i + 32 <= source.Length; i += 32)
-            {
-                var low = Vector256.Narrow(Weigh(Vector256.Create(source.Slice(i, 8))), Weigh(Vector256.Create(source.Slice(i + 8, 8))));
-                var high = Vector256.Narrow(Weigh(Vector256.Create(source.Slice(i + 16, 8))), Weigh(Vector256.Create(source.Slice(i + 24, 8))));
-                Vector256.Narrow(low, high).CopyTo(grey[i..]);
-            }
+            var low = Vector128.Narrow(Weigh(source.Slice(i, 4)), Weigh(source.Slice(i + 4, 4)));
+            var high = Vector128.Narrow(Weigh(source.Slice(i + 8, 4)), Weigh(source.Slice(i + 12, 4)));
+            Vector128.Narrow(low, high).CopyTo(grey[i..]);
         }
         for (; i < source.Length; i++)
         {
@@ -85,8 +82,11 @@ public static class QrReader
         }
 
         // One multiplication weighs both blue and red: their sum ends up in the upper half.
-        static Vector256<uint> Weigh(Vector256<uint> p) =>
-            (((p & Vector256.Create(0x00FF00FFu)) * 0x001D004Du >>> 16) + (p >>> 8 & Vector256.Create(0xFFu)) * 150u) >>> 8;
+        static Vector128<uint> Weigh(ReadOnlySpan<uint> pixels)
+        {
+            var p = Vector128.Create(pixels);
+            return (((p & Vector128.Create(0x00FF00FFu)) * 0x001D004Du >>> 16) + (p >>> 8 & Vector128.Create(0xFFu)) * 150u) >>> 8;
+        }
     }
 
     /// <summary>Averages 2 x 2 pixels, in place: the output never overtakes the input.</summary>
@@ -202,7 +202,7 @@ public static class QrReader
         // All ones while looking for light symbols on dark.
         private ulong _flip;
 
-        public IReadOnlyList<QrCode> Found()
+        public List<QrCode> Found()
         {
             _found.Sort((a, b) => a.Bounds.Y != b.Bounds.Y ? a.Bounds.Y.CompareTo(b.Bounds.Y) : a.Bounds.X.CompareTo(b.Bounds.X));
             return _found;
@@ -314,14 +314,11 @@ public static class QrReader
             {
                 ReadOnlySpan<byte> line = grey.AsSpan(y * _width, _width);
                 int x = 0;
-                if (Vector256.IsHardwareAccelerated)
+                for (; x + 16 <= line.Length; x += 16)
                 {
-                    for (; x + 32 <= line.Length; x += 32)
-                    {
-                        var pixels = Vector256.Create(line.Slice(x, 32));
-                        Vector256.Min(pixels, Vector256.Create(columnLow.Slice(x, 32))).CopyTo(columnLow[x..]);
-                        Vector256.Max(pixels, Vector256.Create(columnHigh.Slice(x, 32))).CopyTo(columnHigh[x..]);
-                    }
+                    var pixels = Vector128.Create(line.Slice(x, 16));
+                    Vector128.Min(pixels, Vector128.Create<byte>(columnLow.Slice(x, 16))).CopyTo(columnLow[x..]);
+                    Vector128.Max(pixels, Vector128.Create<byte>(columnHigh.Slice(x, 16))).CopyTo(columnHigh[x..]);
                 }
                 for (; x < line.Length; x++)
                 {
@@ -346,13 +343,10 @@ public static class QrReader
         {
             packed.Clear();
             int x = 0;
-            if (Vector256.IsHardwareAccelerated)
+            for (; x + 16 <= grey.Length; x += 16)
             {
-                for (; x + 32 <= grey.Length; x += 32)
-                {
-                    uint dark = Vector256.LessThan(Vector256.Create(grey.Slice(x, 32)), Vector256.Create(thresholds.Slice(x, 32))).ExtractMostSignificantBits();
-                    packed[x >> 6] |= (ulong)dark << (x & 63);
-                }
+                uint dark = Vector128.LessThan(Vector128.Create(grey.Slice(x, 16)), Vector128.Create(thresholds.Slice(x, 16))).ExtractMostSignificantBits();
+                packed[x >> 6] |= (ulong)dark << (x & 63);
             }
             for (; x < grey.Length; x++)
                 if (grey[x] < thresholds[x]) packed[x >> 6] |= 1UL << (x & 63);

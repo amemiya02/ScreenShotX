@@ -13,7 +13,7 @@ internal readonly record struct DownloadResult(UpdateProblem Problem, byte[]? Da
 /// nothing about the machine or the user. It goes through WinHTTP, which is part of Windows,
 /// and uses the system's proxy settings.
 /// </summary>
-internal static unsafe class Updater
+internal static unsafe partial class Updater
 {
     private const int MaxAnswerBytes = 1024 * 1024;
 
@@ -41,8 +41,7 @@ internal static unsafe class Updater
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(StateFile)!);
-            File.WriteAllText(StateFile, UpdateCheck.FormatTime(utc));
+            SafeFile.WriteText(StateFile, UpdateCheck.FormatTime(utc));
         }
         catch (Exception ex)
         {
@@ -83,12 +82,14 @@ internal static unsafe class Updater
         switch (outcome.Result)
         {
             case UpdateResult.Newer when outcome.Release is { } release:
+                // Finding out writes to the program's folder, so once, and the menu is told.
+                bool installable = UpdateInstaller.Obstacle(release, out _) == UpdateProblem.None;
                 if (answer) offer(release);
                 else
                     notify(string.Format(Strings.UpdateAvailableTitle, release.Version),
-                        string.Format(UpdateInstaller.Obstacle(release, out _) == UpdateProblem.None ? Strings.UpdateAvailableBalloonInstall : Strings.UpdateAvailableBalloon, release.Version, current),
+                        string.Format(installable ? Strings.UpdateAvailableBalloonInstall : Strings.UpdateAvailableBalloon, release.Version, current),
                         false, () => offer(release));
-                return outcome;
+                return outcome with { Installable = installable };
             case UpdateResult.UpToDate:
                 if (answer) Dialogs.Info(default, Strings.UpdateTitle, string.Format(Strings.UpdateUpToDate, "", current));
                 return outcome;
@@ -197,12 +198,17 @@ internal static unsafe class Updater
 
     /// <summary>
     /// Sends one HTTPS GET to a host: host, path with query, extra header lines. Null when there
-    /// was no answer. The self-test's update mode puts a function here that answers from files, so
-    /// that nothing it does reaches the network. No setting reaches it, and that mode only runs
-    /// in a copy of the program that the self-test itself made and marked (see
-    /// <c>SelfTest.RunUpdateFixture</c>), never in an installed one.
+    /// was no answer.
     /// </summary>
-    internal static Func<string, string, string?, Answer?> Open { get; set; } = WinHttpAnswer.Request;
+    private static Answer? Open(string host, string path, string? headers)
+    {
+        Answer? answer = null;
+        bool intercepted = false;
+        Intercept(host, path, headers, ref intercepted, ref answer);
+        return intercepted ? answer : WinHttpAnswer.Request(host, path, headers);
+    }
+
+    static partial void Intercept(string host, string path, string? headers, ref bool intercepted, ref Answer? answer);
 
     /// <summary>The real thing: WinHTTP, over TLS, with the system's proxy settings.</summary>
     private sealed class WinHttpAnswer : Answer

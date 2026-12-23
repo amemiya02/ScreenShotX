@@ -192,7 +192,7 @@ public static class OcrText
 
 /// <summary>
 /// Cuts a picture that is too tall for the text recognizer, such as a scrolling capture, into
-/// strips it can take (spec 01 §1.13), between lines of text rather than through them.
+/// strips it can take (spec 01 §1.13), between lines of text where there is a row without any.
 /// </summary>
 public static class TextStrips
 {
@@ -318,6 +318,19 @@ public static class StrokeSmoothing
     }
 
     /// <summary>
+    /// The points between the ends of a straight piece in the middle of a stroke. Close to each
+    /// end, so that the curve bends there and not all along the piece.
+    /// </summary>
+    public static IEnumerable<PointF2> Straight(PointF2 from, PointF2 to)
+    {
+        const float near = 3;
+        float dx = to.X - from.X, dy = to.Y - from.Y, length = MathF.Sqrt(dx * dx + dy * dy);
+        if (length < near * 3) return [];
+        float x = dx / length * near, y = dy / length * near;
+        return [new PointF2(from.X + x, from.Y + y), new PointF2(to.X - x, to.Y - y)];
+    }
+
+    /// <summary>
     /// The curve through a stroke as quadratic Bézier pieces, starting at the first point: each
     /// inner point is a control point and the pieces meet halfway between two points, so the
     /// curve has no corners; the last piece ends at the last point. A stroke of two points is
@@ -377,30 +390,6 @@ public static class ElementSteps
     }
 }
 
-/// <summary>
-/// Windows: keeps a press of the Windows key on its own from opening the Start menu while a
-/// capture is open, without touching combinations with that key (spec 05 §5.1). The Start menu
-/// opens when the key goes down and up with nothing in between, so something is put in between.
-/// </summary>
-public sealed class WinKeyGuard
-{
-    private bool _down;
-
-    /// <summary>
-    /// Tells the guard about a key event. Returns true when a harmless key press has to be sent
-    /// now: at the moment a Windows key goes down, once per press (not for auto-repeat).
-    /// </summary>
-    public bool OnKey(bool isWindowsKey, bool down)
-    {
-        if (!isWindowsKey) return false;
-        bool first = down && !_down;
-        _down = down;
-        return first;
-    }
-
-    public void Reset() => _down = false;
-}
-
 /// <summary>Where the label with a toolbar button's name goes (spec 02 §2.7).</summary>
 public static class TooltipPlacement
 {
@@ -419,7 +408,7 @@ public static class TooltipPlacement
     }
 }
 
-/// <summary>Windows: the lists of programs in the settings (<c>detectExcludeProcesses</c>, <c>detectConservativeProcesses</c>).</summary>
+/// <summary>Windows: the list of programs in the settings (<c>detectExcludeProcesses</c>).</summary>
 public static class ProcessList
 {
     /// <summary>
@@ -442,5 +431,58 @@ public static class ProcessList
         int slash = name.LastIndexOfAny(['\\', '/']);
         if (slash >= 0) name = name[(slash + 1)..];
         return name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
+    }
+}
+
+/// <summary>How far one press of an arrow key or of W A S D goes (spec 01 §1.4): held down, it gets faster.</summary>
+public static class KeyRepeat
+{
+    /// <param name="repeats">How often the key has repeated since it went down.</param>
+    public static int Step(int repeats) => repeats switch { < 10 => 1, < 20 => 2, < 40 => 4, _ => 8 };
+}
+
+/// <summary>How well two colours can be told apart, by the WCAG definition: 1 (not at all) to 21.</summary>
+public static class Contrast
+{
+    public static double Ratio(uint a, uint b)
+    {
+        double x = Luminance(a), y = Luminance(b);
+        return (Math.Max(x, y) + 0.05) / (Math.Min(x, y) + 0.05);
+    }
+
+    /// <summary>The background, black or white, on which text of this colour is easier to read.</summary>
+    public static uint Background(uint text) => Ratio(text, 0xFFFFFF) >= Ratio(text, 0x000000) ? 0xFFFFFFu : 0x000000u;
+
+    /// <summary>The colour, moved towards black or white only as far as it takes to stand out from a background by this ratio.</summary>
+    public static uint Against(uint colour, uint background, double ratio)
+    {
+        uint end = Background(background);
+        for (int step = 0; step < 20; step++)
+        {
+            uint moved = Mix(colour, end, step / 20.0);
+            if (Ratio(moved, background) >= ratio) return moved;
+        }
+        return end;
+    }
+
+    /// <summary>a moved towards b by t (0 to 1), per channel.</summary>
+    public static uint Mix(uint a, uint b, double t)
+    {
+        uint Channel(int shift)
+        {
+            double x = (a >> shift) & 0xFF, y = (b >> shift) & 0xFF;
+            return (uint)Math.Clamp(Math.Round(x + (y - x) * t), 0, 255) << shift;
+        }
+        return Channel(16) | Channel(8) | Channel(0);
+    }
+
+    private static double Luminance(uint rgb)
+    {
+        static double Linear(uint channel)
+        {
+            double c = (channel & 0xFF) / 255.0;
+            return c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+        }
+        return 0.2126 * Linear(rgb >> 16) + 0.7152 * Linear(rgb >> 8) + 0.0722 * Linear(rgb);
     }
 }

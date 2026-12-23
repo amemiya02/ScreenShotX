@@ -2,6 +2,7 @@
 # App SDK files it loads for its ordinary windows, and LICENSE into
 # ScreenShotX-<version>-windows-x64.zip, the name the update check looks for (spec 06 §6.7).
 # Unpacked into one folder, the files are the program; nothing is installed on the machine.
+# This is the ordinary build, without the self-test (see "Checking a release" in windows/README.md).
 #
 #   pwsh windows/tools/package.ps1 -Out <directory outside the repo>
 #
@@ -28,7 +29,7 @@ $zip = Join-Path $Out "ScreenShotX-$version-windows-x64.zip"
 foreach ($old in $publish, $stage, $zip) { if (Test-Path $old) { Remove-Item $old -Recurse -Force } }
 New-Item -ItemType Directory -Force $stage | Out-Null
 
-dotnet publish $project -c Release -o $publish --nologo -v quiet
+dotnet publish $project -c Release -p:SelfTest=false -o $publish --nologo -v quiet
 if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed.' }
 
 $exe = Join-Path $publish 'ScreenShotX.exe'

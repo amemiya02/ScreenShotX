@@ -45,7 +45,7 @@ public class UpdateCheckTests
         var release = ReleaseInfo.Parse(Latest)!;
         Assert.Equal("v0.3.0", release.TagName);
         Assert.Equal("0.3.0", release.Version);
-        Assert.Equal(2, release.AssetNames.Count);
+        Assert.Equal(2, release.Assets.Count);
         Assert.Null(release.Assets[1].DownloadUrl);
         Assert.True(release.HasPackage(ReleaseInfo.WindowsPlatform));
         Assert.True(release.HasPackage("macos"));
@@ -284,49 +284,6 @@ public class NewCommandTests
     }
 }
 
-public class CustomCaptureTests
-{
-    [Fact]
-    public void PositionAndSize()
-    {
-        var command = CustomCapture.Build(CaptureRegion.Area, "-100", " 20 ", "800", "600", "", false, out string? invalid)!;
-        Assert.Null(invalid);
-        Assert.Equal((CaptureRegion.Area, new RectI(-100, 20, 800, 600), 0.0, CaptureOutputs.None),
-            (command.Region, command.Area, command.DelaySeconds, command.Outputs));
-        Assert.False(command.IsSilent);
-    }
-
-    [Fact]
-    public void CopyAtOnceMakesItSilent_ExceptWhenSelectingOnScreen()
-    {
-        Assert.True(CustomCapture.Build(CaptureRegion.Full, "", "", "", "", "1,5", true, out _) is { IsSilent: true, DelaySeconds: 1.5, Outputs: CaptureOutputs.Clipboard });
-        Assert.True(CustomCapture.Build(CaptureRegion.Interactive, "", "", "", "", "2.25", true, out _) is { IsSilent: false, DelaySeconds: 2.25, Outputs: CaptureOutputs.None });
-    }
-
-    [Fact]
-    public void OnlyTheFieldsTheRegionNeedsAreRead()
-    {
-        var size = CustomCapture.Build(CaptureRegion.Size, "junk", "junk", "300", "200", "0", false, out string? invalid)!;
-        Assert.Null(invalid);
-        Assert.Equal(new RectI(0, 0, 300, 200), size.Area);
-        Assert.NotNull(CustomCapture.Build(CaptureRegion.Screen, "a", "b", "c", "d", "", false, out _));
-    }
-
-    [Theory]
-    [InlineData("x", "1", "10", "10", "0", "x")]
-    [InlineData("1", "", "10", "10", "0", "y")]
-    [InlineData("1", "1", "0", "10", "0", "width")]
-    [InlineData("1", "1", "10", "-4", "0", "height")]
-    [InlineData("1", "1", "10", "10", "soon", "delay")]
-    [InlineData("1", "1", "10", "10", "-1", "delay")]
-    [InlineData("1", "1", "10", "10", "3601", "delay")]
-    public void NamesTheFieldThatIsWrong(string x, string y, string w, string h, string delay, string field)
-    {
-        Assert.Null(CustomCapture.Build(CaptureRegion.Area, x, y, w, h, delay, false, out string? invalid));
-        Assert.Equal(field, invalid);
-    }
-}
-
 public class AutostartTaskTests
 {
     private const string Sid = "S-1-5-21-1-2-3-1001";
@@ -335,7 +292,7 @@ public class AutostartTaskTests
     public void TheDefinitionIsWellFormedAndNamesTheProgramAndTheUser()
     {
         string path = @"C:\Tools & more\截图 <x>\ScreenShotX.exe";
-        var task = XDocument.Parse(AutostartTask.Xml(path, Sid).Replace("encoding=\"UTF-16\"", ""));
+        var task = XDocument.Parse(AutostartTask.Xml(path, null, Sid).Replace("encoding=\"UTF-16\"", ""));
         XNamespace ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
         Assert.Equal("\"" + path + "\"", task.Descendants(ns + "Command").Single().Value);
         Assert.Equal(Sid, task.Descendants(ns + "LogonTrigger").Single().Element(ns + "UserId")!.Value);
@@ -345,20 +302,42 @@ public class AutostartTaskTests
         Assert.Equal("PT0S", task.Descendants(ns + "ExecutionTimeLimit").Single().Value);
         Assert.Equal("false", task.Descendants(ns + "DisallowStartIfOnBatteries").Single().Value);
         Assert.Equal("4", task.Descendants(ns + "Priority").Single().Value);
-        Assert.Contains(AutostartTask.PathId(path), task.Descendants(ns + "Description").Single().Value);
+        Assert.Empty(task.Descendants(ns + "Arguments"));
+        Assert.Contains(AutostartTask.PathId(path, null), task.Descendants(ns + "Description").Single().Value);
     }
 
     [Fact]
-    public void WithoutElevationItAsksForNoRights() =>
-        Assert.Contains("<RunLevel>LeastPrivilege</RunLevel>", AutostartTask.Xml(@"C:\a.exe", Sid, elevated: false));
+    public void TheSettingsFileTheAppWasStartedWithIsUsedAtSignInToo()
+    {
+        const string exe = @"D:\portable\ScreenShotX.exe", config = @"D:\my <settings> & more\settings.json";
+        Assert.Equal("\"D:\\portable\\ScreenShotX.exe\"", AutostartTask.CommandLine(exe, null));
+        Assert.Equal("\"D:\\portable\\ScreenShotX.exe\" --config \"D:\\my <settings> & more\\settings.json\"", AutostartTask.CommandLine(exe, config));
+
+        var task = XDocument.Parse(AutostartTask.Xml(exe, config, Sid).Replace("encoding=\"UTF-16\"", ""));
+        XNamespace ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+        Assert.Equal("\"" + exe + "\"", task.Descendants(ns + "Command").Single().Value);
+        Assert.Equal("--config \"" + config + "\"", task.Descendants(ns + "Arguments").Single().Value);
+
+        // The task of the same program with other settings is another one.
+        Assert.Contains(AutostartTask.PathId(exe, config), task.Descendants(ns + "Description").Single().Value);
+        Assert.NotEqual(AutostartTask.PathId(exe, null), AutostartTask.PathId(exe, config));
+        Assert.NotEqual(AutostartTask.PathId(exe, @"D:\other.json"), AutostartTask.PathId(exe, config));
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(new byte[0], false)]
+    [InlineData(new byte[] { 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, false)]
+    [InlineData(new byte[] { 3, 0, 0, 0, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0xD8, 1 }, true)]
+    public void AnEntryTurnedOffInTaskManagerCountsAsOff(byte[]? approval, bool off) => Assert.Equal(off, AutostartTask.IsTurnedOff(approval));
 
     [Fact]
     public void ThePathIdIsStableAsciiAndIgnoresCase()
     {
-        string id = AutostartTask.PathId(@"C:\Apps\截图\ScreenShotX.exe");
+        string id = AutostartTask.PathId(@"C:\Apps\截图\ScreenShotX.exe", null);
         Assert.Matches("^path-id=[0-9A-F]{16}$", id);
-        Assert.Equal(id, AutostartTask.PathId(@"c:\apps\截图\screenshotx.EXE"));
-        Assert.NotEqual(id, AutostartTask.PathId(@"C:\Apps\截圖\ScreenShotX.exe"));
+        Assert.Equal(id, AutostartTask.PathId(@"c:\apps\截图\screenshotx.EXE", null));
+        Assert.NotEqual(id, AutostartTask.PathId(@"C:\Apps\截圖\ScreenShotX.exe", null));
         Assert.Equal("path-id=7A8B58A9B5E43A01".Length, id.Length);
     }
 
@@ -373,8 +352,6 @@ public class SettingsByKeyTests
     {
         var s = new Settings();
         Assert.False(s.PlaySoundOnQuickSave);
-        Assert.Equal("", s.SoundFile);
-        Assert.Equal(@"C:\Sounds\click.wav", Settings.FromJson(new Settings { SoundFile = @"C:\Sounds\click.wav" }.ToJson()).SoundFile);
         Assert.Empty(s.HotCorners);
         Assert.True(s.HotCornersEnabled);
         Assert.True(s.CheckForUpdates);

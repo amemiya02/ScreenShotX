@@ -61,6 +61,17 @@ public class CfHtmlTests
 
 public class HtmlSubsetTests
 {
+    [Fact]
+    public void Elements_nested_without_end_do_not_stop_the_program()
+    {
+        const int Count = 100_000;
+        string html = string.Concat(Enumerable.Repeat("<b>", Count)) + "deep" + string.Concat(Enumerable.Repeat("</i>", Count)) + " end";
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Equal("deep end", HtmlSubset.Parse(html, 14).Text);
+        // About a second; without a limit to the nesting it was 164. Between them is room for a busy machine.
+        Assert.InRange(watch.Elapsed.TotalSeconds, 0, 60);
+    }
+
     private static RichText P(string html) => HtmlSubset.Parse(html, 13);
 
     private static RichStyle StyleAt(RichText rich, string piece)
@@ -309,6 +320,11 @@ public class HtmlSubsetTests
         Assert.Equal("x y", P("x</i></b> y").Text);
         Assert.Equal("a", P("a<span style=\"color:red").Text);
         Assert.Equal("1 > 0", P("<span title=\"a > b\">1 &gt; 0</span>").Text);
+        // A quote opens a value only straight after the "=".
+        Assert.Equal("one two", P("<span title=it's>one</span> <b>two</b>").Text);
+        Assert.Equal("one two", P("<span it's>one</span> two").Text);
+        Assert.Equal("one two", P("<a href=x?y='1>one</a> two").Text);
+        Assert.Equal("one", P("<span title = 'a > b' lang=en>one</span>").Text);
         Assert.Equal("", P("").Text);
         Assert.Equal("", P("<p></p><br>").Text);
     }

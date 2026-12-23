@@ -19,7 +19,7 @@ internal static unsafe partial class SelfTest
         string store = Path.Combine(directory, "pins-groups");
         if (Directory.Exists(store)) Directory.Delete(store, recursive: true);
         PinStore.Directory = store;
-        Check("an empty store starts with the default group", PinStore.Restore() == 0 && PinWindow.CurrentGroup == PinManifest.DefaultGroup && PinWindow.GroupNames.Count == 1);
+        Check("an empty store starts with the default group", RestorePins() == 0 && PinWindow.CurrentGroup == PinManifest.DefaultGroup && PinWindow.GroupNames.Count == 1);
         // Hints and questions would get into the pictures and wait for a person.
         PinHint.Enabled = false;
         PinWindow.Confirm = _ => true;
@@ -60,15 +60,23 @@ internal static unsafe partial class SelfTest
             var third = PinWindow.Create(Solid(60, 60, 0xC03030), 60, 60, new PointI(at.X, at.Y + 200), 1f);
             Check("switching groups ends hide all", !PinWindow.AllHidden && PInvoke.IsWindowVisible(third.Handle));
 
-            // The name dialog, answered the way a person would: type and press OK.
-            NameDialog.Shown = (dialog, edit) =>
-            {
-                PInvoke.SetWindowText(edit, "Ideas");
-                PInvoke.PostMessage(dialog, PInvoke.WM_COMMAND, 1, 0);
-            };
-            string? asked = PinTrayMenu.AskNewGroup(switchTo: false);
-            NameDialog.Shown = null;
-            Check("the name dialog creates a group", asked == "Ideas" && PinWindow.GroupNames.Contains("Ideas") && PinWindow.CurrentGroup == "Default", asked ?? "cancelled");
+            // A name that is taken keeps the dialog open; another one closes it.
+            string? asked = null;
+            NameDialog.Ask(Strings.GroupNewTitle, "Job", name => name == "Job" ? "taken" : null, name => asked = name);
+            var form = NameDialog.Current!;
+            Pump(300);
+            form.PressMain();
+            Pump(300);
+            SaveWindow(Path.Combine(directory, "name-dialog.png"), form.Handle);
+            Check("the name dialog is as high as its content", form.Overflow is <= 0 and > -2, $"{form.Overflow}");
+            Check("the name dialog does not take a name that is there already", asked is null && !form.Handle.IsNull);
+            form.Close();
+            NameDialog.Ask(Strings.GroupNewTitle, " Ideas ", _ => null, name => asked = name);
+            form = NameDialog.Current!;
+            Pump(300);
+            form.PressMain();
+            Pump(100);
+            Check("the name dialog hands on the name", asked == "Ideas" && form.Handle.IsNull && PinWindow.CreateGroup(asked, switchTo: false) && PinWindow.CurrentGroup == "Default", asked ?? "cancelled");
 
             // Exit and start again: all groups come back, only the current one is shown, in order.
             string[] order = [.. PinWindow.Everything.Select(p => p.Id)];
@@ -78,9 +86,9 @@ internal static unsafe partial class SelfTest
             Check("the manifest lists the groups, the current one and each pin's group",
                 onDisk.Groups.SequenceEqual(["Default", "Job", "Ideas"]) && onDisk.CurrentGroup == "Default"
                 && onDisk.Pins.Select(p => p.Group).SequenceEqual(["Job", "Job", "Default"]), string.Join(",", onDisk.Pins.Select(p => p.Group)));
-            int shown = PinStore.Restore();
+            RestorePins();
             Pump(100);
-            Check("the next start restores every group and shows the current one", shown == 1 && PinWindow.Everything.Count == 3 && PinWindow.All.Count == 1
+            Check("the next start restores every group and shows the current one", PinWindow.Everything.Count == 3 && PinWindow.All.Count == 1
                 && PinWindow.Everything.Select(p => p.Id).SequenceEqual(order) && PinWindow.Everything.Count(p => PInvoke.IsWindowVisible(p.Handle)) == 1);
 
             // clear-group is the current group only; closing a group destroys its pins.
@@ -106,7 +114,7 @@ internal static unsafe partial class SelfTest
             int moved = PinWindow.RestoreOffScreen();
             Check("restore-pins moves an off-screen pin to the middle of the primary screen", restoreCommand is RestorePinsCommand && moved == 1
                 && primary.Intersect(lost.WindowBounds) == lost.WindowBounds && near.WindowBounds == nearBounds, $"{moved} moved");
-            lost.Discard();
+            lost.Destroy();
 
             // ---- Zoom at a point, smooth scaling, thumbnail anchor ----
             // The point is given from the window's corner; the picture begins after the frame or shadow.
@@ -125,7 +133,7 @@ internal static unsafe partial class SelfTest
             string nearId = near.Id;
             PinWindow.ShutDown();
             Pump(50);
-            PinStore.Restore();
+            RestorePins();
             Pump(50);
             var nearAgain = PinWindow.All.FirstOrDefault(p => p.Id == nearId);
             Check("the thumbnail comes back on the same part of the image", nearAgain is { IsThumbnail: true, SmoothScaling: false } && nearAgain.WindowBounds == thumbBounds,
@@ -140,7 +148,7 @@ internal static unsafe partial class SelfTest
             Check("HTML is laid out as rich text and keeps the plain text", rich is { Kind: PinKind.Text, SourceText: "bold and red\r\nmarked text" });
             if (rich is not null)
             {
-                PngWriter.Write(Path.Combine(directory, "html-pin.png"), rich.Pixels, rich.Width, rich.Height);
+                ImageCodec.Save(Path.Combine(directory, "html-pin.png"), rich.Pixels, rich.Width, rich.Height);
                 Check("with its page background, text colours and highlights",
                     CountColor(rich.Pixels, 0x1E1E1E, 8) > rich.Width * rich.Height / 3 && CountColor(rich.Pixels, 0xFF0000, 60) > 5 && CountColor(rich.Pixels, 0x00FF00, 8) > 50,
                     $"{rich.Width}x{rich.Height}: page {CountColor(rich.Pixels, 0x1E1E1E, 8)}, red {CountColor(rich.Pixels, 0xFF0000, 60)}, green {CountColor(rich.Pixels, 0x00FF00, 8)}");
@@ -188,11 +196,11 @@ internal static unsafe partial class SelfTest
             PinWindow.ShutDown();
             Pump(50);
             var glassRecord = PinManifest.FromJson(File.ReadAllText(Path.Combine(store, "manifest.json"))).Pins.SingleOrDefault();
-            PinStore.Restore();
+            RestorePins();
             Pump(100);
             glass = PinWindow.All.FirstOrDefault(p => p.Id == glassId)!;
             Check("the alpha channel and the background mode survive a restart", glassRecord?.Background == PinBackground.DarkCheckerboard
-                && glass is { HasAlpha: true, Background: PinBackground.DarkCheckerboard } && glass.RawPixels.AsSpan().SequenceEqual(cutOut));
+                && glass is { HasAlpha: true, Background: PinBackground.DarkCheckerboard } && PinContent.Stored(store, glass.ToRecord()) is { } read && read.Pixels.AsSpan().SequenceEqual(cutOut));
             if (glass is null) return;
             Check("the editor and the plain formats get the picture over white", glass.Pixels[0] == 255 && glass.Pixels[1] == 255 && glass.Pixels[2] == 255 && glass.Pixels[3] == 255);
 
@@ -200,38 +208,38 @@ internal static unsafe partial class SelfTest
             {
                 glass.HandleKey(default, ScanKeyC, ctrl: true, shift: false);
                 Check("copying keeps the transparency for programs that read PNG",
-                    PinClipboard.TryGetImage(glass.Handle, out var copied, out int cw, out int ch) && (cw, ch) == (120, 80) && copied.AsSpan().SequenceEqual(cutOut)
+                    OfferedContent.OnClipboard(glass.Handle).Picture is { Width: 120, Height: 80 } copied && copied.Pixels.AsSpan().SequenceEqual(cutOut)
                     && ClipboardMatches(AlphaImage.Flatten(cutOut), 120, 80));
                 var twin = PinWindow.PasteOrRestore(glass.Handle, new PointI(at.X + 200, at.Y));
                 Check("pasting a pin's own copy makes a second pin", twin is not null && !ReferenceEquals(twin, glass) && twin.HasAlpha && PinWindow.All.Count == 2);
-                twin?.Discard();
+                twin?.Destroy();
 
                 // The same content twice: the second paste points at the first pin.
-                ClipboardText.Set(glass.Handle, "the same text twice");
+                Clipboard.SetText(glass.Handle, "the same text twice");
                 var once = PinWindow.PasteOrRestore(glass.Handle, new PointI(at.X, at.Y + 150));
                 int count = PinWindow.All.Count;
                 var twice = PinWindow.PasteOrRestore(glass.Handle, new PointI(at.X, at.Y + 250));
                 Check("content that is already pinned is not pinned again", once is not null && ReferenceEquals(once, twice) && PinWindow.All.Count == count);
                 Pump(450);
-                once?.Discard();
+                once?.Destroy();
 
                 // HTML on the clipboard wins over its plain text; a colour value does not become rich text.
-                PinClipboard.SetHtml(glass.Handle, "<p>plain and <b style=\"color:#ff0000\">loud</b></p>", "plain and loud");
-                var fromHtml = PinContent.FromClipboard(glass.Handle, 1f);
+                CopyHtml(glass.Handle, "<p>plain and <b style=\"color:#ff0000\">loud</b></p>", "plain and loud");
+                var fromHtml = PinContent.From(OfferedContent.OnClipboard(glass.Handle), 1f).ToList();
                 Check("copied HTML is pinned as rich text", fromHtml is [{ SourceText: "plain and loud", Kind: PinKind.Text } only] && CountColor(only.Pixels, 0xFF0000, 60) > 5);
-                PinClipboard.SetHtml(glass.Handle, "<span>#2D7FF9</span>", "#2D7FF9");
-                Check("a colour value copied with HTML is still a colour card", PinContent.FromClipboard(glass.Handle, 1f) is [{ Kind: PinKind.Color }]);
+                CopyHtml(glass.Handle, "<span>#2D7FF9</span>", "#2D7FF9");
+                Check("a colour value copied with HTML is still a colour card", PinContent.From(OfferedContent.OnClipboard(glass.Handle), 1f).ToList() is [{ Kind: PinKind.Color }]);
             }
 
             // ---- Dropping pictures on a pin ----
             string dropped = Path.Combine(directory, "dropped.png");
-            PngWriter.Write(dropped, Solid(50, 40, 0x8040C0), 50, 40);
+            ImageCodec.Save(dropped, Solid(50, 40, 0x8040C0), 50, 40);
             var target = PinWindow.Create(Solid(120, 80, 0x2D7FF9), 120, 80, new PointI(at.X, at.Y + 150), 1f);
             int beforeDrop = PinWindow.All.Count;
             if (testClipboard && PinDrop.TargetOf(target) is var com && com is not null)
             {
                 // The files go through the clipboard's data object into our drop target, the way OLE calls it.
-                PinClipboard.SetFiles(target.Handle, [dropped, Path.Combine(directory, "report-not-an-image.txt")]);
+                CopyFiles(target.Handle, [dropped, Path.Combine(directory, "report-not-an-image.txt")]);
                 // Programs that watch the clipboard open it right after a change; reading through
                 // OLE fails while they have it.
                 Pump(250);
@@ -243,20 +251,24 @@ internal static unsafe partial class SelfTest
                 enter(com, data, 0, 0, &effect);
                 Check("a dragged image file is accepted", effect == (uint)DROPEFFECT.DROPEFFECT_COPY, $"{effect}");
                 drop(com, data, 0x0004, 0, &effect);
+                Pump(50);
                 Check("Shift + drop keeps the pin and opens a second one beside it", PinWindow.All.Count == beforeDrop + 1 && target.ImagePixels == (120, 80)
                     && PinWindow.All[^1].ImagePixels == (50, 40) && PinWindow.All[^1].ImageOrigin == new PointI(target.ImageOrigin.X + 24, target.ImageOrigin.Y + 24));
-                PinWindow.All[^1].Discard();
+                PinWindow.All[^1].Destroy();
                 drop(com, data, 0, 0, &effect);
                 data->Release();
+                Pump(50);
                 Check("a drop replaces the pin's picture", PinWindow.All.Count == beforeDrop && target.ImagePixels == (50, 40) && target.Kind == PinKind.Image);
             }
             else
             {
-                var content = PinContent.FromFile(dropped, 1f);
-                target.Drop([content!], keepOriginal: true);
+                var content = OfferedContent.Nothing with { Files = [dropped] };
+                target.Drop(content, keepOriginal: true);
+                Pump(50);
                 Check("a drop that keeps the pin opens a second one beside it", PinWindow.All.Count == beforeDrop + 1 && target.ImagePixels == (120, 80));
-                PinWindow.All[^1].Discard();
-                target.Drop([content!], keepOriginal: false);
+                PinWindow.All[^1].Destroy();
+                target.Drop(content, keepOriginal: false);
+                Pump(50);
                 Check("a drop replaces the pin's picture", PinWindow.All.Count == beforeDrop && target.ImagePixels == (50, 40));
             }
             PinWindow.DestroyAll();
@@ -324,6 +336,13 @@ internal static unsafe partial class SelfTest
                 PInvoke.SendMessage(sized.Handle, PInvoke.WM_MOUSEMOVE, 1, 0);
                 PInvoke.SendMessage(sized.Handle, PInvoke.WM_LBUTTONUP, 0, 0);
                 Check("dragging inside moves the pin", sized.WindowBounds == new RectI(end.X + 30, end.Y + 20, end.Width, end.Height), $"{sized.WindowBounds}");
+                PInvoke.SendMessage(sized.Handle, PInvoke.WM_LBUTTONDOWN, 1, (60 << 16) | 100);
+                PInvoke.SetCursorPos(end.X + 160, end.Y + 80);
+                PInvoke.SendMessage(sized.Handle, PInvoke.WM_MOUSEMOVE, 1, 0);
+                PInvoke.SetCursorPos(end.X + 130, end.Y + 80);
+                PInvoke.SendMessage(sized.Handle, PInvoke.WM_MOUSEMOVE, 1, 0);
+                PInvoke.SendMessage(sized.Handle, PInvoke.WM_LBUTTONUP, 0, 0);
+                Check("dragging back to the start puts the pin back", sized.WindowBounds == new RectI(end.X + 30, end.Y + 20, end.Width, end.Height), $"{sized.WindowBounds}");
                 PInvoke.SetCursorPos(pointer.X, pointer.Y);
             }
             else
@@ -342,7 +361,7 @@ internal static unsafe partial class SelfTest
             PinStore.Flush();
             PinStore.Directory = null;
             PinWindow.Confirm = null;
-            NameDialog.Shown = null;
+            NameDialog.Answer = null;
             PinHint.Enabled = true;
         }
     }
@@ -359,7 +378,7 @@ internal static unsafe partial class SelfTest
         var settings = AppSettings.Current;
         string gif = Path.Combine(directory, "animated.gif");
         string note = Path.Combine(directory, "report-not-an-image.txt"), picture = Path.Combine(directory, "dropped.png");
-        File.WriteAllBytes(gif, TwoFrameGif());
+        File.WriteAllBytes(gif, SampleGif.TwoFrames());
         File.WriteAllText(note, "not an image");
         try
         {
@@ -421,7 +440,7 @@ internal static unsafe partial class SelfTest
             Check("a still image is not an animation", PinAnimation.Load(picture) is null && PinAnimation.Load(new byte[] { 1, 2, 3 }) is null);
             if (moving?.Animation is not null)
             {
-                var film = PinWindow.Create(moving.Pixels, moving.Width, moving.Height, at, 1f, animation: moving.Animation);
+                var film = PinWindow.Create(moving, at, 1f);
                 var frames = new HashSet<int>();
                 for (int i = 0; i < 40 && frames.Count < 2; i++)
                 {
@@ -450,7 +469,7 @@ internal static unsafe partial class SelfTest
                 string filmId = film.Id;
                 PinWindow.ShutDown();
                 Pump(50);
-                PinStore.Restore();
+                RestorePins();
                 Pump(50);
                 var again = PinWindow.All.FirstOrDefault(p => p.Id == filmId);
                 frames.Clear();
@@ -469,11 +488,11 @@ internal static unsafe partial class SelfTest
                     Check("changing the colours makes it a still picture and removes the animated file",
                         !again.IsAnimated && again.ToRecord().AnimationFile is null && !File.Exists(filmGif) && again.ImagePixels == (30, 40) && again.ToRecord().QuarterTurns == 0);
                 }
-                var other = PinWindow.Create(moving.Pixels, moving.Width, moving.Height, new PointI(at.X + 100, at.Y), 1f, animation: moving.Animation);
+                var other = PinWindow.Create(moving, new PointI(at.X + 100, at.Y), 1f);
                 PinStore.Flush();
                 string otherGif = Path.Combine(store, other.Id + ".gif"), otherPng = Path.Combine(store, other.ImageFile);
                 bool written = File.Exists(otherGif);
-                other.Discard();
+                other.Destroy();
                 Pump(50);
                 PinStore.Flush();
                 Check("destroying an animated pin deletes both of its files", written && !File.Exists(otherGif) && !File.Exists(otherPng));
@@ -489,7 +508,10 @@ internal static unsafe partial class SelfTest
             Check("Solo shows one pin and puts the others aside without closing them", PinWindow.SoloActive && Visible(one) && !Visible(two) && !Visible(three)
                 && PinWindow.All.Count == 3 && PinWindow.ClosedCount == 0);
             var four = PinWindow.Create(Solid(60, 40, 0x808080), 60, 40, new PointI(at.X + 300, at.Y), 1f);
-            Check("a pin made meanwhile is shown too", Visible(four) && four.IsSolo);
+            Check("a pin made meanwhile is shown too", Visible(four) && PinWindow.SoloActive);
+            PinWindow.SelectAll();
+            Check("selecting all leaves out the pins put aside", PinWindow.Selected.Count == 2 && !two.IsSelected && !three.IsSelected, $"{PinWindow.Selected.Count} selected");
+            PinWindow.ClearSelection();
             PinWindow.EndSolo();
             Check("ending Solo shows the whole group again", !PinWindow.SoloActive && Visible(one) && Visible(two) && Visible(three) && Visible(four));
             PinWindow.ToggleSelected(two);
@@ -497,8 +519,8 @@ internal static unsafe partial class SelfTest
             PinWindow.Solo(PinWindow.Selected.ToArray());
             Check("Solo works on a selection", Visible(two) && Visible(three) && !Visible(one) && !Visible(four) && PinWindow.Selected.Count == 2);
             PinWindow.ClearSelection();
-            two.Discard();
-            three.Discard();
+            two.Destroy();
+            three.Destroy();
             Pump(50);
             Check("when the last pin shown alone goes, the others come back", !PinWindow.SoloActive && Visible(one) && Visible(four));
             PinWindow.Solo([four]);
@@ -510,7 +532,7 @@ internal static unsafe partial class SelfTest
             PinWindow.SwitchGroup(PinManifest.DefaultGroup, flash: false);
             Check("so does switching groups", !PinWindow.SoloActive && Visible(one) && Visible(four));
 
-            // ---- The previous group, the order of groups, the group manager ----
+            // ---- The previous group, the tray menu ----
             PinWindow.CreateGroup("Third");
             PinWindow.SwitchGroup("Aside", flash: false);
             var back = CommandLine.Parse(["group", "previous"], directory, out _)?.Command as GroupCommand;
@@ -519,88 +541,22 @@ internal static unsafe partial class SelfTest
             PinWindow.RenameGroup("Third", "Last");
             Check("the previous group is followed through a rename and forgotten when it is closed", PinWindow.PreviousGroup == "Last" && PinWindow.CloseGroup("Last") && PinWindow.PreviousGroup is null
                 && !PinWindow.SwitchToPreviousGroup() && PinWindow.CurrentGroup == "Aside");
+            // The tray menu: the groups to switch to, and what can be done to the current one.
+            PinWindow.SwitchGroup(PinManifest.DefaultGroup, flash: false);
             PinWindow.CreateGroup("Third", switchTo: false);
-            Check("a group can be moved in the list", PinWindow.MoveGroup("Third", 0) && PinWindow.GroupNames.SequenceEqual(["Third", "Default", "Aside"])
-                && !PinWindow.MoveGroup("Nowhere", 0) && PinWindow.CurrentGroup == "Aside");
-            Check("and the switch hotkey follows the new order", PinWindow.SwitchToNextGroup() && PinWindow.CurrentGroup == "Third" && PinWindow.SwitchToNextGroup() && PinWindow.CurrentGroup == "Default");
-
-            var manager = CommandLine.Parse(["group", "manager"], directory, out _)?.Command is GroupCommand { Action: GroupAction.Manager } open && PinWindow.Run(open)
-                ? GroupManagerWindow.Current
-                : null;
-            Check("the group manager lists the groups in order with the current one selected", manager is not null && manager.Names.SequenceEqual(["Third", "Default", "Aside"])
-                && manager.Selected == "Default" && ReferenceEquals(GroupManagerWindow.Open(), manager));
-            if (manager is not null)
-            {
-                Pump(100);
-                SaveWindow(Path.Combine(directory, "group-manager.png"), manager.Handle);
-                manager.Select("Third");
-                manager.Press(GroupManagerWindow.IdDown);
-                manager.Press(GroupManagerWindow.IdDown);
-                manager.Press(GroupManagerWindow.IdDown);
-                Check("its buttons move a group down the list, no further than the end", PinWindow.GroupNames.SequenceEqual(["Default", "Aside", "Third"]) && manager.Selected == "Third");
-                manager.Press(GroupManagerWindow.IdUp);
-                manager.Press(GroupManagerWindow.IdSwitch);
-                Check("and up, and switch to it", PinWindow.GroupNames.SequenceEqual(["Default", "Third", "Aside"]) && PinWindow.CurrentGroup == "Third" && !Visible(one));
-                NameDialog.Shown = (dialog, edit) =>
-                {
-                    PInvoke.SetWindowText(edit, "Middle");
-                    PInvoke.PostMessage(dialog, PInvoke.WM_COMMAND, 1, 0);
-                };
-                manager.Press(GroupManagerWindow.IdRename);
-                Check("a group is renamed in place", PinWindow.GroupNames.SequenceEqual(["Default", "Middle", "Aside"]) && PinWindow.CurrentGroup == "Middle" && manager.Selected == "Middle");
-                NameDialog.Shown = (dialog, edit) =>
-                {
-                    PInvoke.SetWindowText(edit, "Fresh");
-                    PInvoke.PostMessage(dialog, PInvoke.WM_COMMAND, 1, 0);
-                };
-                manager.Press(GroupManagerWindow.IdNew);
-                NameDialog.Shown = null;
-                Check("a new group is added without leaving the current one", PinWindow.GroupNames.SequenceEqual(["Default", "Middle", "Aside", "Fresh"]) && PinWindow.CurrentGroup == "Middle"
-                    && manager.Selected == "Fresh");
-                manager.Press(GroupManagerWindow.IdClose);
-                manager.Select("Aside");
-                manager.Press(GroupManagerWindow.IdClose);
-                Check("groups are closed from the list", PinWindow.GroupNames.SequenceEqual(["Default", "Middle"]) && manager.Names.SequenceEqual(["Default", "Middle"]));
-
-                // The order is the order of the manifest's list and survives a restart.
-                PinWindow.MoveGroup("Middle", 0);
-                PinWindow.ShutDown();
-                Pump(50);
-                var onDisk = PinManifest.FromJson(File.ReadAllText(Path.Combine(store, "manifest.json")));
-                PinStore.Restore();
-                Pump(50);
-                Check("the order of the groups is written to the manifest and read back", onDisk.Groups.SequenceEqual(["Middle", "Default"]) && PinWindow.GroupNames.SequenceEqual(["Middle", "Default"])
-                    && PinWindow.CurrentGroup == "Middle");
-                PInvoke.SendMessage(manager.Handle, PInvoke.WM_CLOSE, default, default);
-                Pump(50);
-                Check("closing the manager leaves the groups as they are", GroupManagerWindow.Current is null && PinWindow.GroupNames.Count == 2);
-            }
-            else
-            {
-                PinWindow.CloseGroup("Third");
-                PinWindow.RenameGroup("Aside", "Middle");
-                PinWindow.SwitchGroup("Middle", flash: false);
-                PinWindow.MoveGroup("Middle", 0);
-            }
-
-            // The tray menu: each group has entries of its own.
             var tray = PInvoke.CreatePopupMenu();
             PinTrayMenu.Append(tray, null);
-            bool switched = PinTrayMenu.Handle(PinTrayMenu.GroupEntry(1, PinTrayMenu.GroupSwitch)) && PinWindow.CurrentGroup == PinManifest.DefaultGroup;
-            NameDialog.Shown = (dialog, edit) =>
-            {
-                PInvoke.SetWindowText(edit, "Other");
-                PInvoke.PostMessage(dialog, PInvoke.WM_COMMAND, 1, 0);
-            };
-            bool renamed = PinTrayMenu.Handle(PinTrayMenu.GroupEntry(0, PinTrayMenu.GroupRename)) && PinWindow.GroupNames.SequenceEqual(["Other", "Default"]);
-            NameDialog.Shown = null;
             PInvoke.DestroyMenu(tray);
-            // The menu is built anew every time it is opened.
-            tray = PInvoke.CreatePopupMenu();
-            PinTrayMenu.Append(tray, null);
-            bool closedGroup = PinTrayMenu.Handle(PinTrayMenu.GroupEntry(0, PinTrayMenu.GroupClose)) && PinWindow.GroupNames.SequenceEqual([PinManifest.DefaultGroup]);
-            PInvoke.DestroyMenu(tray);
-            Check("the tray menu switches to, renames and closes a group that is not the current one", switched && renamed && closedGroup, $"{switched} {renamed} {closedGroup}");
+            bool switched = PinTrayMenu.Handle(PinTrayMenu.GroupFirst + 2) && PinWindow.CurrentGroup == "Third" && !Visible(one);
+            NameDialog.Answer = _ => "Aside";
+            bool taken = PinTrayMenu.Handle(PinTrayMenu.RenameGroup) && PinWindow.CurrentGroup == "Third";
+            NameDialog.Answer = name => name + " too";
+            bool renamed = PinTrayMenu.Handle(PinTrayMenu.RenameGroup) && PinWindow.GroupNames.SequenceEqual(["Default", "Aside", "Third too"]);
+            NameDialog.Answer = _ => "Fresh";
+            bool made = PinTrayMenu.Handle(PinTrayMenu.NewGroup) && PinWindow.CurrentGroup == "Fresh";
+            NameDialog.Answer = null;
+            bool closedGroup = PinTrayMenu.Handle(PinTrayMenu.CloseGroup) && PinWindow.GroupNames.SequenceEqual(["Default", "Aside", "Third too"]);
+            Check("the tray menu switches to a group, and renames, makes and closes one", switched && taken && renamed && made && closedGroup, $"{switched} {taken} {renamed} {made} {closedGroup}");
             PinWindow.DestroyAll();
             Pump(50);
 
@@ -633,25 +589,22 @@ internal static unsafe partial class SelfTest
             Dialogs.Silent = wasSilent;
 
             // ---- Printing: never a printer, a page in memory ----
-            int asked = 0;
-            PinPrinter.ChoosePrinter = _ =>
-            {
-                asked++;
-                return default;
-            };
+            Dialogs.Silent = true;
             ghost.HandleKey(default, 0x19, ctrl: true, shift: false);
-            Check("Ctrl+P asks for a printer and prints nothing when that is cancelled", asked == 1);
+            Check("Ctrl+P asks for a printer and prints nothing when that is cancelled", Dialogs.Shown is ["print dialog"], string.Join(" | ", Dialogs.Shown));
+            Dialogs.Shown.Clear();
+            Dialogs.Silent = wasSilent;
             using (var page = Frame.Create(new RectI(0, 0, 800, 600)))
             {
                 new Span<byte>(page.Pixels, 800 * 600 * 4).Fill(255);
-                var area = PinPrinter.Draw(page.DC, 800, 600, 192, 192, Solid(100, 50, 0x2D7FF9), 100, 50, 1f);
+                var area = Printing.Render(page.DC, Solid(100, 50, 0x2D7FF9), 100, 50, 1f, 800, 600, 192, 192);
                 PInvoke.GdiFlush();
                 byte* p = page.Pixels;
                 static int In(int x, int y) => (y * 800 + x) * 4;
                 Check("a printed pin keeps its size on paper and sits in the middle of the page", area == new RectI(300, 250, 200, 100)
                     && p[In(400, 300)] == 0xF9 && p[In(400, 300) + 1] == 0x7F && p[In(400, 300) + 2] == 0x2D && p[In(290, 300)] == 255 && p[In(400, 360) + 1] == 255,
                     $"{area}, {p[In(400, 300) + 2]:X2}{p[In(400, 300) + 1]:X2}{p[In(400, 300)]:X2}");
-                var small = PinPrinter.Draw(page.DC, 150, 600, 192, 192, Solid(100, 50, 0x2D7FF9), 100, 50, 1f);
+                var small = Printing.Render(page.DC, Solid(100, 50, 0x2D7FF9), 100, 50, 1f, 150, 600, 192, 192);
                 Check("and is made smaller, in proportion, for a page it does not fit", small == new RectI(0, 262, 150, 75), $"{small}");
             }
 
@@ -666,7 +619,7 @@ internal static unsafe partial class SelfTest
                 Pump(50);
                 home = VirtualDesktops.DesktopOf(roaming.Handle);
             }
-            if (home is null) Check("(one virtual desktop not exercised: the system does not say which desktop a window is on)", true, VirtualDesktops.LastAnswer);
+            if (home is null) Check("(one virtual desktop not exercised: the system does not say which desktop a window is on)", true);
             else
             {
                 Check("fixed to one desktop, the system keeps it on the desktop in view", roaming.OneDesktop && !Tool(roaming) && VirtualDesktops.IsOnCurrent(roaming.Handle) == true
@@ -675,7 +628,7 @@ internal static unsafe partial class SelfTest
                 PinWindow.ShutDown();
                 Pump(50);
                 var inFile = PinManifest.FromJson(File.ReadAllText(Path.Combine(store, "manifest.json"))).Pins.FirstOrDefault(r => r.Id == roamingId);
-                PinStore.Restore();
+                RestorePins();
                 Pump(900);
                 var returned = PinWindow.All.FirstOrDefault(r => r.Id == roamingId);
                 Check("the desktop is in the manifest and the pin is on it again after a restart", inFile?.Desktop == home && returned is { OneDesktop: true } && !Tool(returned)
@@ -694,30 +647,30 @@ internal static unsafe partial class SelfTest
             {
                 // ---- What the paste key may pin ----
                 var owner = PinWindow.Create(Solid(60, 40, 0x2D7FF9), 60, 40, at, 1f);
-                ClipboardText.Set(owner.Handle, "some copied words");
+                Clipboard.SetText(owner.Handle, "some copied words");
                 AppSettings.Replace(With("textToImage", false));
-                bool noText = PinContent.FromClipboard(owner.Handle, 1f).Count == 0;
-                PinClipboard.SetHtml(owner.Handle, "<b>loud</b>", "loud");
-                bool noHtml = PinContent.FromClipboard(owner.Handle, 1f).Count == 0;
-                ClipboardText.Set(owner.Handle, "#20A040");
-                bool card = PinContent.FromClipboard(owner.Handle, 1f) is [{ Kind: PinKind.Color }];
+                bool noText = !PinContent.From(OfferedContent.OnClipboard(owner.Handle), 1f).Any();
+                CopyHtml(owner.Handle, "<b>loud</b>", "loud");
+                bool noHtml = !PinContent.From(OfferedContent.OnClipboard(owner.Handle), 1f).Any();
+                Clipboard.SetText(owner.Handle, "#20A040");
+                bool card = PinContent.From(OfferedContent.OnClipboard(owner.Handle), 1f).ToList() is [{ Kind: PinKind.Color }];
                 AppSettings.Replace(settings);
-                bool cardStill = PinContent.FromClipboard(owner.Handle, 1f) is [{ Kind: PinKind.Color }];
+                bool cardStill = PinContent.From(OfferedContent.OnClipboard(owner.Handle), 1f).ToList() is [{ Kind: PinKind.Color }];
                 Check("with text-to-image off copied text is not pinned, a colour value still is", noText && noHtml && card && cardStill, $"{noText} {noHtml} {card} {cardStill}");
 
-                PinClipboard.SetFiles(owner.Handle, [note, picture]);
-                var defaults = PinContent.FromClipboard(owner.Handle, 1f);
+                CopyFiles(owner.Handle, [note, picture]);
+                var defaults = PinContent.From(OfferedContent.OnClipboard(owner.Handle), 1f).ToList();
                 AppSettings.Replace(With("neverPinFilePaths", false));
-                var withPaths = PinContent.FromClipboard(owner.Handle, 1f);
+                var withPaths = PinContent.From(OfferedContent.OnClipboard(owner.Handle), 1f).ToList();
                 AppSettings.Replace(With("textToImage", false));
-                var noTextAtAll = PinContent.FromClipboard(owner.Handle, 1f);
+                var noTextAtAll = PinContent.From(OfferedContent.OnClipboard(owner.Handle), 1f).ToList();
                 Check("copied files: images are pinned; the path of another file only when paths may be pinned",
                     defaults is [{ Kind: PinKind.Image, Width: 50 }] && withPaths is [{ Kind: PinKind.Text } path, { Kind: PinKind.Image }] && path.SourceText == note
                     && noTextAtAll is [{ Kind: PinKind.Image }], $"{defaults.Count} / {withPaths.Count} / {noTextAtAll.Count}");
 
                 AppSettings.Replace(settings);
                 AppSettings.Replace(With("neverPinFilePaths", false));
-                PinClipboard.SetFiles(owner.Handle, [picture]);
+                CopyFiles(owner.Handle, [picture]);
                 int beforePaste = PinWindow.All.Count;
                 var asImage = PinWindow.PasteOrRestore(owner.Handle, new PointI(at.X + 100, at.Y));
                 var asPath = PinWindow.PasteOrRestore(owner.Handle, new PointI(at.X + 100, at.Y + 100));
@@ -727,23 +680,23 @@ internal static unsafe partial class SelfTest
                     && (ReferenceEquals(third, asImage) || ReferenceEquals(third, asPath)), $"{PinWindow.All.Count - beforePaste} pins");
                 AppSettings.Replace(settings);
                 Pump(450);
-                asPath?.Discard();
-                PinClipboard.SetFiles(owner.Handle, [picture]);
+                asPath?.Destroy();
+                CopyFiles(owner.Handle, [picture]);
                 Check("with paths not pinned the second paste only points at the pin", ReferenceEquals(PinWindow.PasteOrRestore(owner.Handle), asImage) && PinWindow.All.Count == beforePaste + 1);
                 Pump(450);
-                asImage?.Discard();
+                asImage?.Destroy();
 
-                PinClipboard.SetFiles(owner.Handle, [gif]);
+                CopyFiles(owner.Handle, [gif]);
                 var pastedFilm = PinWindow.PasteOrRestore(owner.Handle, new PointI(at.X + 200, at.Y));
                 Check("a copied animated image file is pinned playing", pastedFilm is { IsAnimated: true } && pastedFilm.ImagePixels == (40, 30));
-                pastedFilm?.Discard();
+                pastedFilm?.Destroy();
 
                 // ---- Text dropped on a pin ----
                 if (PinDrop.TargetOf(owner) is var com && com is not null)
                 {
                     var drop = (delegate* unmanaged[Stdcall]<IDropTarget*, IDataObject*, uint, long, uint*, int>)(*(void***)com)[6];
                     var enter = (delegate* unmanaged[Stdcall]<IDropTarget*, IDataObject*, uint, long, uint*, int>)(*(void***)com)[3];
-                    PinClipboard.SetHtml(owner.Handle, "<p>dropped <b style=\"color:#ff0000\">words</b></p>", "dropped words");
+                    CopyHtml(owner.Handle, "<p>dropped <b style=\"color:#ff0000\">words</b></p>", "dropped words");
                     Pump(250);
                     IDataObject* data = null;
                     PInvoke.OleGetClipboard(&data).ThrowOnFailure();
@@ -756,51 +709,9 @@ internal static unsafe partial class SelfTest
                     bool accepted = effect == (uint)DROPEFFECT.DROPEFFECT_COPY;
                     drop(com, data, 0, 0, &effect);
                     data->Release();
+                    Pump(50);
                     Check("dropped text replaces the pin's content with a picture of it, formatted as it was copied",
                         refused && accepted && owner is { Kind: PinKind.Text, SourceText: "dropped words" } && CountColor(owner.Pixels, 0xFF0000, 60) > 5, $"{refused} {accepted} {owner.Kind}");
-                }
-
-                // ---- Pasting in another form ----
-                ClipboardText.Set(owner.Handle, "words to paste as a picture");
-                bool pictured = PasteConverted.TextToImage(owner.Handle) && PinClipboard.TryGetImage(owner.Handle, out _, out int pw, out int ph) && pw > 20 && ph > 8;
-                Check("the clipboard's text is replaced by a picture of it", pictured);
-                PinClipboard.SetHtml(owner.Handle, "<p>plain and <b>loud</b></p>", "plain and loud");
-                bool plain = PasteConverted.ToPlainText(owner.Handle) && PinClipboard.TryGetHtml(owner.Handle) is null && ClipboardText.TryGet(owner.Handle) == "plain and loud";
-                Check("formatted text on the clipboard is replaced by its plain text", plain);
-                PinClipboard.SetImage(owner.Handle, Solid(8, 8, 0x2D7FF9), 8, 8, false);
-                Check("nothing is converted when there is no text", !PasteConverted.ToPlainText(owner.Handle) && PasteConverted.TextToImage(owner.Handle));
-                Check("the paste commands are read from the command line", CommandLine.Parse(["paste-as-image"], directory, out _)?.Command is PasteConvertedCommand { AsImage: true }
-                    && CommandLine.Parse(["paste-as-text"], directory, out _)?.Command is PasteConvertedCommand { AsImage: false });
-
-                // The keys are only ever sent into a window of this test's own.
-                var field = PInvoke.CreateWindowEx(WINDOW_EX_STYLE.WS_EX_TOPMOST | WINDOW_EX_STYLE.WS_EX_TOOLWINDOW, "EDIT", "",
-                    WINDOW_STYLE.WS_POPUP | WINDOW_STYLE.WS_VISIBLE | WINDOW_STYLE.WS_BORDER, at.X, at.Y + 300, 260, 28, default, default,
-                    (HINSTANCE)PInvoke.GetModuleHandle((PCWSTR)null).Value, null);
-                try
-                {
-                    PInvoke.SetForegroundWindow(field);
-                    PInvoke.SetFocus(field);
-                    Pump(150);
-                    PinClipboard.SetHtml(owner.Handle, "<p>typed <i>for me</i></p>", "typed for me");
-                    bool idle = !new[] { VIRTUAL_KEY.VK_SHIFT, VIRTUAL_KEY.VK_CONTROL, VIRTUAL_KEY.VK_MENU, VIRTUAL_KEY.VK_LWIN, VIRTUAL_KEY.VK_RWIN }
-                        .Any(key => (PInvoke.GetAsyncKeyState((int)key) & 0x8000) != 0);
-                    if (PInvoke.GetForegroundWindow() == field && PInvoke.GetFocus() == field && idle)
-                    {
-                        bool sent = PasteConverted.Run(asImage: false, owner.Handle, onlyInto: field);
-                        string got = "";
-                        char* buffer = stackalloc char[64];
-                        for (int i = 0; i < 20 && got.Length == 0; i++)
-                        {
-                            Pump(50);
-                            got = new string(buffer, 0, Math.Max(0, PInvoke.GetWindowText(field, buffer, 64)));
-                        }
-                        Check("paste as plain text converts the clipboard and pastes it into the window in front", sent && got == "typed for me", got);
-                    }
-                    else Check("(pasting into the window in front not exercised: the test's window did not get the keyboard)", true);
-                }
-                finally
-                {
-                    PInvoke.DestroyWindow(field);
                 }
             }
         }
@@ -808,65 +719,8 @@ internal static unsafe partial class SelfTest
         {
             AppSettings.Replace(settings);
             PinWindow.AskImageFile = null;
-            PinPrinter.ChoosePrinter = null;
-            NameDialog.Shown = null;
-            if (GroupManagerWindow.Current is { } left) PInvoke.SendMessage(left.Handle, PInvoke.WM_CLOSE, default, default);
+            NameDialog.Answer = null;
         }
-    }
-
-    // A small animated GIF, written by hand: 40×30, all red for 50 ms, then a yellow 20×10 piece
-    // at (10,5) over it whose time is too short to be meant (it is shown for 100 ms).
-    private static byte[] TwoFrameGif()
-    {
-        var file = new List<byte>();
-        void Word(int value)
-        {
-            file.Add((byte)value);
-            file.Add((byte)(value >> 8));
-        }
-        void Image(int left, int top, int width, int height, byte colour, int delay)
-        {
-            file.AddRange([0x21, 0xF9, 0x04, 0x04]);
-            Word(delay);
-            file.AddRange([0x00, 0x00, 0x2C]);
-            Word(left);
-            Word(top);
-            Word(width);
-            Word(height);
-            file.AddRange([0x00, 0x07]);
-            // Codes of eight bits, with the table cleared often enough that they never grow:
-            // every pixel is then one byte and nothing is compressed.
-            var codes = new List<byte>();
-            for (int i = 0; i < width * height; i++)
-            {
-                if (i % 100 == 0) codes.Add(0x80);
-                codes.Add(colour);
-            }
-            codes.Add(0x81);
-            for (int i = 0; i < codes.Count; i += 255)
-            {
-                int length = Math.Min(255, codes.Count - i);
-                file.Add((byte)length);
-                file.AddRange(codes.GetRange(i, length));
-            }
-            file.Add(0x00);
-        }
-
-        file.AddRange("GIF89a"u8.ToArray());
-        Word(40);
-        Word(30);
-        file.AddRange([0xF6, 0x00, 0x00]);
-        var palette = new byte[128 * 3];
-        (palette[3], palette[4], palette[5]) = (0xFF, 0x00, 0x00);
-        (palette[6], palette[7], palette[8]) = (0xFF, 0xFF, 0x00);
-        file.AddRange(palette);
-        file.AddRange([0x21, 0xFF, 0x0B]);
-        file.AddRange("NETSCAPE2.0"u8.ToArray());
-        file.AddRange([0x03, 0x01, 0x00, 0x00, 0x00]);
-        Image(0, 0, 40, 30, 1, 5);
-        Image(10, 5, 20, 10, 2, 1);
-        file.Add(0x3B);
-        return [.. file];
     }
 
     private static byte[] Solid(int width, int height, uint rgb)
@@ -891,5 +745,21 @@ internal static unsafe partial class SelfTest
         for (int i = 0; i < bgra.Length; i += 4)
             if (Math.Abs(bgra[i] - b) <= tolerance && Math.Abs(bgra[i + 1] - g) <= tolerance && Math.Abs(bgra[i + 2] - r) <= tolerance) count++;
         return count;
+    }
+
+    /// <summary>Puts an HTML fragment and its plain text on the clipboard, the way a program that copies rich text does.</summary>
+    private static void CopyHtml(HWND owner, string fragment, string plainText) =>
+        Clipboard.Set(owner, ClipboardItem.Of(Clipboard.HtmlFormat, [.. CfHtml.Wrap(fragment), 0]), ClipboardItem.Of(plainText));
+
+    /// <summary>Puts copied files on the clipboard, as a file manager does.</summary>
+    private static void CopyFiles(HWND owner, IReadOnlyList<string> paths)
+    {
+        // DROPFILES: a 20-byte header, then the names in UTF-16, each ended by NUL, and one more NUL.
+        byte[] names = System.Text.Encoding.Unicode.GetBytes(string.Concat(paths.Select(p => p + '\0')) + '\0');
+        var data = new byte[20 + names.Length];
+        BitConverter.TryWriteBytes(data.AsSpan(0), 20u);   // offset of the names
+        BitConverter.TryWriteBytes(data.AsSpan(16), 1);    // wide characters
+        names.CopyTo(data, 20);
+        Clipboard.Set(owner, ClipboardItem.Of((uint)Windows.Win32.System.Ole.CLIPBOARD_FORMAT.CF_HDROP, data));
     }
 }

@@ -113,6 +113,12 @@ public class AnimationTests
         return pixels;
     }
 
+    private static List<byte[]> Compose(int width, int height, IEnumerable<AnimationPiece> pieces)
+    {
+        var animation = new Animation(width, height);
+        return [.. pieces.Select(animation.Next)];
+    }
+
     private static byte At(byte[] frame, int x, int y, int width = 4) => frame[(y * width + x) * 4];
 
     [Fact]
@@ -128,7 +134,7 @@ public class AnimationTests
     [Fact]
     public void APieceIsDrawnOverWhatTheFramesBeforeLeft()
     {
-        var frames = Animation.Compose(4, 3,
+        var frames = Compose(4, 3,
         [
             new AnimationPiece(0, 0, 4, 3, Fill(4, 3, 10), 1),
             new AnimationPiece(1, 1, 2, 1, Fill(2, 1, 20), 0),
@@ -146,7 +152,7 @@ public class AnimationTests
     {
         var piece = Fill(2, 1, 20);
         piece[3] = 0;
-        var frames = Animation.Compose(4, 3, [new AnimationPiece(0, 0, 4, 3, Fill(4, 3, 10), 0), new AnimationPiece(1, 1, 2, 1, piece, 0)]);
+        var frames = Compose(4, 3, [new AnimationPiece(0, 0, 4, 3, Fill(4, 3, 10), 0), new AnimationPiece(1, 1, 2, 1, piece, 0)]);
         Assert.Equal(10, At(frames[1], 1, 1));
         Assert.Equal(20, At(frames[1], 2, 1));
     }
@@ -154,7 +160,7 @@ public class AnimationTests
     [Fact]
     public void DisposalToBackgroundClearsThePieceForTheNextFrame()
     {
-        var frames = Animation.Compose(4, 3,
+        var frames = Compose(4, 3,
         [
             new AnimationPiece(0, 0, 4, 3, Fill(4, 3, 10), 0),
             new AnimationPiece(1, 1, 2, 1, Fill(2, 1, 20), Animation.DisposeToBackground),
@@ -170,7 +176,7 @@ public class AnimationTests
     [Fact]
     public void DisposalToPreviousPutsBackWhatWasThere()
     {
-        var frames = Animation.Compose(4, 3,
+        var frames = Compose(4, 3,
         [
             new AnimationPiece(0, 0, 4, 3, Fill(4, 3, 10), 0),
             new AnimationPiece(1, 1, 2, 1, Fill(2, 1, 20), Animation.DisposeToPrevious),
@@ -184,7 +190,7 @@ public class AnimationTests
     [Fact]
     public void APieceThatReachesBeyondTheCanvasIsCut()
     {
-        var frames = Animation.Compose(4, 3, [new AnimationPiece(3, 2, 3, 3, Fill(3, 3, 20), Animation.DisposeToBackground), new AnimationPiece(-1, -1, 2, 2, Fill(2, 2, 30), 0)]);
+        var frames = Compose(4, 3, [new AnimationPiece(3, 2, 3, 3, Fill(3, 3, 20), Animation.DisposeToBackground), new AnimationPiece(-1, -1, 2, 2, Fill(2, 2, 30), 0)]);
         Assert.Equal(20, At(frames[0], 3, 2));
         Assert.Equal(0, At(frames[0], 2, 2));
         Assert.Equal(30, At(frames[1], 0, 0));
@@ -226,31 +232,19 @@ public class PrintLayoutTests
     {
         Assert.True(PrintLayout.Fit(0, 10, 96, 100, 100, 300, 300).IsEmpty);
         Assert.True(PrintLayout.Fit(10, 10, 96, 0, 100, 300, 300).IsEmpty);
-        // Without a known resolution the picture counts as 96 pixels to the inch.
     }
+
+    [Fact]
+    public void WithoutAKnownResolutionAPictureCountsAs96PixelsToTheInch() =>
+        Assert.Equal(PrintLayout.Fit(200, 100, 96, 3000, 4000, 300, 300), PrintLayout.Fit(200, 100, 0, 3000, 4000, 300, 300));
 }
 
 public class PinManifestExtrasTests
 {
     [Fact]
-    public void AGroupIsMovedWithinTheList()
-    {
-        var manifest = new PinManifest { Groups = ["A", "B", "C"], CurrentGroup = "B" };
-        Assert.Equal(GroupError.None, manifest.MoveGroup("C", 0));
-        Assert.Equal(["C", "A", "B"], manifest.Groups);
-        Assert.Equal(GroupError.None, manifest.MoveGroup("C", 99));
-        Assert.Equal(["A", "B", "C"], manifest.Groups);
-        Assert.Equal(GroupError.None, manifest.MoveGroup("A", -5));
-        Assert.Equal(["A", "B", "C"], manifest.Groups);
-        Assert.Equal(GroupError.Unknown, manifest.MoveGroup("Z", 0));
-        Assert.Equal("B", manifest.CurrentGroup);
-    }
-
-    [Fact]
     public void TheOrderOfTheGroupsSurvivesTheFile()
     {
-        var manifest = new PinManifest { Groups = ["A", "B", "C"], CurrentGroup = "A" };
-        manifest.MoveGroup("C", 0);
+        var manifest = new PinManifest { Groups = ["C", "A", "B"], CurrentGroup = "A" };
         var read = PinManifest.FromJson(manifest.ToJson());
         Assert.Equal(["C", "A", "B"], read.Groups);
         Assert.Equal("B", new PinManifest { Groups = [.. read.Groups], CurrentGroup = "A" }.NextGroup);
@@ -303,32 +297,7 @@ public class PinCommandExtrasTests
     public void TheNewGroupActionsAreParsed()
     {
         Assert.Equal(GroupAction.Previous, Assert.IsType<GroupCommand>(CommandLine.Parse(["group", "previous"], Base, out _)!.Command).Action);
-        Assert.Equal(GroupAction.Manager, Assert.IsType<GroupCommand>(CommandLine.Parse(["group", "manager"], Base, out _)!.Command).Action);
         Assert.Null(CommandLine.Parse(["group", "previous", "extra"], Base, out string? error));
         Assert.NotNull(error);
-    }
-
-    [Fact]
-    public void ThePasteCommandsAreParsed()
-    {
-        Assert.True(Assert.IsType<PasteConvertedCommand>(CommandLine.Parse(["paste-as-image"], Base, out _)!.Command).AsImage);
-        Assert.False(Assert.IsType<PasteConvertedCommand>(CommandLine.Parse(["paste-as-text"], Base, out _)!.Command).AsImage);
-        Assert.Null(CommandLine.Parse(["paste-as-text", "now"], Base, out string? error));
-        Assert.NotNull(error);
-    }
-
-    [Fact]
-    public void ThePasteHotkeysAreNotSetByDefaultAndAreKeptInTheFile()
-    {
-        var defaults = new Settings();
-        Assert.Equal("", defaults.Hotkeys.PasteAsImage);
-        Assert.Equal("", defaults.Hotkeys.PasteAsText);
-        var read = Settings.FromJson("""{ "version": 1, "hotkeys": { "pasteAsImage": "Mod+Alt+V", "pasteAsText": "Mod+Shift+V" } }""");
-        Assert.Equal("Mod+Alt+V", read.Hotkeys.PasteAsImage);
-        Assert.Equal("Mod+Shift+V", read.Hotkeys.PasteAsText);
-        Assert.Equal("Mod+Alt+V", (string)read.Value("hotkeys.pasteAsImage")!);
-        var changed = read.With(new Dictionary<string, System.Text.Json.Nodes.JsonNode?> { ["hotkeys.pasteAsText"] = "F9" });
-        Assert.Equal("F9", changed.Hotkeys.PasteAsText);
-        Assert.Equal("Mod+Alt+V", changed.Hotkeys.PasteAsImage);
     }
 }

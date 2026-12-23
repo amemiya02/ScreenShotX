@@ -19,9 +19,6 @@ internal static unsafe class VirtualDesktops
     // Method table slots after IUnknown's three.
     private const int IsOnCurrentSlot = 3, GetDesktopSlot = 4, MoveSlot = 5;
 
-    /// <summary>What the system last said about a window's desktop, for the log and the self-test.</summary>
-    public static string LastAnswer { get; private set; } = "not asked";
-
     private static void* _manager;
     private static bool _managerTried;
 
@@ -31,7 +28,6 @@ internal static unsafe class VirtualDesktops
         if (Manager is null) return null;
         Guid id = default;
         int result = ((delegate* unmanaged[Stdcall]<void*, HWND, Guid*, int>)(*(void***)_manager)[GetDesktopSlot])(_manager, window, &id);
-        LastAnswer = $"0x{result:X8} {id}";
         return result >= 0 && id != Guid.Empty ? id : null;
     }
 

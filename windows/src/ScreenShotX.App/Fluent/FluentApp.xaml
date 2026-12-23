@@ -7,56 +7,41 @@
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
 
-            <!-- One setting: a card with its text on the left and its control on the right. -->
-            <Style x:Key="SsxCardStyle" TargetType="Border">
+            <!-- Settings that belong together: one card, its rows set off by hairlines. -->
+            <Style x:Key="SsxGroupStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
                 <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
                 <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
-                <Setter Property="Padding" Value="16,11,16,11" />
-                <Setter Property="MinHeight" Value="64" />
+                <Setter Property="CornerRadius" Value="{ThemeResource OverlayCornerRadius}" />
+            </Style>
+            <Style x:Key="SsxDividerStyle" TargetType="Rectangle">
+                <Setter Property="Fill" Value="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                <Setter Property="Height" Value="1" />
+                <Setter Property="Margin" Value="16,0,0,0" />
             </Style>
 
-            <!-- A card that is a button as a whole: opens something. -->
-            <Style x:Key="SsxCardButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
-                <Setter Property="HorizontalAlignment" Value="Stretch" />
-                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                <Setter Property="Padding" Value="16,11,16,11" />
-                <Setter Property="MinHeight" Value="64" />
-                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
-                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
-            </Style>
-
-            <Style x:Key="SsxSectionStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
-                <Setter Property="Margin" Value="1,26,0,6" />
-            </Style>
-
+            <!-- A row's name, the smaller line under it, and the same line when something is wrong. -->
             <Style x:Key="SsxHeaderStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
                 <Setter Property="TextWrapping" Value="WrapWholeWords" />
             </Style>
-
             <Style x:Key="SsxDescriptionStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
                 <Setter Property="TextWrapping" Value="WrapWholeWords" />
             </Style>
-
-            <!-- The bar with OK and Cancel along the bottom of a window. -->
-            <Style x:Key="SsxFooterStyle" TargetType="Border">
-                <Setter Property="Background" Value="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}" />
-                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
-                <Setter Property="BorderThickness" Value="0,1,0,0" />
-                <Setter Property="Padding" Value="24,16,24,16" />
+            <Style x:Key="SsxProblemStyle" TargetType="TextBlock" BasedOn="{StaticResource SsxDescriptionStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}" />
             </Style>
 
-            <!-- One key of a shortcut. -->
+            <!-- One key of a shortcut, as quiet as on the capture screen. -->
             <Style x:Key="SsxKeycapStyle" TargetType="Border">
-                <Setter Property="Background" Value="{ThemeResource AccentFillColorDefaultBrush}" />
+                <Setter Property="Background" Value="{ThemeResource ControlFillColorDefaultBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource ControlElevationBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
                 <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
-                <Setter Property="Padding" Value="10,4,10,5" />
-                <Setter Property="MinWidth" Value="32" />
+                <Setter Property="Padding" Value="8,2,8,3" />
+                <Setter Property="MinWidth" Value="28" />
             </Style>
-            <Style x:Key="SsxKeycapTextStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
-                <Setter Property="Foreground" Value="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
+            <Style x:Key="SsxKeycapTextStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
                 <Setter Property="HorizontalAlignment" Value="Center" />
             </Style>
             <Style x:Key="SsxBigKeycapStyle" TargetType="Border" BasedOn="{StaticResource SsxKeycapStyle}">

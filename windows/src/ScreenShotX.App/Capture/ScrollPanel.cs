@@ -68,6 +68,8 @@ internal sealed unsafe class ScrollPanel : Win32Window
         }
 
         Theme.EnsureLoaded();
+        // First what can fail for lack of memory: no window is left behind then.
+        _surface = Frame.Create(new RectI(0, 0, bounds.Width, bounds.Height));
         Create(ClassName, Strings.AppName, WINDOW_STYLE.WS_POPUP,
             WINDOW_EX_STYLE.WS_EX_TOPMOST | WINDOW_EX_STYLE.WS_EX_TOOLWINDOW | WINDOW_EX_STYLE.WS_EX_NOACTIVATE, bounds);
         // Windows 11 rounds the corners and adds the shadow; Windows 10 does not know the attribute.
@@ -75,7 +77,6 @@ internal sealed unsafe class ScrollPanel : Win32Window
         PInvoke.DwmSetWindowAttribute(Handle, DWMWINDOWATTRIBUTE.DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(int));
         if (!PInvoke.SetWindowDisplayAffinity(Handle, WINDOW_DISPLAY_AFFINITY.WDA_EXCLUDEFROMCAPTURE))
             Log.Warn("The scrolling capture's panel could not be kept out of the picture");
-        _surface = Frame.Create(new RectI(0, 0, bounds.Width, bounds.Height));
     }
 
     /// <summary>Where the panel is, in screen coordinates; it can be moved with the mouse.</summary>
@@ -83,9 +84,6 @@ internal sealed unsafe class ScrollPanel : Win32Window
 
     /// <summary>The button the pointer is on, or null.</summary>
     public ScrollButton? Hover => _hover >= 0 ? Buttons[_hover] : null;
-
-    /// <summary>Where a button is, in screen coordinates.</summary>
-    public RectI ButtonBounds(ScrollButton button) => _cells[(int)button].Offset(Bounds.X, Bounds.Y);
 
     private int Px(float dip) => OverlayStyle.Px(dip, _scale);
 
@@ -309,7 +307,7 @@ internal sealed unsafe class ScrollPanel : Win32Window
         var size = new RectI(_preview.Left, y, _preview.Width, Px(SizeRowDip));
         Label($"{_capture.Width} × {_capture.Height}", Theme.UiFont, Theme.CaptionDip * _scale, true, size, Theme.Text);
         var (status, alert) = _capture.Status;
-        Label(status, Theme.CjkFont, Theme.CaptionDip * _scale, alert, new RectI(_preview.Left, size.Bottom, _preview.Width, Px(StatusRowDip)),
+        Label(status, Theme.UiFont, Theme.CaptionDip * _scale, alert, new RectI(_preview.Left, size.Bottom, _preview.Width, Px(StatusRowDip)),
             alert ? new Ink(ScrollFrame.AlertRgb(onSurface: true)) : Theme.TextSecondary);
 
         for (int i = 0; i < _cells.Length; i++)

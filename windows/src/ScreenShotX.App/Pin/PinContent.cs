@@ -1,6 +1,4 @@
 using ScreenShotX.App.Capture;
-using Windows.Win32.System.Ole;
-using Windows.Win32.UI.Shell;
 
 namespace ScreenShotX.App.Pin;
 
@@ -19,45 +17,51 @@ internal sealed record PinContent(byte[] Pixels, int Width, int Height, string? 
     public string? FilePath { get; init; }
 
     /// <summary>
-    /// What the clipboard holds, in the order of <see cref="ClipboardRules.Order"/> (spec 03
-    /// §3.9): a picture as it is; text that is a colour value as a colour card; and, while text
-    /// is turned into pictures, copied HTML laid out as rich text and other text rendered
-    /// plainly; copied files, as images where they are images and as their paths otherwise.
+    /// What the clipboard or a drag holds, in the order of <see cref="ClipboardRules.Order"/>
+    /// (spec 03 §3.9): a picture as it is; text that is a colour value as a colour card; and,
+    /// while text is turned into pictures, copied HTML laid out as rich text and other text
+    /// rendered plainly; files, as images where they are images and as their paths otherwise.
     /// </summary>
-    public static List<PinContent> FromClipboard(HWND owner, float scale)
+    /// <param name="dropped">The content was dropped on a pin (spec 03 §3.3): image files among it come first, and other files are left out.</param>
+    public static IEnumerable<PinContent> From(OfferedContent offered, float scale, bool dropped = false)
     {
         var settings = AppSettings.Current;
-        var result = new List<PinContent>();
-        bool hasImage = PinClipboard.TryGetImage(owner, out var pixels, out int width, out int height);
-        string? text = ClipboardText.TryGet(owner);
-        string? html = PinClipboard.TryGetHtml(owner);
-        var files = ClipboardFiles.TryGet(owner);
-        var order = ClipboardRules.Order(hasImage, text is not null && ColorText.TryParse(text, out _), html is not null, text is not null, files.Count > 0, settings);
-        foreach (var pick in order)
+        if (dropped)
         {
-            switch (pick)
+            bool any = false;
+            foreach (var image in FromFiles(offered.Files, scale, pathAsText: false))
             {
-                case ClipboardPick.Image:
-                    result.Add(new PinContent(pixels, width, height, null));
-                    break;
-                case ClipboardPick.Color when FromText(text!, scale) is { } card:
-                    result.Add(card);
-                    break;
-                case ClipboardPick.Html when FromHtml(html!, text, scale) is { } fromHtml:
-                    result.Add(fromHtml);
-                    break;
-                case ClipboardPick.Text when FromText(text!, scale, detectColor: false) is { } fromText:
-                    result.Add(fromText);
-                    break;
-                case ClipboardPick.Files:
-                    foreach (string file in files)
-                        if (FromFile(file, scale, ClipboardRules.PinsFilePaths(settings)) is { } fromFile) result.Add(fromFile);
-                    break;
+                any = true;
+                yield return image;
             }
-            if (result.Count > 0) break;
+            if (any) yield break;
         }
-        return result;
+        foreach (var pick in ClipboardRules.Order(offered.Picture is not null, offered.Text is { } t && ColorText.TryParse(t, out _),
+                     offered.Html is not null, offered.Text is not null, !dropped && offered.Files.Count > 0, settings))
+        {
+            if (pick == ClipboardPick.Files)
+            {
+                foreach (var file in FromFiles(offered.Files, scale, ClipboardRules.PinsFilePaths(settings))) yield return file;
+                yield break;
+            }
+            var content = pick switch
+            {
+                ClipboardPick.Image => new PinContent(offered.Picture!.Pixels, offered.Picture.Width, offered.Picture.Height, null),
+                ClipboardPick.Color => FromText(offered.Text!, scale),
+                ClipboardPick.Html => FromHtml(offered.Html!, offered.Text, scale),
+                _ => FromText(offered.Text!, scale, detectColor: false),
+            };
+            if (content is not null)
+            {
+                yield return content;
+                yield break;
+            }
+        }
     }
+
+    /// <summary>Files as <see cref="FromFile"/> reads them, each only when its turn comes.</summary>
+    public static IEnumerable<PinContent> FromFiles(IReadOnlyList<string> files, float scale, bool pathAsText) =>
+        files.Select(file => FromFile(file, scale, pathAsText)).OfType<PinContent>();
 
     /// <summary>
     /// Copied HTML as a picture of formatted text. The text kept with the pin, for "copy text",
@@ -66,7 +70,7 @@ internal sealed record PinContent(byte[] Pixels, int Width, int Height, string? 
     public static PinContent? FromHtml(string html, string? plainText, float scale)
     {
         var rich = HtmlSubset.Parse(html, AppSettings.Current.TextPinFontSize);
-        return HtmlImage.Render(rich, scale, out int w, out int h) is { } pixels
+        return TextImage.Render(rich, scale, out int w, out int h) is { } pixels
             ? new PinContent(pixels, w, h, plainText ?? rich.Text, PinKind.Text)
             : null;
     }
@@ -89,6 +93,25 @@ internal sealed record PinContent(byte[] Pixels, int Width, int Height, string? 
             return new PinContent(animation.Frames[0], animation.Width, animation.Height, null) { Animation = animation, FilePath = path };
         if (ImageCodec.Load(path, out int w, out int h, keepAlpha: true) is { } pixels) return new PinContent(pixels, w, h, null) { FilePath = path };
         return pathAsText ? FromPath(path, scale) : null;
+    }
+
+    /// <summary>
+    /// What a saved pin shows, turned and mirrored as its record says (spec 03 §3.10). Null when
+    /// its image is missing or damaged. Used on worker threads.
+    /// </summary>
+    public static PinContent? Stored(string folder, PinRecord record)
+    {
+        var orientation = PinOrientation.From(record.QuarterTurns, record.FlippedHorizontally, record.FlippedVertically);
+        // Without its animation the pin is the still picture. One that cannot be opened just now is no reason to lose it: that throws.
+        if (record.AnimationFile is { } file && Path.Combine(folder, file) is var path && File.Exists(path)
+            && PinAnimation.Load(File.ReadAllBytes(path)) is { } stored)
+        {
+            var animation = stored.Oriented(orientation);
+            return new PinContent(animation.Frames[0], animation.Width, animation.Height, record.SourceText, record.Kind) { Animation = animation };
+        }
+        if (ImageCodec.Load(Path.Combine(folder, record.ImageFile), out int width, out int height, keepAlpha: true) is not { } pixels) return null;
+        pixels = orientation.Apply(pixels, ref width, ref height);
+        return new PinContent(pixels, width, height, record.SourceText, record.Kind);
     }
 
     /// <summary>A file's path as a text pin.</summary>
@@ -120,7 +143,7 @@ internal sealed record PinContent(byte[] Pixels, int Width, int Height, string? 
             PInvoke.FillRect(frame.DC, &all, paper);
             PInvoke.DeleteObject(paper);
             var block = new RECT { right = width, bottom = swatch };
-            var colour = PInvoke.CreateSolidBrush(new COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF)));
+            var colour = PInvoke.CreateSolidBrush(new COLORREF(Graphics.Swap(rgb)));
             PInvoke.FillRect(frame.DC, &block, colour);
             PInvoke.DeleteObject(colour);
 
@@ -159,32 +182,10 @@ internal sealed record PinContent(byte[] Pixels, int Width, int Height, string? 
     private static unsafe void Write(HDC dc, string text, HFONT font, uint rgb, int x, int y)
     {
         var old = PInvoke.SelectObject(dc, font);
-        PInvoke.SetTextColor(dc, new COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF)));
+        PInvoke.SetTextColor(dc, new COLORREF(Graphics.Swap(rgb)));
         var area = new RECT { left = x, top = y, right = x + 4096, bottom = y + 4096 };
         fixed (char* p = text)
             PInvoke.DrawText(dc, p, text.Length, &area, DRAW_TEXT_FORMAT.DT_NOPREFIX | DRAW_TEXT_FORMAT.DT_SINGLELINE);
         PInvoke.SelectObject(dc, old);
-    }
-}
-
-/// <summary>Files copied in a file manager (the CF_HDROP clipboard format).</summary>
-internal static unsafe class ClipboardFiles
-{
-    public static List<string> TryGet(HWND owner)
-    {
-        var files = new List<string>();
-        if (!PInvoke.IsClipboardFormatAvailable((uint)CLIPBOARD_FORMAT.CF_HDROP)) return files;
-        if (!ClipboardAccess.Open(owner)) return files;
-        try
-        {
-            var handle = PInvoke.GetClipboardData((uint)CLIPBOARD_FORMAT.CF_HDROP);
-            if (handle.IsNull) return files;
-            files = PinClipboard.FileNames((HDROP)handle.Value);
-        }
-        finally
-        {
-            PInvoke.CloseClipboard();
-        }
-        return files;
     }
 }

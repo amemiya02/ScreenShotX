@@ -141,15 +141,7 @@ internal sealed partial class CaptureSession
         ImageOutput.AutoSave(pixels, region.Width, height, _windowTitle);
         RememberRegion(region);
         if (!printer.IsNull) Printing.PrintInBackground(printer, pixels, region.Width, height, scale);
-        try
-        {
-            Output(pixels, new RectI(region.Left, region.Top, region.Width, height), scale, outputs, files);
-        }
-        catch (Exception ex) when (outputs.HasFlag(CaptureOutputs.Pin))
-        {
-            Log.Error("The scrolling capture could not be pinned", ex);
-            Feedback.Notifier?.Invoke(Strings.NotSavedTitle, Strings.ScrollNotDelivered, true, () => ImageOutput.SaveElsewhere(pixels, region.Width, height));
-        }
+        Output(pixels, new RectI(region.Left, region.Top, region.Width, height), scale, outputs, files);
     }
 
     /// <summary>Puts the picture together and copies it if asked to. False, with a message, when that fails or a file could not be written.</summary>

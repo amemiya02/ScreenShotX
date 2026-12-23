@@ -33,6 +33,10 @@ public sealed class SelectionModel
     private HitZone _zone;
     // Where the pointer was at the last step of the drag, inside Bounds.
     private PointI _last;
+    // The selection when the drag began.
+    private RectI? _before;
+    private bool _moved;
+    private double? _ratio;
 
     public SelectionModel(RectI bounds)
     {
@@ -48,8 +52,6 @@ public sealed class SelectionModel
     public DragKind Drag { get; private set; }
 
     public bool HasSelection => Selection is not null;
-
-    private double? _ratio;
 
     /// <summary>
     /// Width divided by height that the selection keeps while it is drawn or resized (spec 01
@@ -116,26 +118,17 @@ public sealed class SelectionModel
     public bool BeginDrag(PointI p, int tolerance)
     {
         p = ClampPoint(p);
-        _last = p;
-        if (Selection is not { } s)
-        {
-            Drag = DragKind.Create;
-            _anchor = p;
-            return true;
-        }
-
         var zone = HitTest(p, tolerance);
-        if (zone == HitZone.None) return false;
+        if (Selection is not null && zone == HitZone.None) return false;
 
+        _anchor = _last = p;
         _zone = zone;
-        _origin = s;
-        _anchor = p;
-        Drag = zone == HitZone.Inside ? DragKind.Move : DragKind.Resize;
+        _before = Selection;
+        _origin = Selection ?? default;
+        _moved = false;
+        Drag = zone switch { HitZone.None => DragKind.Create, HitZone.Inside => DragKind.Move, _ => DragKind.Resize };
         return true;
     }
-
-    private static double? ValidRatio(double? ratio) =>
-        ratio is { } r && double.IsFinite(r) && r > 0 ? r : null;
 
     private static int RoundSide(double value, int max) =>
         double.IsFinite(value) ? (int)Math.Clamp(Math.Round(value), 1, max) : max;
@@ -146,10 +139,13 @@ public sealed class SelectionModel
     /// carries the whole selection along instead of changing its size. Without it the drag goes
     /// on from where the selection now is.
     /// </param>
-    /// <param name="square">Shift is held: a selection being drawn is a square (spec 01 §1.4).</param>
-    public void DragTo(PointI p, bool moveWhole = false, bool square = false)
+    /// <param name="constrain">Shift is held: a selection being drawn is a square, one being moved keeps to a row or a column (spec 01 §1.4).</param>
+    public void DragTo(PointI p, bool moveWhole = false, bool constrain = false)
     {
-        double? ratio = square && Drag == DragKind.Create ? 1 : ValidRatio(Ratio);
+        // A press that has not moved changes nothing: an edge would jump to the pointer that took it.
+        _moved |= ClampPoint(p) != _anchor;
+        if (!_moved) return;
+        double? ratio = constrain && Drag == DragKind.Create ? 1 : Ratio;
         if (moveWhole && Drag is DragKind.Create or DragKind.Resize && Selection is { } current)
         {
             var to = ClampPoint(p);
@@ -167,14 +163,14 @@ public sealed class SelectionModel
         {
             case DragKind.Create:
                 p = ClampPoint(p);
-                // Not moving at all doesn't count as a selection; that case is reserved for "click to adopt the detected window".
-                Selection = p == _anchor && Selection is null ? null : ratio is { } q ? Constrained(_anchor, p, q) : Span(_anchor, p);
+                Selection = ratio is { } q ? Constrained(_anchor, p, q) : Span(_anchor, p);
                 break;
 
             case DragKind.Move:
                 int dx = Math.Clamp(p.X - _anchor.X, Bounds.Left - _origin.Left, Bounds.Right - _origin.Right);
                 int dy = Math.Clamp(p.Y - _anchor.Y, Bounds.Top - _origin.Top, Bounds.Bottom - _origin.Bottom);
-                Selection = _origin.Offset(dx, dy);
+                bool across = Math.Abs((long)p.X - _anchor.X) >= Math.Abs((long)p.Y - _anchor.Y);
+                Selection = _origin.Offset(constrain && !across ? 0 : dx, constrain && across ? 0 : dy);
                 break;
 
             case DragKind.Resize:
@@ -184,6 +180,13 @@ public sealed class SelectionModel
     }
 
     public void EndDrag() => Drag = DragKind.None;
+
+    /// <summary>Gives the drag up: the selection is what it was before.</summary>
+    public void CancelDrag()
+    {
+        if (Drag != DragKind.None) Selection = _before;
+        Drag = DragKind.None;
+    }
 
     /// <summary>
     /// The detected window or element under the pointer, offered as a tentative selection
@@ -239,7 +242,7 @@ public sealed class SelectionModel
             case HitZone.Bottom: b = Math.Clamp(b + delta, t + 1, Bounds.Bottom); break;
             default: return;
         }
-        if (ValidRatio(Ratio) is { } q)
+        if (Ratio is { } q)
         {
             // The other side follows from the top-left corner; a step that would leave the screens is not taken.
             if (edge is HitZone.Left or HitZone.Right)

@@ -1,3 +1,5 @@
+using ScreenShotX.App.Capture;
+
 namespace ScreenShotX.App.Pin;
 
 // The pin's shadow, showing only some pins (Solo), animated images, printing, one virtual
@@ -11,8 +13,6 @@ internal sealed unsafe partial class PinWindow
     private static HashSet<PinWindow>? _solo;
 
     private PinAnimation? _animation;
-    // How an animated pin's frames are turned and mirrored against its file (spec 03 §3.10).
-    private PinOrientation _orientation;
     private int _frameIndex;
 
     private bool _oneDesktop;
@@ -29,37 +29,25 @@ internal sealed unsafe partial class PinWindow
     public static PinWindow CreateFromCapture(byte[] bgra, int width, int height, PointI capturedAt, float scale)
     {
         if (AppSettings.Current.PinUseCapturePosition) return Create(bgra, width, height, capturedAt, scale);
-        var monitor = CursorMonitor();
+        var monitor = Monitors.At();
         return Create(bgra, width, height, PinPlacement.Centered(monitor.Bounds, width, height), monitor.Scale);
     }
 
-    /// <summary>The scale factor of the screen the pin was made on.</summary>
-    public float Scale => _scale;
-
     // ---- Shadow ----
 
-    private int Margin(bool shadow) => shadow ? Math.Max(_line + 1, (int)MathF.Round(ShadowDip * _scale)) : _line;
-
     /// <summary>Gives the pin a soft shadow, or the thin frame instead. The picture stays where it is.</summary>
-    public void SetShadow(bool on, bool save = true)
+    public void SetShadow(bool on)
     {
         if (_shadow == on) return;
-        var bounds = WindowBounds;
-        int change = Margin(on) - _frame;
         _shadow = on;
-        _frame += change;
-        PInvoke.SetWindowPos(Handle, default, bounds.X - change, bounds.Y - change, bounds.Width + change * 2, bounds.Height + change * 2,
-            SET_WINDOW_POS_FLAGS.SWP_NOZORDER | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE);
-        Refresh();
-        if (save) PinStore.SaveManifest();
+        MeasureAgain(_scale);
+        PinStore.Save();
     }
 
     // ---- Solo ----
 
     /// <summary>True while only some pins of the group are shown (spec 03 §3.6).</summary>
     public static bool SoloActive => _solo is not null;
-
-    public bool IsSolo => _solo?.Contains(this) == true;
 
     /// <summary>Shows only these pins; the others of the group stay as they are, out of sight.</summary>
     public static void Solo(IReadOnlyList<PinWindow> pins)
@@ -72,7 +60,7 @@ internal sealed unsafe partial class PinWindow
         _solo = shown;
         _allHidden = false;
         ApplyVisibility();
-        PinStore.SaveManifest();
+        PinStore.Save();
         PinHint.Show(string.Format(Strings.HintSolo, others));
         Log.Info($"Solo: {shown.Count} pins shown, {others} put aside");
     }
@@ -101,85 +89,53 @@ internal sealed unsafe partial class PinWindow
     /// <summary>Which frame of an animated pin is showing.</summary>
     public int FrameIndex => _frameIndex;
 
-    /// <summary>Name of the animated image's file inside the pins folder (spec 03 §3.10).</summary>
-    public string AnimationFile { get; private set; } = "";
-
-    /// <summary>
-    /// What the pin's image file holds: the picture, or for an animated pin its first frame as
-    /// it is in the animation's file, before any turn or flip.
-    /// </summary>
-    public (byte[] Pixels, int Width, int Height) StoredImage => _animation is { } a
-        ? (a.FirstFrame, a.BaseWidth, a.BaseHeight)
-        : (_pixels, _width, _height);
-
-    private void StartAnimation(PinAnimation animation, PinOrientation orientation, bool saveFile, string? fileName = null)
+    // Starts playing, if there is something to play.
+    private void Play()
     {
-        _animation = animation;
-        _orientation = orientation;
-        _frameIndex = 0;
-        AnimationFile = fileName ?? Id + PinAnimation.Extension;
-        // All frames are drawn the same way, with transparency if any of them has some.
-        if (animation.HasAlpha != _alpha)
-        {
-            _alpha = animation.HasAlpha;
-            Refresh();
-        }
-        if (saveFile) PinStore.SaveFile(AnimationFile, animation.File);
-        PInvoke.SetTimer(Handle, AnimationTimer, (uint)animation.Delays[0], null);
-    }
-
-    /// <summary>The pin becomes a still picture of the frame it shows; the animation's file goes.</summary>
-    private void StopAnimation()
-    {
-        if (_animation is null) return;
-        PInvoke.KillTimer(Handle, AnimationTimer);
-        _animation = null;
-        _orientation = default;
-        PinStore.DeleteImage(AnimationFile);
+        if (_animation is { } animation) PInvoke.SetTimer(Handle, AnimationTimer, (uint)animation.Delays[0], null);
     }
 
     private void NextFrame()
     {
         if (_animation is not { } animation)
         {
+            // The pin has become a still picture.
             PInvoke.KillTimer(Handle, AnimationTimer);
             return;
         }
         // Nothing is drawn for a pin nobody sees; it goes on from where it was.
         if (!PInvoke.IsWindowVisible(Handle))
         {
+            _surface?.Dispose();
+            _surface = null;
             PInvoke.SetTimer(Handle, AnimationTimer, HiddenAnimationMilliseconds, null);
             return;
         }
         _frameIndex = (_frameIndex + 1) % animation.Frames.Length;
         _pixels = animation.Frames[_frameIndex];
-        if (_image is not null)
-        {
-            fixed (byte* source = _pixels)
-                Buffer.MemoryCopy(source, _image.Pixels, (long)_image.Stride * _height, (long)_width * _height * 4);
-        }
         Refresh();
         PInvoke.SetTimer(Handle, AnimationTimer, (uint)animation.Delays[_frameIndex], null);
     }
 
-    // Turns or mirrors every frame. The file stays as it is; the record says how it is shown.
-    private void TurnAnimation(ImageChange change, PinOrientation orientation)
+    // Goes on playing with every frame turned or mirrored. The file stays as it is; the record says how it is shown.
+    private void Turn(PinAnimation turned)
     {
-        if (_animation is not { } animation) return;
-        if (_thumbnail) SetThumbnail(false, null, save: false);
-        _animation = animation = animation.Changed(change);
-        _orientation = orientation;
-        _image?.Dispose();
-        _image = null;
-        (_pixels, _width, _height) = (animation.Frames[_frameIndex], animation.Width, animation.Height);
+        var origin = ImageOrigin;
+        _thumbnail = false;
+        _animation = turned;
+        (_pixels, _width, _height) = (turned.Frames[_frameIndex], turned.Width, turned.Height);
         _fingerprint = 0;
-        ResizeToView();
-        PinStore.SaveManifest();
+        PlaceOrShrink(origin);
+        PinStore.Save();
     }
 
     // ---- Printing ----
 
-    private void Print() => PinPrinter.Print(Handle, Pixels, _width, _height, _scale);
+    private void Print()
+    {
+        var printer = Printing.AskPrinter(Handle);
+        if (!printer.IsNull) Printing.PrintInBackground(printer, Pixels, _width, _height, _scale, "Pin printed", offerToSave: false);
+    }
 
     // ---- One virtual desktop ----
 
@@ -193,7 +149,7 @@ internal sealed unsafe partial class PinWindow
     /// is listed in the taskbar and by Alt+Tab like any ordinary window.
     /// </summary>
     /// <param name="desktop">The desktop to put it on; without one, the desktop it is on.</param>
-    public void SetOneDesktop(bool on, Guid desktop = default, bool save = true)
+    public void SetOneDesktop(bool on, Guid desktop = default)
     {
         if (_oneDesktop == on) return;
         _oneDesktop = on;
@@ -205,7 +161,7 @@ internal sealed unsafe partial class PinWindow
         PInvoke.SetWindowLong(Handle, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE, (int)style);
         if (on) SyncDesktop();
         else PInvoke.KillTimer(Handle, DesktopTimer);
-        if (save) PinStore.SaveManifest();
+        PinStore.Save();
     }
 
     /// <summary>
@@ -253,8 +209,12 @@ internal sealed unsafe partial class PinWindow
     {
         string? path = AskImageFile is { } ask ? ask(Handle) : PinFiles.AskImageFile(Handle);
         if (path is null) return;
-        if (PinContent.FromFile(path, _scale, pathAsText: false) is { } content) ReplaceWith(content);
-        else PinHint.Show(Strings.HintNotAnImage);
+        WithMemory(() =>
+        {
+            if (PinContent.FromFile(path, _scale, pathAsText: false) is { } content) SetContent(content);
+            else PinHint.Show(Strings.HintNotAnImage);
+            return this;
+        });
     }
 
     /// <summary>"View in folder": the pin's image file, selected in the pins folder.</summary>

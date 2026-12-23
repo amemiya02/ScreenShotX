@@ -18,6 +18,11 @@ internal static partial class Strings
     public static string NoticeBadSize => Lang.T("Type “width × height”, for example 800 × 600", "请输入“宽 × 高”，例如 800 × 600");
     public static string NoticeConfirmEscape => Lang.T("There are unsaved annotations; press Esc again to leave", "有未保存的标注，再按一次 Esc 退出");
 
+    public static string NoticeNotDelivered => Lang.T("The picture could not be finished. Everything is still here; try again.", "图片未能完成。内容都还在，请重试。");
+    public static string NoticeNotRefreshed => Lang.T("The screen could not be frozen again", "未能重新冻结屏幕");
+    public static string ScreensChangedTitle => Lang.T("Capture closed", "截图已关闭");
+    public static string ScreensChanged => Lang.T("The screens have changed. Click here to save the annotated picture.", "屏幕配置已改变。点击此处保存带标注的图片。");
+
     // Text recognition (spec 01 §1.10).
     public static string OcrWorking => Lang.T("Recognizing text…", "正在识别文字…");
     // {0} how many characters
@@ -25,6 +30,7 @@ internal static partial class Strings
     public static string OcrNothing => Lang.T("No text or QR code found", "未识别到文字或二维码");
     // {0} number of characters
     public static string OcrCopied => Lang.T("Text copied ({0} characters)", "已复制文字（{0} 个字符）");
+    public static string OcrIncomplete => Lang.T("Text copied ({0} characters), but part of the picture could not be read", "已复制文字（{0} 个字符），但图片有一部分无法识别");
     public static string OcrNoLanguage => Lang.T("No text recognition language is installed (Settings → Time & language → Language & region)", "系统没有安装文字识别语言包（设置 → 时间和语言 → 语言和区域）");
     public static string OcrFailed => Lang.T("Text recognition failed", "文字识别失败");
 
@@ -38,13 +44,14 @@ internal static partial class Strings
     public static string ScrollFull => Lang.T("The picture has reached its largest size", "图片已达到最大尺寸");
     public static string ScrollAutoRunning => Lang.T("Scrolling by itself. Move the pointer out of the frame to stop", "正在自动滚动，把指针移出框外即可停止");
     public static string ScrollAutoEnd => Lang.T("End of the content reached", "已滚动到内容末尾");
+    public static string ScrollAutoUnmoved => Lang.T("The wheel moves nothing here. If there is more, scroll it by hand", "滚轮在这里不起作用；如果还有内容，请手动滚动");
     public static string ScrollAutoLost => Lang.T("Its steps are too long to follow. Scroll by hand, slowly", "自动滚动的步子太大，请慢慢手动滚动");
     public static string ScrollEscapeAgain => Lang.T("Press Esc again to leave without a picture", "再按一次 Esc 放弃图片并退出");
     public static string ScrollAutoStart => Lang.T("Scroll by itself", "自动滚动");
     public static string ScrollAutoStop => Lang.T("Stop scrolling", "停止滚动");
     public static string ScrollCancel => Lang.T("Leave without a picture", "放弃图片并退出");
     public static string ScrollPin => Lang.T("Pin to screen", "贴到屏幕");
-    public static string ScrollSave => Lang.T("Save · Shift+click: quick save", "保存 · Shift+点击：快速保存");
+    public static string ScrollSave => Lang.T("Save · Shift+click: quick save", "保存 · Shift+单击：快速保存");
     public static string ScrollCopy => Lang.T("Copy", "复制");
     public static string ScrollDeliver => Lang.T("Finish", "完成");
     // {0} what the button does
@@ -66,55 +73,102 @@ internal static partial class Strings
     public static string TipModeBrush => Lang.T("Brush mode (click for rectangle)", "画笔模式（点击改为矩形）");
     public static string TipModeBox => Lang.T("Rectangle mode (click for brush)", "矩形模式（点击改为画笔）");
 
-    public static string ToolbarTip(Capture.ToolbarButton button) => button switch
+    /// <summary>The label of the check mark that puts the annotations into the pin being annotated.</summary>
+    public static string TipIntoPin => Lang.T("Write into the pin (Enter / Ctrl+T)", "写回贴图（Enter / Ctrl+T）");
+
+    public static string ToolbarTip(ToolbarButton button) => button switch
     {
-        Capture.ToolbarButton.Rectangle => Lang.T("Rectangle (Tab: ellipse)", "矩形（Tab 切换椭圆）"),
-        Capture.ToolbarButton.Ellipse => Lang.T("Ellipse (Tab: rectangle)", "椭圆（Tab 切换矩形）"),
-        Capture.ToolbarButton.Line => Lang.T("Line (Tab: arrow)", "直线（Tab 切换箭头）"),
-        Capture.ToolbarButton.Arrow => Lang.T("Arrow (Tab: line)", "箭头（Tab 切换直线）"),
-        Capture.ToolbarButton.Pen => Lang.T("Pencil (B)", "画笔（B）"),
-        Capture.ToolbarButton.Marker => Lang.T("Marker", "记号笔"),
-        Capture.ToolbarButton.Mosaic => Lang.T("Mosaic", "马赛克"),
-        Capture.ToolbarButton.Blur => Lang.T("Blur", "模糊"),
-        Capture.ToolbarButton.Text => Lang.T("Text (T)", "文字（T）"),
-        Capture.ToolbarButton.Number => Lang.T("Step number", "序号"),
-        Capture.ToolbarButton.Eraser => Lang.T("Eraser (E)", "橡皮擦（E）"),
-        Capture.ToolbarButton.Undo => Lang.T("Undo (Ctrl+Z)", "撤销（Ctrl+Z）"),
-        Capture.ToolbarButton.Redo => Lang.T("Redo (Ctrl+Y)", "重做（Ctrl+Y）"),
-        Capture.ToolbarButton.Cancel => Lang.T("Leave the capture (Esc)", "退出截图（Esc）"),
-        Capture.ToolbarButton.Ocr => Lang.T("Copy recognized text and QR codes", "识别文字和二维码并复制"),
-        Capture.ToolbarButton.Scroll => Lang.T("Scrolling capture (L)", "滚动截图（L）"),
-        Capture.ToolbarButton.Pin => Lang.T("Pin to screen (Ctrl+T)", "贴到屏幕（Ctrl+T）"),
-        Capture.ToolbarButton.Save => Lang.T("Save (Ctrl+S) · Shift+click: quick save", "保存（Ctrl+S）· Shift+点击：快速保存"),
-        Capture.ToolbarButton.Copy => Lang.T("Copy (Ctrl+C)", "复制（Ctrl+C）"),
+        ToolbarButton.Rectangle => Lang.T("Rectangle (Tab: ellipse)", "矩形（Tab 切换椭圆）"),
+        ToolbarButton.Ellipse => Lang.T("Ellipse (Tab: rectangle)", "椭圆（Tab 切换矩形）"),
+        ToolbarButton.Line => Lang.T("Line (Tab: arrow)", "直线（Tab 切换箭头）"),
+        ToolbarButton.Arrow => Lang.T("Arrow (Tab: line)", "箭头（Tab 切换直线）"),
+        ToolbarButton.Pen => Lang.T("Pencil (B)", "画笔（B）"),
+        ToolbarButton.Marker => Lang.T("Marker", "记号笔"),
+        ToolbarButton.Mosaic => Lang.T("Mosaic", "马赛克"),
+        ToolbarButton.Blur => Lang.T("Blur", "模糊"),
+        ToolbarButton.Text => Lang.T("Text (T)", "文字（T）"),
+        ToolbarButton.Number => Lang.T("Step number", "序号"),
+        ToolbarButton.Eraser => Lang.T("Eraser (E)", "橡皮擦（E）"),
+        ToolbarButton.Undo => Lang.T("Undo (Ctrl+Z)", "撤销（Ctrl+Z）"),
+        ToolbarButton.Redo => Lang.T("Redo (Ctrl+Y)", "重做（Ctrl+Y）"),
+        ToolbarButton.Cancel => Lang.T("Leave the capture (Esc)", "退出截图（Esc）"),
+        ToolbarButton.Ocr => Lang.T("Copy recognized text and QR codes", "识别文字和二维码并复制"),
+        ToolbarButton.Scroll => Lang.T("Scrolling capture (L)", "滚动截图（L）"),
+        ToolbarButton.Pin => Lang.T("Pin to screen (Ctrl+T)", "贴到屏幕（Ctrl+T）"),
+        ToolbarButton.Save => Lang.T("Save (Ctrl+S) · Shift+click: quick save", "保存（Ctrl+S）· Shift+单击：快速保存"),
+        ToolbarButton.Copy => Lang.T("Copy (Ctrl+C)", "复制（Ctrl+C）"),
         _ => "",
     };
 
-    public static string OptionTip(Capture.ToolOption option) => option switch
+    public static string OptionTip(ToolOption option) => option switch
     {
-        Capture.ToolOption.MoreColors => Lang.T("More colors… (Alt+C takes the color under the pointer)", "更多颜色…（Alt+C 取指针处的颜色）"),
-        Capture.ToolOption.LineStyle => Lang.T("Line style: solid / dashed / dotted", "线型：实线 / 虚线 / 点线"),
-        Capture.ToolOption.Filled => Lang.T("Filled", "填充"),
-        Capture.ToolOption.Rounded => Lang.T("Rounded corners", "圆角"),
-        Capture.ToolOption.Bold => Lang.T("Bold", "粗体"),
-        Capture.ToolOption.Italic => Lang.T("Italic", "斜体"),
-        Capture.ToolOption.Outline => Lang.T("Outline", "描边"),
-        Capture.ToolOption.Font => Lang.T("Font…", "字体…"),
+        ToolOption.MoreColors => Lang.T("More colors… (Alt+C takes the color under the pointer)", "更多颜色…（Alt+C 取指针处的颜色）"),
+        ToolOption.LineStyle => Lang.T("Line style: solid / dashed / dotted", "线型：实线 / 虚线 / 点线"),
+        ToolOption.Filled => Lang.T("Filled", "填充"),
+        ToolOption.Rounded => Lang.T("Rounded corners", "圆角"),
+        ToolOption.Bold => Lang.T("Bold", "粗体"),
+        ToolOption.Italic => Lang.T("Italic", "斜体"),
+        ToolOption.Outline => Lang.T("Outline", "描边"),
+        ToolOption.Font => Lang.T("Font…", "字体…"),
         _ => "",
     };
 
-    // Rows of the preferences window, Capture page.
-    public static string SettingsColorFormats => Lang.T("Color formats", "颜色格式");
-    public static string SettingsBlockWinKey => Lang.T("Block the Windows key alone during a capture", "截图时屏蔽单独按下的 Win 键");
-    public static string SettingsExcludeProcesses => Lang.T("Programs to skip", "不检测窗口的程序");
-    public static string SettingsConservativeProcesses => Lang.T("Child windows only", "只检测子窗口的程序");
-    public static string SettingsColorFormatsHint => Lang.T("Any of rgb, hex, hsv, hsl, hsi, separated by commas.", "可填 rgb、hex、hsv、hsl、hsi，多项用逗号分隔。");
-    public static string SettingsProcessListHint => Lang.T("Program file names such as app.exe, separated by commas.", "填程序的文件名，如 app.exe；多项用逗号分隔。");
+    // The key hints (spec 01 §1.13): keys on the left, what they do on the right. Key names
+    // (Esc, Tab, Space, Ctrl+…) are not translated; words in the key column are. The short lists
+    // hold what helps most at the moment; H shows the long ones.
 
-    // The key hints (spec 01 §1.4): keys on the left, what they do on the right. Key names
-    // (Esc, Tab, Space, Ctrl+…) are not translated; words in the key column are.
+    private static (string Keys, string Text) TipAll => ("H", Lang.T("All keys", "全部按键"));
+
+    private static string EnterDoes(CaptureAction action) => action switch
+    {
+        CaptureAction.Pin => ActionPin,
+        CaptureAction.Save => ActionSave,
+        CaptureAction.QuickSave => ActionQuickSave,
+        _ => ActionCopy,
+    };
+
+    // Enter first, then the other ways out that have a key.
+    private static IEnumerable<(string Keys, string Text)> Outputs(CaptureAction enter)
+    {
+        if (enter != CaptureAction.None) yield return ("Enter", EnterDoes(enter));
+        if (enter != CaptureAction.Copy) yield return ("Ctrl+C", ActionCopy);
+        if (enter != CaptureAction.Pin) yield return ("Ctrl+T", ActionPin);
+        if (enter != CaptureAction.Save) yield return ("Ctrl+S", ActionSave);
+    }
+
     public static (string Keys, string Text)[] TipsNoRegion =>
     [
+        (Lang.T("Click", "单击"), Lang.T("Take what is highlighted", "选取高亮的部分")),
+        (Lang.T("Drag", "拖动"), Lang.T("Draw a region", "框选区域")),
+        ("Tab", Lang.T("Windows / their parts", "窗口 / 界面元素")),
+        ("R", Lang.T("The last region again", "上一次的区域")),
+        ("Alt", Lang.T("Hold for the magnifier", "按住显示放大镜")),
+        TipAll,
+    ];
+
+    public static (string Keys, string Text)[] TipsRegion(CaptureAction enter) =>
+        [.. Outputs(enter), (Lang.T("Right-click", "右键"), Lang.T("Choose another region", "重新选择区域")), TipAll];
+
+    public static (string Keys, string Text)[] TipsScroll =>
+    [
+        ("Enter / L", Lang.T("Start the scrolling capture", "开始滚动截图")),
+        (Lang.T("Right-click", "右键"), Lang.T("Choose another region", "重新选择区域")),
+        TipAll,
+    ];
+
+    public static (string Keys, string Text)[] TipsAnnotating =>
+    [
+        (Lang.T("Wheel", "滚轮"), Lang.T("Size", "粗细或字号")),
+        ("Shift", Lang.T("Square, circle or 45° steps", "正方形、正圆或 45° 方向")),
+        (Lang.T("Ctrl+click", "Ctrl+单击"), Lang.T("Pick up an annotation", "选中已有标注")),
+        ("Ctrl+Z", Lang.T("Undo", "撤销")),
+        (Lang.T("Right-click", "右键"), Lang.T("Leave the tool", "退出工具")),
+        TipAll,
+    ];
+
+    public static (string Keys, string Text)[] KeysNoRegion =>
+    [
+        (Lang.T("Click, Space / drag", "单击、Space / 拖动"), Lang.T("Take what is highlighted / draw a region", "选取高亮的部分 / 框选区域")),
         ("W A S D", Lang.T("Move the pointer by 1 pixel", "把指针移动 1 像素")),
         ("Tab", Lang.T("Detect windows / interface elements", "切换检测窗口 / 界面元素")),
         ("Ctrl+A", Lang.T("Select this screen / all screens", "选取当前屏幕 / 全部屏幕")),
@@ -127,26 +181,32 @@ internal static partial class Strings
         ("P", Lang.T("Region presets, type a size, aspect ratio", "区域预设、输入尺寸、固定宽高比")),
         (Lang.T("Wheel", "滚轮"), Lang.T("Parent / child interface element", "界面元素的上一级 / 下一级")),
         (Lang.T("Shift while dragging", "拖动时按住 Shift"), Lang.T("Square selection", "正方形选区")),
+        ("Esc", Lang.T("Leave the capture", "退出截图")),
     ];
 
-    public static (string Keys, string Text)[] TipsRegion =>
+    public static (string Keys, string Text)[] KeysRegion(CaptureAction enter) =>
     [
+        .. Outputs(enter),
         ("↑ ← ↓ →", Lang.T("Move the selection by 1 pixel", "把选区移动 1 像素")),
         (Lang.T("Ctrl / Shift + arrows", "Ctrl / Shift + 方向键"), Lang.T("Grow / shrink the selection", "扩大 / 缩小选区")),
         (Lang.T("Space while dragging", "拖动时按住 Space"), Lang.T("Move the whole selection", "移动整个选区")),
         ("Space", Lang.T("Show / hide the toolbar", "显示 / 隐藏工具栏")),
+        ("Ctrl+A", Lang.T("Select this screen / all screens", "选取当前屏幕 / 全部屏幕")),
+        ("R / Shift+R", Lang.T("Reuse a previous region", "使用之前的截图区域")),
+        (", / .", Lang.T("Replay capture history", "回看截图历史")),
+        ("` / !", Lang.T("Show / hide the mouse pointer", "显示 / 隐藏鼠标指针")),
         ("V", Lang.T("Copy the selection size", "复制选区尺寸")),
         ("Ctrl+P", Lang.T("Print", "打印")),
         ("P", Lang.T("Region presets (or click the size label)", "区域预设（也可点击尺寸标签）")),
         ("T / B / E", Lang.T("Text / pencil / eraser", "文字 / 画笔 / 橡皮擦")),
         ("L", Lang.T("Scrolling capture", "滚动截图")),
-        ("Enter / Ctrl+C", Lang.T("Copy", "复制")),
-        ("Ctrl+T / Ctrl+S", Lang.T("Pin to screen / save", "贴到屏幕 / 保存")),
+        ("Ctrl+Shift+S", ActionQuickSave),
         ("F5", Lang.T("Freeze the screen again", "重新冻结屏幕")),
+        (Lang.T("Right-click", "右键"), Lang.T("Choose another region", "重新选择区域")),
         ("Esc", Lang.T("Leave the capture", "退出截图")),
     ];
 
-    public static (string Keys, string Text)[] TipsAnnotating =>
+    public static (string Keys, string Text)[] KeysAnnotating =>
     [
         (Lang.T("Wheel / [ ] / 1 2", "滚轮 / [ ] / 1 2"), Lang.T("Change the width or font size", "调整粗细或字号")),
         ("Tab", Lang.T("The other shape of the pair", "切换同组的另一种形状")),
@@ -160,7 +220,9 @@ internal static partial class Strings
         ("Ctrl+Z / Ctrl+Y", Lang.T("Undo / redo", "撤销 / 重做")),
         ("Ctrl+Shift+Z", Lang.T("Clear all annotations", "清除全部标注")),
         (Lang.T("Right-click", "右键"), Lang.T("End the annotation; again leaves the tool", "结束当前标注，再按退出工具")),
+        ("T / B / E", Lang.T("Text / pencil / eraser", "文字 / 画笔 / 橡皮擦")),
         ("Space", Lang.T("Show / hide the toolbar", "显示 / 隐藏工具栏")),
+        ("Enter / Esc", Lang.T("Finish / discard", "完成 / 放弃")),
     ];
 
     public static (string Keys, string Text)[] TipsPin =>

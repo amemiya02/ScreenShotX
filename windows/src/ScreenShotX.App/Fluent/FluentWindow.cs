@@ -75,14 +75,12 @@ internal sealed unsafe class FluentWindow
         AppWindow.SetIcon(Win32Interop.GetIconIdFromIcon((nint)_icon.Value));
 
         Place(widthDip, heightDip, topLeft);
-        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        if (!resizable) AppWindow.SetPresenter(OverlappedPresenter.CreateForDialog());
+        else if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             float scale = ScaleAt(Bounds.X + 40, Bounds.Y + 10);
             presenter.PreferredMinimumWidth = (int)(minWidthDip * scale);
             presenter.PreferredMinimumHeight = (int)(minHeightDip * scale);
-            presenter.IsResizable = resizable;
-            presenter.IsMaximizable = resizable;
-            presenter.IsMinimizable = resizable;
         }
 
         Window.Closed += (_, _) =>
@@ -138,16 +136,28 @@ internal sealed unsafe class FluentWindow
         if (!_closed) Window.Close();
     }
 
-    /// <summary>Centred on the pointer's screen, or at the given top-left corner, in that screen's scale.</summary>
+    /// <summary>Centred on the pointer's screen, or at the given top-left corner, in that screen's scale and clear of its taskbar.</summary>
     private void Place(int widthDip, int heightDip, PointI? topLeft)
     {
         var monitor = Monitors.At(topLeft);
-        int width = (int)MathF.Round(widthDip * monitor.Scale), height = (int)MathF.Round(heightDip * monitor.Scale);
-        // Never larger than the screen's work area allows.
-        width = Math.Min(width, monitor.Bounds.Width - 32);
-        height = Math.Min(height, monitor.Bounds.Height - 64);
-        var at = topLeft ?? new PointI(monitor.Bounds.X + (monitor.Bounds.Width - width) / 2, monitor.Bounds.Y + (monitor.Bounds.Height - height) / 2);
-        AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32(at.X, at.Y, width, height));
+        var place = WindowPlacement.Fit(Monitors.WorkArea(monitor), (int)MathF.Round(widthDip * monitor.Scale), (int)MathF.Round(heightDip * monitor.Scale), topLeft);
+        AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32(place.X, place.Y, place.Width, place.Height));
+    }
+
+    /// <summary>Makes the window as high as its content (in device-independent units), and keeps all of it on its screen.</summary>
+    public void FitHeight(double contentDip)
+    {
+        if (_closed) return;
+        var now = Bounds;
+        var work = Monitors.WorkArea(Monitors.At(new PointI(now.X + 40, now.Y + 10)));
+        // The top line of what counts as inside the window is its border.
+        uint line = 0;
+        PInvoke.DwmGetWindowAttribute(Handle, global::Windows.Win32.Graphics.Dwm.DWMWINDOWATTRIBUTE.DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, &line, sizeof(uint));
+        int frame = AppWindow.Size.Height - AppWindow.ClientSize.Height + (int)line;
+        int height = Math.Min((int)Math.Ceiling((TitleBarHeight + contentDip) * ScaleAt(now.X + 40, now.Y + 10)) + frame, work.Height);
+        if (height == now.Height) return;
+        int y = Math.Clamp(now.Y, work.Top, work.Bottom - height);
+        AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32(now.X, y, now.Width, height));
     }
 
     private static float ScaleAt(int x, int y) => Monitors.At(new PointI(x, y)).Scale;

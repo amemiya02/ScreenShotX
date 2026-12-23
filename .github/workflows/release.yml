@@ -162,6 +162,10 @@ jobs:
         shell: pwsh
         run: dotnet test windows/tests/ScreenShotX.Core.Tests -c Release
 
+      - name: Run Windows App tests
+        shell: pwsh
+        run: dotnet test windows/tests/ScreenShotX.App.Tests -c Release
+
       - name: Build NativeAOT package zip
         shell: pwsh
         run: |

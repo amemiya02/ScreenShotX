@@ -34,7 +34,7 @@ What has not been done and will not be done: loading the reference product's exe
 | [spec/06-nonfunctional.md](spec/06-nonfunctional.md) | Performance targets, multiple displays and DPI, permissions, data storage |
 | [platform/macos.md](platform/macos.md) | macOS tech stack, toolchain and milestones |
 | [platform/macos-manual-test.md](platform/macos-manual-test.md) | Hands-on test pass for the macOS app |
-| [platform/windows.md](platform/windows.md) | Windows tech stack, state and milestones |
+| [platform/windows.md](platform/windows.md) | Windows tech stack, state and open items |
 
 Working rules and the split between the two development lines are in `AGENTS.md` at the repository root.
 

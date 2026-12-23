@@ -4,12 +4,22 @@ using Windows.Win32.UI.Controls;
 namespace ScreenShotX.App;
 
 /// <summary>Message boxes, and opening things in the user's own programs.</summary>
-internal static class Dialogs
+internal static partial class Dialogs
 {
-    /// <summary>Set by the self-test: nothing is shown or opened, it is only recorded in <see cref="Shown"/>.</summary>
-    public static bool Silent { get; set; }
+#if !SELFTEST
+    /// <summary>Only the self-test keeps dialogs from showing (Dialogs.SelfTest.cs).</summary>
+    public static bool Silent => false;
+#endif
 
-    public static List<string> Shown { get; } = new();
+    /// <summary>True when this must not be shown or opened now; it is noted instead.</summary>
+    public static bool Skipped(string what)
+    {
+        if (Silent) Note(what);
+        return Silent;
+    }
+
+    static partial void Note(string what);
+    static partial void AnswerFor(string[] buttons, ref int choice);
 
     public static void Info(HWND owner, string title, string text) => Show(owner, title, text, MESSAGEBOX_STYLE.MB_ICONINFORMATION);
 
@@ -21,18 +31,11 @@ internal static class Dialogs
 
     private static MESSAGEBOX_RESULT Show(HWND owner, string title, string text, MESSAGEBOX_STYLE style)
     {
-        if (Silent)
-        {
-            Shown.Add(text);
-            return MESSAGEBOX_RESULT.IDNO;
-        }
+        if (Skipped(text)) return MESSAGEBOX_RESULT.IDNO;
         // Without a visible owner the box would open behind whatever the user is working in.
         if (owner.IsNull) style |= MESSAGEBOX_STYLE.MB_TOPMOST | MESSAGEBOX_STYLE.MB_SETFOREGROUND;
         return PInvoke.MessageBox(owner, text, title, style);
     }
-
-    /// <summary>Set by the self-test: which button a question shown while <see cref="Silent"/> gets, by its text; null means none.</summary>
-    public static string? SilentChoice { get; set; }
 
     /// <summary>
     /// A question with buttons that say what they do. Returns the index of the button pressed, or
@@ -40,10 +43,11 @@ internal static class Dialogs
     /// </summary>
     public static unsafe int Choose(string title, string heading, string text, params string[] buttons)
     {
-        if (Silent)
+        if (Skipped($"{heading}\n{text}\n[{string.Join("|", buttons)}]"))
         {
-            Shown.Add($"{heading}\n{text}\n[{string.Join("|", buttons)}]");
-            return SilentChoice is null ? -1 : Array.IndexOf(buttons, SilentChoice);
+            int choice = -1;
+            AnswerFor(buttons, ref choice);
+            return choice;
         }
 
         const int firstId = 100;
@@ -98,11 +102,7 @@ internal static class Dialogs
     /// <summary>Opens a web page, a file or a folder with the program the user has chosen for it.</summary>
     public static void Open(string target)
     {
-        if (Silent)
-        {
-            Shown.Add("open " + target);
-            return;
-        }
+        if (Skipped("open " + target)) return;
         try
         {
             Process.Start(new ProcessStartInfo(target) { UseShellExecute = true })?.Dispose();
@@ -117,14 +117,10 @@ internal static class Dialogs
     /// <summary>Opens the folder a file is in, with the file selected.</summary>
     public static void Reveal(string file)
     {
-        if (Silent)
-        {
-            Shown.Add("reveal " + file);
-            return;
-        }
+        if (Skipped("reveal " + file)) return;
         try
         {
-            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{file}\"") { UseShellExecute = false })?.Dispose();
+            Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), $"/select,\"{file}\"") { UseShellExecute = false })?.Dispose();
         }
         catch (Exception ex)
         {

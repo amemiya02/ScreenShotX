@@ -1,0 +1,18 @@
+<Project>
+
+  <!-- What holds for every project here. A warning stops the build, on the machine it is written on and in CI. -->
+  <PropertyGroup>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest-minimum</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <!-- The markup compiler of WinUI says this about every project whose XAML names a type of its own. -->
+    <MSBuildWarningsNotAsErrors>$(MSBuildWarningsNotAsErrors);WMC1509</MSBuildWarningsNotAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup Condition="$(MSBuildProjectDirectory.Contains('src'))">
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="4.14.0" PrivateAssets="all" />
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.txt" />
+  </ItemGroup>
+
+</Project>

@@ -1,168 +1,141 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using ScreenShotX.App.Fluent;
+
 namespace ScreenShotX.App;
 
 /// <summary>
-/// The custom capture dialog (spec 01 §1.1, 04 §4.7): a region, a delay and "copy at once",
-/// typed in before the capture starts. Positions and sizes are physical pixels.
+/// The custom capture window (spec 01 §1.1, 04 §4.7): what to capture, when, and whether to copy
+/// it at once. Only the numbers the chosen region needs are shown. In physical pixels.
 /// </summary>
-internal sealed unsafe class CustomCaptureWindow : FormWindow
+internal sealed partial class CustomCaptureWindow
 {
-    private const string ClassName = "ScreenShotX.CustomCapture";
-    private const int IdRegion = 100;
-
-    private static string[] RegionNames =>
+    // Choosing on the screen after a delay comes first: the way to capture what a key press would close.
+    private static readonly CaptureRegion[] Regions =
     [
-        Strings.CustomRegionArea, Strings.CustomRegionSize, Strings.CustomRegionScreen, Strings.CustomRegionFull,
-        Strings.CustomRegionWindow, Strings.CustomRegionLast, Strings.CustomRegionInteractive,
+        CaptureRegion.Interactive, CaptureRegion.Screen, CaptureRegion.Full, CaptureRegion.Window, CaptureRegion.Last, CaptureRegion.Size, CaptureRegion.Area,
     ];
 
-    // What the dialog showed last time, for as long as the app runs.
-    private static CaptureRegion _lastRegion = CaptureRegion.Area;
-    private static string _lastDelay = "0";
+    // What the window showed last time, for as long as the app runs.
+    private static CaptureRegion _lastRegion = CaptureRegion.Interactive;
+    private static double _lastDelay = 3;
     private static bool _lastCopy;
 
-    private readonly Action<CaptureCommand> _start;
+    private readonly FluentForm _form;
     private readonly HWND _previous;
-    private readonly HWND _region, _x, _y, _width, _height, _delay, _copy;
+    private readonly ComboBox _region = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly NumberBox _x, _y, _width, _height, _delay;
+    private readonly CheckBox _copy = new() { Content = Strings.CustomCopy, IsChecked = _lastCopy };
+    private readonly Grid _position, _size;
+    private readonly TextBlock _problem;
+    private CaptureCommand? _command;
 
     private CustomCaptureWindow(RectI region, Action<CaptureCommand> start)
     {
-        _start = start;
         // The window the user was working in: it gets the focus back, so that "active window"
-        // means that one and the dialog is not in the picture.
+        // means that one and this window is not in the picture.
         _previous = PInvoke.GetForegroundWindow();
+        XamlHost.Ensure();
 
-        CreateForm(ClassName, () => Strings.CustomTitle, 400, 262);
-        Label(() => Strings.CustomRegion, 16, 20, 90, 20);
-        _region = Combo(RegionNames, 110, 16, 274, IdRegion);
-        Label(() => Strings.CustomX, 16, 56, 90, 20);
-        _x = Edit(110, 52, 90, 0);
-        Label(() => Strings.CustomY, 220, 56, 60, 20);
-        _y = Edit(294, 52, 90, 0);
-        Label(() => Strings.CustomWidth, 16, 88, 90, 20);
-        _width = Edit(110, 84, 90, 0);
-        Label(() => Strings.CustomHeight, 220, 88, 60, 20);
-        _height = Edit(294, 84, 90, 0);
-        Label(() => Strings.CustomDelay, 16, 120, 90, 20);
-        _delay = Edit(110, 116, 90, 0);
-        _copy = CheckBox(() => Strings.CustomCopy, 16, 148, 368, 0);
-        Label(() => Strings.CustomUnits, 16, 180, 368, 36);
-        Button(() => Strings.CustomStart, 192, 222, 92, IdOk, isDefault: true);
-        Button(() => Strings.SettingsCancel, 292, 222, 92, IdCancel);
+        const int Farthest = 100000;
+        // A width of nothing is not what was meant, but neither is one pixel.
+        (_x, _y) = (NumberField.Make(-Farthest, Farthest, corrects: false), NumberField.Make(-Farthest, Farthest, corrects: false));
+        (_width, _height) = (NumberField.Make(1, Farthest, corrects: false), NumberField.Make(1, Farthest, corrects: false));
+        _delay = NumberField.Make(0, 3600, NumberBoxSpinButtonPlacementMode.Inline, corrects: false);
+        (_x.Value, _y.Value, _width.Value, _height.Value, _delay.Value) = (region.X, region.Y, region.Width, region.Height, _lastDelay);
+        foreach (var kind in Regions) _region.Items.Add(Name(kind));
+        _position = Pair(FluentForm.Labelled(Strings.CustomX, _x), FluentForm.Labelled(Strings.CustomY, _y));
+        _size = Pair(FluentForm.Labelled(Strings.CustomWidth, _width), FluentForm.Labelled(Strings.CustomHeight, _height));
+        _problem = FluentWindow.Text("", "SsxProblemStyle");
+        _region.SelectionChanged += (_, _) => ShowFields();
+        _region.SelectedIndex = Array.IndexOf(Regions, _lastRegion);
 
-        SelectIndex(_region, Array.IndexOf(CustomCapture.Regions, _lastRegion));
-        SetText(_x, region.X.ToString());
-        SetText(_y, region.Y.ToString());
-        SetText(_width, region.Width.ToString());
-        SetText(_height, region.Height.ToString());
-        SetText(_delay, _lastDelay);
-        SetChecked(_copy, _lastCopy);
-        UpdateEnabled();
-        ShowForm();
-        PInvoke.SetFocus(_region);
+        var column = new StackPanel { Spacing = 12 };
+        foreach (var part in new FrameworkElement[]
+        {
+            FluentForm.Labelled(Strings.CustomRegion, _region), _position, _size, FluentForm.Labelled(Strings.CustomDelay, _delay), _copy, _problem,
+        }) column.Children.Add(part);
+
+        _form = new FluentForm(Strings.CustomTitle, 380, 250, column, Strings.CustomStart, Confirm, _ =>
+        {
+            Current = null;
+            if (!_previous.IsNull && PInvoke.IsWindow(_previous)) PInvoke.SetForegroundWindow(_previous);
+            // Once this window has gone from the screen.
+            if (_command is { } command) UiThread.Post(() => start(command));
+        });
+        _form.Show();
     }
 
     public static CustomCaptureWindow? Current { get; private set; }
 
-    /// <summary>Opens the dialog, or brings it to the front if it is already open.</summary>
+    public HWND Handle => _form.Handle;
+
+    /// <summary>Opens the window, or brings it to the front if it is already open.</summary>
     /// <param name="region">What the position and size fields start with.</param>
-    /// <param name="start">Called with the capture to make, after the dialog has gone.</param>
+    /// <param name="start">Called with the capture to make, after the window has gone.</param>
     public static void Open(RectI region, Action<CaptureCommand> start)
     {
-        if (Current is { } existing)
+        if (Current is { } existing) existing._form.BringToFront();
+        else XamlHost.Open(Strings.CustomTitle, () => Current = new CustomCaptureWindow(region, start));
+    }
+
+    public static void CloseIfOpen() => Current?._form.Close();
+
+    private static string Name(CaptureRegion kind) => kind switch
+    {
+        CaptureRegion.Area => Strings.CustomRegionArea,
+        CaptureRegion.Size => Strings.CustomRegionSize,
+        CaptureRegion.Screen => Strings.CustomRegionScreen,
+        CaptureRegion.Full => Strings.CustomRegionFull,
+        CaptureRegion.Window => Strings.CustomRegionWindow,
+        CaptureRegion.Last => Strings.CustomRegionLast,
+        _ => Strings.CustomRegionInteractive,
+    };
+
+    private static Grid Pair(FrameworkElement left, FrameworkElement right)
+    {
+        var grid = new Grid { ColumnSpacing = 12 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        Grid.SetColumn(right, 1);
+        grid.Children.Add(left);
+        grid.Children.Add(right);
+        return grid;
+    }
+
+    private CaptureRegion Region => Regions[Math.Max(0, _region.SelectedIndex)];
+
+    private void ShowFields()
+    {
+        _problem.Visibility = Visibility.Collapsed;
+        _position.Visibility = Region == CaptureRegion.Area ? Visibility.Visible : Visibility.Collapsed;
+        _size.Visibility = Region is CaptureRegion.Area or CaptureRegion.Size ? Visibility.Visible : Visibility.Collapsed;
+        // Choosing on the screen is the opposite of copying at once.
+        _copy.Visibility = Region == CaptureRegion.Interactive ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private bool Confirm()
+    {
+        var needed = new List<NumberBox> { _delay };
+        if (_position.Visibility == Visibility.Visible) needed.AddRange([_x, _y]);
+        if (_size.Visibility == Visibility.Visible) needed.AddRange([_width, _height]);
+        if (needed.Find(box => !(NumberField.Typed(box) >= box.Minimum && NumberField.Typed(box) <= box.Maximum)) is { } wrong)
         {
-            PInvoke.SetForegroundWindow(existing.Handle);
-            return;
+            _problem.Text = string.Format(Strings.CustomNumberProblem, wrong.Minimum, wrong.Maximum);
+            _problem.Visibility = Visibility.Visible;
+            wrong.Focus(FocusState.Programmatic);
+            return false;
         }
-        Current = new CustomCaptureWindow(region, start);
-    }
-
-    public static void CloseIfOpen() => Current?.Destroy();
-
-    private CaptureRegion Region
-    {
-        get
+        int Pixels(NumberBox box) => needed.Contains(box) ? (int)Math.Round(NumberField.Typed(box)!.Value) : 0;
+        bool copy = _copy.IsChecked == true;
+        _command = new CaptureCommand
         {
-            int index = SelectedIndex(_region);
-            return index >= 0 && index < CustomCapture.Regions.Length ? CustomCapture.Regions[index] : CaptureRegion.Area;
-        }
+            Region = Region,
+            Area = new RectI(Pixels(_x), Pixels(_y), Pixels(_width), Pixels(_height)),
+            DelaySeconds = NumberField.Typed(_delay)!.Value,
+            Outputs = copy && Region != CaptureRegion.Interactive ? CaptureOutputs.Clipboard : CaptureOutputs.None,
+        };
+        (_lastRegion, _lastDelay, _lastCopy) = (Region, _command.DelaySeconds, copy);
+        return true;
     }
-
-    private void UpdateEnabled()
-    {
-        var region = Region;
-        SetEnabled(_x, CustomCapture.NeedsPosition(region));
-        SetEnabled(_y, CustomCapture.NeedsPosition(region));
-        SetEnabled(_width, CustomCapture.NeedsSize(region));
-        SetEnabled(_height, CustomCapture.NeedsSize(region));
-        SetEnabled(_copy, region != CaptureRegion.Interactive);
-    }
-
-    protected override void OnCommand(int id, int code)
-    {
-        if (id == IdRegion && code == CbnSelChange) UpdateEnabled();
-        else if (id == IdOk && code == BnClicked) Confirm();
-    }
-
-    private void Confirm()
-    {
-        var command = CustomCapture.Build(Region, TextOf(_x), TextOf(_y), TextOf(_width), TextOf(_height), TextOf(_delay), IsChecked(_copy), out string? invalid);
-        if (command is null)
-        {
-            var (field, name) = invalid switch
-            {
-                "x" => (_x, Strings.CustomX),
-                "y" => (_y, Strings.CustomY),
-                "width" => (_width, Strings.CustomWidth),
-                "height" => (_height, Strings.CustomHeight),
-                _ => (_delay, Strings.CustomDelay),
-            };
-            Dialogs.Warn(Handle, Strings.CustomTitle, string.Format(Strings.CustomInvalid, name));
-            PInvoke.SetFocus(field);
-            return;
-        }
-        _lastRegion = command.Region;
-        _lastDelay = TextOf(_delay).Trim();
-        _lastCopy = IsChecked(_copy);
-        var start = _start;
-        Destroy();
-        start(command);
-    }
-
-    protected override void OnLanguageChanged()
-    {
-        base.OnLanguageChanged();
-        SetEntries(_region, RegionNames);
-    }
-
-    protected override void OnClosed()
-    {
-        if (ReferenceEquals(Current, this)) Current = null;
-        if (!_previous.IsNull && PInvoke.IsWindow(_previous)) PInvoke.SetForegroundWindow(_previous);
-    }
-
-    // ---- For the self-test ----
-
-    public void SelectRegion(CaptureRegion region)
-    {
-        SelectIndex(_region, Array.IndexOf(CustomCapture.Regions, region));
-        UpdateEnabled();
-    }
-
-    public void Fill(string x, string y, string width, string height, string delay, bool copy)
-    {
-        SetText(_x, x);
-        SetText(_y, y);
-        SetText(_width, width);
-        SetText(_height, height);
-        SetText(_delay, delay);
-        SetChecked(_copy, copy);
-    }
-
-    public (string X, string Y, string Width, string Height) Shown => (TextOf(_x), TextOf(_y), TextOf(_width), TextOf(_height));
-
-    public bool PositionEnabled => PInvoke.IsWindowEnabled(_x) && PInvoke.IsWindowEnabled(_y);
-
-    public bool SizeEnabled => PInvoke.IsWindowEnabled(_width) && PInvoke.IsWindowEnabled(_height);
-
-    public void PressOk() => OnCommand(IdOk, BnClicked);
 }

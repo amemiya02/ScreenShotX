@@ -31,7 +31,6 @@ internal sealed unsafe partial class OverlayWindow
     /// <summary>A blurred copy of the frozen frame under one floating surface, made when the surface moves.</summary>
     private struct Backdrop
     {
-        public ID2D1Bitmap* Bitmap;
         public ID2D1BitmapBrush* Brush;
         public RectI Area;
         public Frame? From;
@@ -176,50 +175,34 @@ internal sealed unsafe partial class OverlayWindow
             soft[j * cols + i] = 0xFF000000 | ((r / w) << 16) | ((g / w) << 8) | (bl / w);
         }
 
-        var props = new D2D1_BITMAP_PROPERTIES { pixelFormat = OpaqueBgra, dpiX = 96, dpiY = 96 };
+        var props = Graphics.OpaqueBitmap;
+        // Block i is drawn centred on the middle of the screen area it was averaged from.
+        var place = Graphics.Transform(block, area.Left - Bounds.Left - block, area.Top - Bounds.Top - block);
         ID2D1Bitmap* bitmap = null;
+        ID2D1BitmapBrush* brush;
         try
         {
             fixed (uint* data = soft)
                 _target->CreateBitmap(new D2D_SIZE_U { width = (uint)cols, height = (uint)rows }, data, (uint)cols * 4, in props, &bitmap);
+            brush = Graphics.BitmapBrush((ID2D1RenderTarget*)_target, bitmap, place, smooth: true);
         }
         catch (Exception ex)
         {
             Log.Warn($"The toolbar's backdrop could not be made: {ex.Message}");
             return false;
         }
-
-        // Block i is drawn centred on the middle of the screen area it was averaged from.
-        var transform = new D2D_MATRIX_3X2_F();
-        transform.Anonymous.Anonymous1.m11 = block;
-        transform.Anonymous.Anonymous1.m22 = block;
-        transform.Anonymous.Anonymous1.dx = area.Left - Bounds.Left - block;
-        transform.Anonymous.Anonymous1.dy = area.Top - Bounds.Top - block;
-        var bitmapProps = new D2D1_BITMAP_BRUSH_PROPERTIES
+        finally
         {
-            extendModeX = D2D1_EXTEND_MODE.D2D1_EXTEND_MODE_CLAMP,
-            extendModeY = D2D1_EXTEND_MODE.D2D1_EXTEND_MODE_CLAMP,
-            interpolationMode = D2D1_BITMAP_INTERPOLATION_MODE.D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-        };
-        var brushProps = new D2D1_BRUSH_PROPERTIES { opacity = 1f, transform = transform };
-        ID2D1BitmapBrush* brush = null;
-        try
-        {
-            _target->CreateBitmapBrush(bitmap, &bitmapProps, &brushProps, &brush);
+            // The brush keeps it.
+            if (bitmap is not null) bitmap->Release();
         }
-        catch (Exception)
-        {
-            bitmap->Release();
-            return false;
-        }
-        b = new Backdrop { Bitmap = bitmap, Brush = brush, Area = area, From = frame, Block = block };
+        b = new Backdrop { Brush = brush, Area = area, From = frame, Block = block };
         return true;
     }
 
     private static void ReleaseBackdrop(ref Backdrop b)
     {
         if (b.Brush is not null) b.Brush->Release();
-        if (b.Bitmap is not null) b.Bitmap->Release();
         b = default;
     }
 
@@ -292,28 +275,9 @@ internal sealed unsafe partial class OverlayWindow
         DrawLayout(layout, MathF.Round(cx - w / 2), MathF.Round(cy - h / 2), ink);
         if (degrees != 0)
         {
-            var identity = Identity;
+            var identity = Graphics.Identity;
             _target->SetTransform(&identity);
         }
-    }
-
-    private static D2D_MATRIX_3X2_F Identity
-    {
-        get
-        {
-            var m = new D2D_MATRIX_3X2_F();
-            m.Anonymous.Anonymous1.m11 = 1;
-            m.Anonymous.Anonymous1.m22 = 1;
-            return m;
-        }
-    }
-
-    private static D2D_MATRIX_3X2_F Translation(float dx, float dy)
-    {
-        var m = Identity;
-        m.Anonymous.Anonymous1.dx = dx;
-        m.Anonymous.Anonymous1.dy = dy;
-        return m;
     }
 
     private static D2D_MATRIX_3X2_F Rotation(float degrees, float cx, float cy)
@@ -333,22 +297,7 @@ internal sealed unsafe partial class OverlayWindow
     {
         get
         {
-            if (_dash is null)
-            {
-                var props = new D2D1_STROKE_STYLE_PROPERTIES
-                {
-                    startCap = D2D1_CAP_STYLE.D2D1_CAP_STYLE_FLAT,
-                    endCap = D2D1_CAP_STYLE.D2D1_CAP_STYLE_FLAT,
-                    dashCap = D2D1_CAP_STYLE.D2D1_CAP_STYLE_FLAT,
-                    lineJoin = D2D1_LINE_JOIN.D2D1_LINE_JOIN_MITER,
-                    miterLimit = 10,
-                    dashStyle = D2D1_DASH_STYLE.D2D1_DASH_STYLE_CUSTOM,
-                };
-                float* dashes = stackalloc float[] { 2f, 1.5f };
-                ID2D1StrokeStyle* created;
-                Graphics.D2D->CreateStrokeStyle(&props, dashes, 2, &created);
-                _dash = created;
-            }
+            if (_dash is null) _dash = Graphics.StrokeStyle(D2D1_CAP_STYLE.D2D1_CAP_STYLE_FLAT, D2D1_LINE_JOIN.D2D1_LINE_JOIN_MITER, 2f, 1.5f);
             return _dash;
         }
     }
@@ -377,7 +326,7 @@ internal sealed unsafe partial class OverlayWindow
             contentBounds = Graphics.Rect(float.NegativeInfinity, float.NegativeInfinity, float.PositiveInfinity, float.PositiveInfinity),
             geometricMask = mask,
             maskAntialiasMode = D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform = Translation(dx, dy),
+            maskTransform = Graphics.Translation(dx, dy),
             opacity = opacity,
             opacityBrush = null,
             layerOptions = D2D1_LAYER_OPTIONS.D2D1_LAYER_OPTIONS_NONE,
@@ -435,10 +384,7 @@ internal sealed unsafe partial class OverlayWindow
 
     private void ReleaseChrome()
     {
-        _evictTexts = false;
         ReleaseTexts();
-        ReleaseBackdrop(ref _toolbarBackdrop);
-        ReleaseBackdrop(ref _tipsBackdrop);
         if (_layer is not null) _layer->Release();
         _layer = null;
         if (_magnifierMask is not null) _magnifierMask->Release();
@@ -449,8 +395,13 @@ internal sealed unsafe partial class OverlayWindow
 
     private void ReleaseTexts()
     {
+        _evictTexts = false;
         foreach (nint layout in _texts.Values) ((IDWriteTextLayout*)layout)->Release();
         _texts.Clear();
+        if (_sizeText is not null) _sizeText->Release();
+        _sizeText = null;
+        if (_colourText is not null) _colourText->Release();
+        _colourText = null;
     }
 
     /// <summary>
@@ -462,10 +413,6 @@ internal sealed unsafe partial class OverlayWindow
     {
         ReleaseTexts();
         _tooltipParts = ("", "", null);
-        if (_sizeText is not null) _sizeText->Release();
-        _sizeText = null;
-        if (_colourText is not null) _colourText->Release();
-        _colourText = null;
         Invalidate();
     }
 }

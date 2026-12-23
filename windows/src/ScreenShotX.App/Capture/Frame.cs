@@ -57,6 +57,9 @@ internal sealed unsafe class Frame : IDisposable
         return new Frame(dc, bitmap, old, (byte*)bits, bounds);
     }
 
+    /// <summary>All pixels, row after row.</summary>
+    public ReadOnlySpan<byte> Span => new(Pixels, checked(Stride * Height));
+
     /// <summary>Pointer to the pixel at rect's top-left corner. rect is in virtual screen coordinates and must lie within the frame.</summary>
     public byte* PixelsAt(RectI rect) =>
         Pixels + (long)(rect.Top - Bounds.Top) * Stride + (long)(rect.Left - Bounds.Left) * 4;
@@ -68,17 +71,11 @@ internal sealed unsafe class Frame : IDisposable
     public byte[] CopyOpaque(RectI rect)
     {
         rect = rect.Intersect(Bounds);
-        var result = new byte[(long)rect.Width * rect.Height * 4];
-        fixed (byte* dst = result)
+        var result = GC.AllocateUninitializedArray<byte>(rect.Width * rect.Height * 4);
+        fixed (byte* target = result)
         {
-            int rowBytes = rect.Width * 4;
-            byte* src = PixelsAt(rect);
-            for (int y = 0; y < rect.Height; y++)
-            {
-                uint* s = (uint*)(src + (long)y * Stride);
-                uint* d = (uint*)(dst + (long)y * rowBytes);
-                for (int x = 0; x < rect.Width; x++) d[x] = s[x] | 0xFF000000;
-            }
+            uint* from = (uint*)PixelsAt(rect), to = (uint*)target;
+            for (int y = 0; y < rect.Height; y++) ImageOps.CopyOpaque(from + (long)y * Width, to + (long)y * rect.Width, rect.Width);
         }
         return result;
     }

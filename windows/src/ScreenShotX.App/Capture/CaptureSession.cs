@@ -17,9 +17,10 @@ internal sealed partial class CaptureSession
 
     private readonly List<OverlayWindow> _windows = new();
     private List<MonitorInfo> _monitors = new();
-    private OverlayWindow? _captureOwner;
     private OverlayWindow? _textOwner;
     private WindowFinder? _finder;
+    // The capture in progress: its selection, its annotations and the mouse.
+    private CaptureCanvas? _canvas;
     // What to do as soon as a selection exists, when the capture was started with an output (spec 04 §4.7).
     private CaptureOutputs _pendingOutputs;
     private IReadOnlyList<string> _pendingFiles = [];
@@ -27,22 +28,35 @@ internal sealed partial class CaptureSession
     private string? _windowTitle;
     // The pin being annotated, when the capture UI is used as a pin's editor (spec 02).
     private PinWindow? _editingPin;
+    /// <summary>What is annotated is a pin, not a capture (spec 02 §2.1).</summary>
+    public bool IsPinEditing => _editingPin is not null;
+
+    // The window a dialog of this capture belongs to, while one is open.
+    private HWND _dialogOwner;
+    private readonly WheelSteps _wheel = new();
+    // How often the key held down has repeated.
+    private int _repeats;
 
     public Frame? Frame { get; private set; }
-    public SelectionModel? Model { get; private set; }
+    public SelectionModel? Model => _canvas?.Model;
     public bool IsActive => Frame is not null;
 
     /// <summary>Annotation state of the capture in progress (spec 02).</summary>
-    public AnnotationEditor? Editor { get; private set; }
+    public AnnotationEditor? Editor => _canvas?.Editor;
 
     /// <summary>
     /// Where the toolbar is right now, or null while it is not shown. It appears once there is a
     /// selection and hides while the selection is being dragged.
     /// </summary>
-    public ToolbarLayout? ToolbarLayout =>
-        Editor is { } editor && !_toolbarHidden && Model is { Selection: { } s, Drag: DragKind.None }
-            ? editor.Layout(s, MonitorAt(new PointI(s.Right - 1, s.Bottom - 1)))
-            : null;
+    public ToolbarLayout? ToolbarLayout
+    {
+        get
+        {
+            if (_toolbarHidden || _canvas is not { Model: { Selection: { } s, Drag: DragKind.None } } canvas) return null;
+            var screen = MonitorAt(new PointI(s.Right - 1, s.Bottom - 1));
+            return canvas.Editor.Layout(s, screen.Bounds, screen.Scale);
+        }
+    }
 
     /// <summary>Scale factor of the primary monitor; sizes that must be the same everywhere in one image use it.</summary>
     public float PrimaryScale => Monitors.Primary(_monitors).Scale;
@@ -55,20 +69,28 @@ internal sealed partial class CaptureSession
     /// and while one is being drawn or resized (spec 01 §1.6).
     /// </summary>
     public bool MagnifierVisible =>
-        Model is { } m && !_whiteboard && (_altDown || (_editingPin is null && (m.Selection is null || m.Drag is DragKind.Create or DragKind.Resize)));
+        Model is { } m && !IsWhiteboard && (_altDown || (_editingPin is null && (m.Selection is null || m.Drag is DragKind.Create or DragKind.Resize)));
 
     /// <summary>Recent trigger-to-ready times in milliseconds, for the log and the self-test.</summary>
     public List<double> ReadyTimes { get; } = new();
 
     /// <summary>
     /// Creates the capture windows for the current monitor layout. Called once at startup and
-    /// again whenever a monitor is added, removed, or changes resolution or scale factor.
+    /// again whenever the system says that something about the monitors has changed. It says so
+    /// also when nothing has: then a capture in progress goes on.
     /// </summary>
     public void Prepare()
     {
-        if (IsBusy) Cancel("monitor configuration changed");
         var monitors = Monitors.Enumerate();
-        if (monitors.SequenceEqual(_monitors) && _windows.Count == monitors.Count) return;
+        // A capture goes on as long as its picture fits the screens; anything else can wait until it is over.
+        if (_windows.Count == monitors.Count && (IsBusy ? SameScreens(monitors, _monitors) : monitors.SequenceEqual(_monitors))) return;
+        if (IsBusy)
+        {
+            OfferUnfinished();
+            Cancel("monitor configuration changed");
+        }
+        // A dialog must not lose the window it belongs to; Ask comes back here when it has closed.
+        if (!_dialogOwner.IsNull) return;
 
         foreach (var w in _windows) w.Dispose();
         _windows.Clear();
@@ -79,17 +101,32 @@ internal sealed partial class CaptureSession
             $"{m.Bounds.Width}×{m.Bounds.Height} @({m.Bounds.X},{m.Bounds.Y}) {m.Scale * 100:0}%{(m.IsPrimary ? " primary" : "")}")));
     }
 
-    /// <summary>Starts a capture. triggerTimestamp is the Stopwatch timestamp taken when the trigger (hotkey message etc.) arrived.</summary>
-    /// <param name="command">Preset region and outputs, when started from a command that carries them.</param>
-    public bool Start(long triggerTimestamp, CaptureCommand? command = null)
-    {
-        if (IsBusy) return false;
-        // Taken before our own windows can take the focus.
-        _windowTitle = WindowFinder.ForegroundTitle();
-        Regions.Capacity = AppSettings.Current.MaxHistoryAreas;
-        if (command is { IsSilent: true }) return CaptureSilently(command);
-        if (command is { Scroll: true, Region: not CaptureRegion.Interactive }) return ScrollPreset(command);
+    /// <summary>Whether two lists hold the same screens: the system may name them anew, or in another order.</summary>
+    internal static bool SameScreens(IReadOnlyList<MonitorInfo> a, IReadOnlyList<MonitorInfo> b) =>
+        a.Count == b.Count && a.All(m => b.Any(o => (o.Bounds, o.Scale, o.IsPrimary) == (m.Bounds, m.Scale, m.IsPrimary)));
 
+    /// <summary>The capture has to end because its picture no longer fits the screens: what was drawn on it can still be saved.</summary>
+    private void OfferUnfinished()
+    {
+        if (Frame is not { } frame || _canvas is not { Model.Selection: { } s } canvas) return;
+        try
+        {
+            CommitText();
+            canvas.Editor.FinishPending();
+            if (!canvas.Editor.HasContent) return;
+            byte[] pixels = CapturePicture.Compose(frame, s, canvas.Editor.Document.Items);
+            Feedback.Notifier?.Invoke(Strings.ScreensChangedTitle, Strings.ScreensChanged, true, () => ImageOutput.SaveElsewhere(pixels, s.Width, s.Height));
+        }
+        catch (Exception ex)
+        {
+            Log.Error("An unfinished capture could not be offered", ex);
+        }
+    }
+
+    /// <summary>Before anything that needs the screens: false when there are none, or when something is in progress.</summary>
+    private bool GetReady()
+    {
+        if (IsBusy || !_dialogOwner.IsNull) return false;
         // The change notification may not have arrived yet; check again so windows match monitors.
         Prepare();
         if (_monitors.Count == 0)
@@ -97,49 +134,94 @@ internal sealed partial class CaptureSession
             Log.Warn("No monitor available, cannot capture");
             return false;
         }
-
-        var bounds = Monitors.VirtualBounds(_monitors);
         PInvoke.GetCursorPos(out var pt);
         Cursor = new PointI(pt.X, pt.Y);
+        return true;
+    }
+
+    /// <summary>Starts a capture. triggerTimestamp is the Stopwatch timestamp taken when the trigger (hotkey message etc.) arrived.</summary>
+    /// <param name="command">Preset region and outputs, when started from a command that carries them.</param>
+    public bool Start(long triggerTimestamp, CaptureCommand? command = null)
+    {
+        if (IsBusy || !_dialogOwner.IsNull) return false;
+        // Taken before our own windows can take the focus.
+        _windowTitle = WindowFinder.ForegroundTitle();
+        Regions.Capacity = AppSettings.Current.MaxHistoryAreas;
+        if (command is { IsSilent: true }) return CaptureSilently(command);
+        if (command is { Scroll: true, Region: not CaptureRegion.Interactive }) return ScrollPreset(command);
+
+        if (!GetReady()) return false;
+        var bounds = Monitors.VirtualBounds(_monitors);
         RectI? preset = null;
         if (command is { Region: not CaptureRegion.Interactive } && (preset = PresetRegion(command, bounds)) is null) return false;
 
         long t0 = Stopwatch.GetTimestamp();
+        if (GrabScreen(bounds) is not { } frame) return false;
+        // The pointer layer starts shown when the settings say so (spec 01 §1.7).
+        if (AppSettings.Current.CaptureCursor) SwapPointer(frame);
+        long t1 = Stopwatch.GetTimestamp();
+
+        var canvas = NewCanvas(bounds);
+        if (preset is { } region) canvas.Model.Select(region);
+        Regions.Rewind();
+        // Tab switches between the two during the capture; the setting says which it starts with (spec 01 §1.5).
+        _elementMode = AppSettings.Current.DetectElements;
+        CrossLines = AppSettings.Current.CrossLinesOnStart;
+        _pendingOutputs = command?.Outputs ?? CaptureOutputs.None;
+        _pendingFiles = command?.Files ?? [];
+        _scrollPending = command is { Scroll: true };
+        if (!Open(frame, canvas)) return false;
+
+        long t2 = Stopwatch.GetTimestamp();
+        double ready = Stopwatch.GetElapsedTime(triggerTimestamp, t2).TotalMilliseconds;
+        if (ReadyTimes.Count >= 1000) ReadyTimes.RemoveAt(0);
+        ReadyTimes.Add(ready);
+        Log.Info($"Capture UI ready {ready:0.0} ms (grab {Stopwatch.GetElapsedTime(t0, t1).TotalMilliseconds:0.0}, " +
+                 $"show {Stopwatch.GetElapsedTime(t1, t2).TotalMilliseconds:0.0}, {bounds.Width}×{bounds.Height}, {_monitors.Count} screens, {_finder?.Count} windows)");
+        return true;
+    }
+
+    /// <summary>Freezes the screen, with the pointer and the list of windows as they are at that moment. Null when it fails.</summary>
+    private Frame? GrabScreen(RectI bounds)
+    {
+        Frame? frame = null;
         try
         {
-            // Windows are listed before our own UI appears and covers them.
+            // The picture first: listing the windows takes time, in which the screen goes on changing.
+            frame = ScreenGrabber.Grab(bounds);
+            GrabPointer();
             _finder = WindowFinder.Snapshot();
             _finder.Exclude(AppSettings.Current.DetectExcludeProcesses);
-            Frame = ScreenGrabber.Grab(bounds);
-            GrabPointer();
-            // The pointer layer starts shown when the settings say so (spec 01 §1.7).
-            if (AppSettings.Current.CaptureCursor) SwapPointer(Frame);
+            return frame;
         }
         catch (Exception ex)
         {
             Log.Error("Screen grab failed", ex);
-            Frame?.Dispose();
-            Frame = null;
-            ReleasePointer();
-            return false;
+            frame?.Dispose();
+            return null;
         }
-        long t1 = Stopwatch.GetTimestamp();
+    }
 
-        Model = new SelectionModel(bounds);
-        Editor = NewEditor();
-        Regions.Rewind();
-        // Tab switches between the two during the capture; the setting says which it starts with (spec 01 §1.5).
-        _elementMode = AppSettings.Current.DetectElements;
-        CrossLines = AppSettings.Current.CrossLinesOnStart && !AppSettings.Current.CrossLinesDisabled;
+    private CaptureCanvas NewCanvas(RectI bounds, bool fixedRegion = false, bool whiteboard = false)
+    {
+        var gesture = new PointerGesture(HoldMouse);
+        return new CaptureCanvas(new SelectionModel(bounds), gesture) { Editor = NewEditor(gesture), FixedRegion = fixedRegion, Whiteboard = whiteboard };
+    }
+
+    private AnnotationEditor NewEditor(PointerGesture gesture) =>
+        new(gesture, SavedStyles.Current) { ScaleAt = p => MonitorAt(p).Scale, MeasureText = AnnotationRenderer.MeasureText };
+
+    /// <summary>Puts the capture screen up. The frame belongs to it from here on.</summary>
+    private bool Open(Frame frame, CaptureCanvas canvas)
+    {
+        Frame = frame;
+        _canvas = canvas;
         UpdateHover();
-        _pendingOutputs = command?.Outputs ?? CaptureOutputs.None;
-        _pendingFiles = command?.Files ?? [];
-        _scrollPending = command is { Scroll: true };
-        if (preset is { } region) Model.Select(region);
-
         try
         {
-            foreach (var w in _windows) w.Show(Frame);
+            // A whiteboard on one screen leaves the others as they are.
+            foreach (var w in _windows)
+                if (w.Monitor.Bounds.Intersect(frame.Bounds) == w.Monitor.Bounds) w.Show(frame);
         }
         catch (Exception ex)
         {
@@ -147,21 +229,15 @@ internal sealed partial class CaptureSession
             Finish();
             return false;
         }
-
-        if (AppSettings.Current.BlockWinKey) WinKeyHook.Install();
-
-        // Keyboard focus goes to the window on the monitor the pointer is on.
-        var target = _windows.FirstOrDefault(w => w.Monitor.Bounds.Contains(Cursor)) ?? _windows[0];
-        if (!PInvoke.SetForegroundWindow(target.Handle))
-            Log.Warn("Capture window could not get foreground focus, keyboard input may not work");
-
-        long t2 = Stopwatch.GetTimestamp();
-        double ready = Stopwatch.GetElapsedTime(triggerTimestamp, t2).TotalMilliseconds;
-        if (ReadyTimes.Count >= 1000) ReadyTimes.RemoveAt(0);
-        ReadyTimes.Add(ready);
-        Log.Info($"Capture UI ready {ready:0.0} ms (grab {Stopwatch.GetElapsedTime(t0, t1).TotalMilliseconds:0.0}, " +
-                 $"show {Stopwatch.GetElapsedTime(t1, t2).TotalMilliseconds:0.0}, {bounds.Width}×{bounds.Height}, {_monitors.Count} screens, {_finder.Count} windows)");
+        TakeFocus();
         return true;
+    }
+
+    /// <summary>Keyboard focus goes to the window on the monitor the pointer is on.</summary>
+    private void TakeFocus()
+    {
+        if (!PInvoke.SetForegroundWindow(WindowAt(Cursor).Handle))
+            Log.Warn("Capture window could not get foreground focus, keyboard input may not work");
     }
 
     /// <summary>
@@ -171,12 +247,8 @@ internal sealed partial class CaptureSession
     /// </summary>
     public bool StartForPin(PinWindow pin)
     {
-        if (IsBusy) return false;
-        Prepare();
-        if (_monitors.Count == 0) return false;
+        if (!GetReady()) return false;
         var bounds = Monitors.VirtualBounds(_monitors);
-        PInvoke.GetCursorPos(out var pt);
-        Cursor = new PointI(pt.X, pt.Y);
 
         // Edit where the pin is; if part of it is off screen, in the middle of the pointer's screen.
         var (width, height) = pin.ImagePixels;
@@ -198,35 +270,16 @@ internal sealed partial class CaptureSession
         PInvoke.ShowWindow(pin.Handle, SHOW_WINDOW_CMD.SW_HIDE);
         PInvoke.DwmFlush();
         PInvoke.DwmFlush();
-        try
+        if (GrabScreen(bounds) is not { } frame)
         {
-            Frame = ScreenGrabber.Grab(bounds);
-            Frame.Draw(pin.Pixels, area);
-        }
-        catch (Exception ex)
-        {
-            Log.Error("Screen grab failed", ex);
-            Frame?.Dispose();
-            Frame = null;
             PInvoke.ShowWindow(pin.Handle, SHOW_WINDOW_CMD.SW_SHOWNA);
             return false;
         }
-
+        frame.Draw(pin.Pixels, area);
         _editingPin = pin;
-        Model = new SelectionModel(bounds);
-        Model.Select(area);
-        Editor = NewEditor();
-        try
-        {
-            foreach (var w in _windows) w.Show(Frame);
-        }
-        catch (Exception ex)
-        {
-            Log.Error("Showing the capture UI failed", ex);
-            Finish();
-            return false;
-        }
-        PInvoke.SetForegroundWindow(WindowAt(new PointI(area.X, area.Y)).Handle);
+        var canvas = NewCanvas(bounds, fixedRegion: true);
+        canvas.Model.Select(area);
+        if (!Open(frame, canvas)) return false;
         Log.Info($"Annotating a pin {width}×{height}");
         return true;
     }
@@ -234,11 +287,7 @@ internal sealed partial class CaptureSession
     /// <summary>A preset region with an output: no user interface at all (spec 04 §4.7).</summary>
     private bool CaptureSilently(CaptureCommand command)
     {
-        Prepare();
-        if (_monitors.Count == 0) return false;
-        PInvoke.GetCursorPos(out var pt);
-        Cursor = new PointI(pt.X, pt.Y);
-        if (PresetRegion(command, Monitors.VirtualBounds(_monitors)) is not { } region) return false;
+        if (!GetReady() || PresetRegion(command, Monitors.VirtualBounds(_monitors)) is not { } region) return false;
 
         byte[] pixels;
         try
@@ -297,19 +346,34 @@ internal sealed partial class CaptureSession
         }
         if (outputs.HasFlag(CaptureOutputs.QuickSave))
             ImageOutput.QuickSave(pixels, area.Width, area.Height, _windowTitle);
-        if (outputs.HasFlag(CaptureOutputs.Clipboard)) CopyImage(pixels, area.Width, area.Height);
+        void SaveElsewhere() => ImageOutput.SaveElsewhere(pixels, area.Width, area.Height);
+        if (outputs.HasFlag(CaptureOutputs.Clipboard) && !CopyImage(pixels, area.Width, area.Height)) Feedback.NotCopied(SaveElsewhere);
         // After the picture: the text takes the clipboard over when both are asked for.
-        if (outputs.HasFlag(CaptureOutputs.Ocr)) Recognize(pixels, area.Width, area.Height);
+        if (outputs.HasFlag(CaptureOutputs.Ocr)) TextCopier.Start(pixels, area.Width, area.Height);
         if (outputs.HasFlag(CaptureOutputs.Pin))
         {
-            PinWindow.CreateFromCapture(pixels, area.Width, area.Height, new PointI(area.Left, area.Top), scale);
-            Log.Info($"Capture succeeded: pinned to screen {area.Width}×{area.Height} @({area.Left},{area.Top})");
+            try
+            {
+                Pin(pixels, area, scale);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("The capture could not be pinned", ex);
+                Feedback.Notifier?.Invoke(Strings.NotSavedTitle, Strings.ScrollNotDelivered, true, SaveElsewhere);
+            }
         }
+    }
+
+    private static PinWindow Pin(byte[] pixels, RectI area, float scale)
+    {
+        var pin = PinWindow.CreateFromCapture(pixels, area.Width, area.Height, new PointI(area.Left, area.Top), scale);
+        Log.Info($"Capture succeeded: pinned to screen {area.Width}×{area.Height} @({area.Left},{area.Top})");
+        return pin;
     }
 
     private bool CopyImage(byte[] pixels, int width, int height)
     {
-        bool ok = ClipboardImage.Set(_windows[0].Handle, pixels, width, height);
+        bool ok = Clipboard.SetImage(_windows[0].Handle, pixels, width, height);
         if (ok) Feedback.CaptureCopied();
         Log.Info(ok ? $"Capture succeeded: copied to clipboard {width}×{height}" : "Copy to clipboard failed: the clipboard is in use by another program");
         return ok;
@@ -322,14 +386,21 @@ internal sealed partial class CaptureSession
         else if (_pendingOutputs != CaptureOutputs.None) DeliverPending();
     }
 
-    /// <summary>Delivers the selection to the outputs the capture was started with.</summary>
+    /// <summary>
+    /// Delivers the selection to the outputs the capture was started with, once its windows are
+    /// out of the way of the dialogs. Each output says itself when it fails.
+    /// </summary>
     private void DeliverPending()
     {
-        if (Frame is null || Model?.Selection is not { } s) return;
-        float scale = MonitorAt(new PointI(s.Left, s.Top)).Scale;
-        var outputs = _pendingOutputs;
-        var files = _pendingFiles;
-        if (TakeSelection(out var pixels, out var sel)) Output(pixels, sel, scale, outputs, files);
+        var (outputs, files) = (_pendingOutputs, _pendingFiles);
+        byte[] picture = [];
+        RectI area = default;
+        if (Deliver((pixels, s) =>
+            {
+                (picture, area) = (pixels, s);
+                return true;
+            }))
+            Output(picture, area, MonitorAt(new PointI(area.Left, area.Top)).Scale, outputs, files);
     }
 
     /// <summary>Runs the action bound to Enter, a double click or a middle click (spec 05 §5.1).</summary>
@@ -386,84 +457,125 @@ internal sealed partial class CaptureSession
 
     // ---- Output ----
 
-    /// <summary>Copies the selection to the clipboard and ends the capture.</summary>
-    public void CopySelection()
+    /// <summary>
+    /// The one way a picture leaves the capture: it is drawn, handed over, and only then the
+    /// capture ends. When one of the two fails, the capture stays open with everything in it.
+    /// </summary>
+    /// <param name="send">Hands the picture over. False when it failed and the user has been told.</param>
+    internal bool Deliver(Func<byte[], RectI, bool> send)
     {
-        if (!TakeSelection(out var pixels, out var sel)) return;
-        bool ok = ClipboardImage.Set(_windows[0].Handle, pixels, sel.Width, sel.Height);
-        if (ok) Feedback.CaptureCopied();
-        Log.Info(ok ? $"Capture succeeded: copied to clipboard {sel.Width}×{sel.Height}" : "Copy to clipboard failed: the clipboard is in use by another program");
+        CommitText();
+        Editor?.FinishPending();
+        if (Frame is not { } frame || _canvas is not { Model.Selection: { } selection } canvas) return false;
+        var annotations = canvas.Editor.Document.Items;
+        byte[] pixels;
+        try
+        {
+            pixels = CapturePicture.Compose(frame, selection, annotations);
+            if (!send(pixels, selection)) return false;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("The picture could not be made or handed over", ex);
+            ShowMessage(Strings.NoticeNotDelivered, 3000);
+            return false;
+        }
+        // A pin being annotated and the whiteboard are not captures: no record, no remembered region.
+        bool isCapture = !canvas.FixedRegion;
+        // The record holds the picture without the annotations, and the annotations beside it
+        // (spec 02 §2.8), so a replay can change them. A replayed capture that is used again
+        // leaves a record of its own.
+        if (isCapture) SnipHistory.Record(frame, selection, annotations.Count > 0 ? AnnotationJson.Write(annotations, new PointF2(selection.Left, selection.Top)) : null);
+        Finish();
+        if (isCapture)
+        {
+            RememberRegion(selection);
+            ImageOutput.AutoSave(pixels, selection.Width, selection.Height, _windowTitle);
+        }
+        return true;
     }
 
-    /// <summary>Pins the selection at its original position on screen and ends the capture.</summary>
+    /// <summary>
+    /// Shows a dialog that belongs to this capture; its other windows take no part meanwhile.
+    /// Returns nothing when the user gave up, or when the capture ended while the dialog was open.
+    /// </summary>
+    internal T? Ask<T>(PointI at, Func<HWND, T?> dialog)
+    {
+        var canvas = _canvas;
+        var owner = WindowAt(at);
+        _dialogOwner = owner.Handle;
+        _inDialog = true;
+        void Block(bool on)
+        {
+            foreach (var w in _windows)
+                if (w != owner) PInvoke.EnableWindow(w.Handle, !on);
+        }
+        T? answer;
+        Block(true);
+        try
+        {
+            answer = dialog(owner.Handle);
+        }
+        finally
+        {
+            Block(false);
+            _dialogOwner = default;
+            _inDialog = false;
+        }
+        if (canvas is not null && ReferenceEquals(canvas, _canvas))
+        {
+            PInvoke.SetForegroundWindow(owner.Handle);
+            return answer;
+        }
+        // The screens may have changed as well.
+        Prepare();
+        return default;
+    }
+
+    /// <summary>Copies the selection to the clipboard and ends the capture.</summary>
+    public void CopySelection() => Deliver((pixels, s) => CopyImage(pixels, s.Width, s.Height) || NotCopied());
+
+    private bool NotCopied()
+    {
+        Feedback.NotCopied();
+        // The notification may be held back while a window covers the screen.
+        ShowMessage(Strings.NotCopied, 3000);
+        return false;
+    }
+
+    /// <summary>Copies a short text during the capture. False, after saying so, when that failed.</summary>
+    private bool CopyText(string text) => Clipboard.SetText(_windows[0].Handle, text) || NotCopied();
+
+    /// <summary>Pins the selection at its original position on screen and ends the capture. A pin being annotated gets its new picture.</summary>
     public PinWindow? PinSelection()
     {
-        if (Frame is null || Model?.Selection is not { } s) return null;
-        if (_editingPin is { } edited)
+        PinWindow? pin = _editingPin;
+        bool done = Deliver((pixels, s) =>
         {
-            // Finishing puts the pin back on screen; then it gets its new picture.
-            if (!TakeSelection(out var annotated, out var size)) return null;
-            edited.Transform(annotated, size.Width, size.Height);
-            Log.Info("Pin annotated");
-            return edited;
-        }
-        float scale = MonitorAt(new PointI(s.Left, s.Top)).Scale;
-        if (!TakeSelection(out var pixels, out var sel)) return null;
-
-        var pin = PinWindow.CreateFromCapture(pixels, sel.Width, sel.Height, new PointI(sel.Left, sel.Top), scale);
-        Log.Info($"Capture succeeded: pinned to screen {sel.Width}×{sel.Height} @({sel.Left},{sel.Top})");
-        return pin;
+            if (pin is null) pin = Pin(pixels, s, MonitorAt(new PointI(s.Left, s.Top)).Scale);
+            else pin.Transform(pixels, s.Width, s.Height);
+            return true;
+        });
+        return done ? pin : null;
     }
 
     /// <summary>Saves the selection straight into the quick-save folder and ends the capture.</summary>
-    public void QuickSaveSelection()
+    public void QuickSaveSelection() => Deliver((pixels, s) =>
     {
-        if (!TakeSelection(out var pixels, out var sel)) return;
-        ImageOutput.QuickSave(pixels, sel.Width, sel.Height, _windowTitle);
-    }
+        ImageOutput.QuickSave(pixels, s.Width, s.Height, _windowTitle);
+        return true;
+    });
 
     /// <summary>Asks where to save. Cancelling the dialog returns to the capture (spec 01 §1.12).</summary>
     public void SaveSelectionAs()
     {
-        if (Frame is null || Model?.Selection is not { } sel) return;
-        var owner = _windows.FirstOrDefault(w => w.Monitor.Bounds.Contains(new PointI(sel.Left, sel.Top))) ?? _windows[0];
-        string? path;
-        _inDialog = true;
-        try
-        {
-            path = ImageOutput.AskSavePath(owner.Handle, _windowTitle);
-        }
-        finally
-        {
-            _inDialog = false;
-        }
-        if (path is null || !TakeSelection(out var pixels, out sel)) return;
-        ImageOutput.Save(path, pixels, sel.Width, sel.Height);
-    }
-
-    private bool TakeSelection(out byte[] pixels, out RectI selection)
-    {
-        pixels = [];
-        selection = default;
-        CommitText();
-        Editor?.FinishPending();
-        if (Frame is null || Model?.Selection is not { } sel) return false;
-        pixels = Editor is { HasContent: true } editor ? editor.Compose(Frame, sel, PrimaryScale) : Frame.CopyOpaque(sel);
-        selection = sel;
-        // A pin being annotated and the whiteboard are not captures: no record, no remembered region.
-        bool isCapture = _editingPin is null && !_whiteboard;
-        // The record holds the picture without the annotations, and the annotations beside it
-        // (spec 02 §2.8), so a replay can change them. A replayed capture that is used again
-        // leaves a record of its own.
-        if (isCapture)
-            SnipHistory.Record(Frame, sel, Editor is { HasContent: true } drawn ? AnnotationJson.Write(drawn.Document.Items, new PointF2(sel.Left, sel.Top)) : null);
-        Finish();
-        if (isCapture)
-        {
-            RememberRegion(sel);
-            ImageOutput.AutoSave(pixels, sel.Width, sel.Height, _windowTitle);
-        }
-        return true;
+        if (Model?.Selection is not { } sel) return;
+        if (Ask(new PointI(sel.Left, sel.Top), owner => ImageOutput.AskSavePath(owner, _windowTitle)) is { } path)
+            Deliver((pixels, s) =>
+            {
+                ImageOutput.Save(path, pixels, s.Width, s.Height);
+                return true;
+            });
     }
 
     // ---- Input ----
@@ -472,193 +584,80 @@ internal sealed partial class CaptureSession
     public OverlayWindow WindowAt(PointI p) =>
         _windows.FirstOrDefault(w => w.Monitor.Bounds.Contains(p)) ?? _windows[0];
 
-    public void OnLeftDown(OverlayWindow window, PointI p)
+    /// <summary>What is held that changes a drag.</summary>
+    private PointerKeys Keys =>
+        (Down(VIRTUAL_KEY.VK_SHIFT) ? PointerKeys.Shift : 0) | (Down(VIRTUAL_KEY.VK_CONTROL) ? PointerKeys.Ctrl : 0) | (_spaceDown ? PointerKeys.Space : 0);
+
+    /// <summary>Keeps the mouse while something is being dragged, wherever the pointer goes.</summary>
+    private void HoldMouse(bool on)
     {
-        if (Model is null || Editor is not { } editor) return;
+        if (on) PInvoke.SetCapture(WindowAt(Cursor).Handle);
+        // Another window may have taken it; then it is not ours to let go of.
+        else if (PInvoke.GetCapture() is { IsNull: false } holder && _windows.Any(w => w.Handle == holder)) PInvoke.ReleaseCapture();
+    }
+
+    /// <param name="second">The second press of a double click.</param>
+    public void OnLeftDown(OverlayWindow window, PointI p, bool second = false)
+    {
+        if (_canvas is not { } canvas) return;
         Cursor = p;
         _altTap = false;
 
-        // A click anywhere else finishes the text being typed.
-        if (CommitText()) return;
-
-        if (ToolbarLayout is { } layout && layout.Bar.Contains(p))
-        {
-            int button = layout.ButtonAt(p), swatch = layout.SwatchAt(p), option = layout.OptionAt(p);
-            // Shift + click on the save button saves straight into the quick-save folder (spec 02 §2.7).
-            if (button >= 0 && AnnotationEditor.Buttons[button] == ToolbarButton.Save && Down(VIRTUAL_KEY.VK_SHIFT)) QuickSaveSelection();
-            else if (button >= 0) Press(AnnotationEditor.Buttons[button]);
-            else if (swatch >= 0) editor.SetColor(AnnotationEditor.Palette[swatch]);
-            else if (option >= 0 && editor.Options[option] == ToolOption.Opacity)
-            {
-                // The slider follows the pointer until the button is let go.
-                _opacityDrag = true;
-                _captureOwner = window;
-                PInvoke.SetCapture(window.Handle);
-                SetOpacityAt(p);
-            }
-            else if (option >= 0) PressOption(editor.Options[option], window);
-            InvalidateAll();
-            return;
-        }
-
-        // With Ctrl held, a press takes hold of the annotation under the pointer whatever made
-        // it, strokes and polylines included (spec 02 §2.2).
-        if (Down(VIRTUAL_KEY.VK_CONTROL) && !editor.InPolyline && Model.Selection is { } within && within.Contains(p) && editor.BeginEdit(p, any: true))
-        {
-            _captureOwner = window;
-            PInvoke.SetCapture(window.Handle);
-            InvalidateAll();
-            return;
-        }
-
-        // The size label opens the list of region presets (spec 01 §1.13).
-        if (editor.Tool is null && !FixedRegion && Model.HasSelection && SizeLabel is { } label && label.Contains(p))
-        {
-            ShowPresetMenu(window);
-            return;
-        }
-
-        // With a tool selected, a press inside the selection draws, or picks up an annotation
-        // made with that tool, instead of moving the selection; its edges and corners still resize.
-        if (editor.Tool is { } tool && Model.Selection is { } sel && (_whiteboard ? sel.Contains(p) : Model.HitTest(p, GrabRadius(p)) == HitZone.Inside))
-        {
-            bool held = false;
-            if (editor.InPolyline) editor.AddPolylinePoint(p, Down(VIRTUAL_KEY.VK_SHIFT));
-            else if (editor.BeginEdit(p)) held = true;
-            else if (tool == AnnotationKind.Text)
-            {
-                editor.Deselect();
-                OpenTextBox(window, p, null);
-            }
-            else if (tool == AnnotationKind.Number) editor.PlaceNumber(p);
-            else
-            {
-                editor.BeginDraft(p);
-                held = true;
-            }
-            if (held)
-            {
-                _captureOwner = window;
-                PInvoke.SetCapture(window.Handle);
-            }
-            InvalidateAll();
-            return;
-        }
-
-        // A pin being annotated and the whiteboard keep their place and size.
-        if (FixedRegion) return;
-        if (!Model.BeginDrag(p, GrabRadius(p))) return;
-        _captureOwner = window;
-        PInvoke.SetCapture(window.Handle);
+        // A click anywhere else finishes the text being typed, and does nothing else.
+        bool spent = CommitText();
+        var pressed = canvas.Press(p, Keys, second, ToolbarLayout, HasPresetLabel ? SizeLabel : null, GrabRadius(p), spent);
         InvalidateAll();
+        switch (pressed.Kind)
+        {
+            // Shift + click on the save button saves straight into the quick-save folder (spec 02 §2.7).
+            case PressKind.Button when pressed.Button == ToolbarButton.Save && Down(VIRTUAL_KEY.VK_SHIFT): QuickSaveSelection(); break;
+            case PressKind.Button: Press(pressed.Button); break;
+            case PressKind.Option: PressOption(pressed.Option, window); break;
+            case PressKind.SizeLabel: ShowPresetMenu(window); break;
+            case PressKind.NewText: OpenTextBox(window, p, null); break;
+            case PressKind.Retype when pressed.Text is { } text:
+                OpenTextBox(window, new PointI((int)text.Points[0].X - OverlayWindow.EditInsetX, (int)text.Points[0].Y - OverlayWindow.EditInsetY), text);
+                break;
+            case PressKind.DoubleClick: Perform(AppSettings.Current.DoubleClickAction); break;
+        }
     }
+
+    /// <summary>The size label opens the list of region presets (spec 01 §1.13).</summary>
+    private bool HasPresetLabel => _canvas is { FixedRegion: false, Editor.Tool: null, Model: { HasSelection: true, Drag: DragKind.None } };
 
     public void OnMouseMove(PointI p)
     {
-        if (Model is null || p == Cursor) return;
+        if (_canvas is not { } canvas || p == Cursor) return;
+        var from = Cursor;
         Cursor = p;
-
-        if (_opacityDrag)
-        {
-            SetOpacityAt(p);
-            return;
-        }
-        UpdateToolbarHover(p);
-
-        if (Editor is { IsDragging: true } moving)
-        {
-            moving.DragEdit(p, Down(VIRTUAL_KEY.VK_SHIFT));
-            InvalidateAll();
-            return;
-        }
-        if (Editor is { Draft: not null } editor)
-        {
-            editor.UpdateDraft(p, Down(VIRTUAL_KEY.VK_SHIFT));
-            InvalidateAll();
-            return;
-        }
-
         bool magnifier = MagnifierVisible;
-        var before = Model.Shown;
-        // With Space held the pointer carries the selection being drawn or resized (spec 01 §1.4).
-        if (Model.Drag != DragKind.None) Model.DragTo(p, _spaceDown, Down(VIRTUAL_KEY.VK_SHIFT));
-        else UpdateHover();
+        var before = canvas.Model.Shown;
+
+        bool followed = canvas.Move(p, Keys);
+        if (!canvas.Gesture.IsHeld) UpdateToolbarHover(p);
+        if (!followed) UpdateHover();
 
         // The magnifier and the cross lines follow the pointer, so while one is up every move
         // needs a repaint; so does the pointer coming near the key hints, which then step aside.
-        if (magnifier || MagnifierVisible || CrossLines || Model.Shown != before || NearKeyTips(p)) InvalidateAll();
+        if (followed || magnifier || MagnifierVisible || CrossLines || canvas.Model.Shown != before || NearKeyTips(p)) InvalidateAround(from, before);
     }
 
     public void OnLeftUp(PointI p)
     {
-        if (_opacityDrag)
-        {
-            _opacityDrag = false;
-            _captureOwner = null;
-            PInvoke.ReleaseCapture();
-            return;
-        }
-        if (Editor is { IsDragging: true } moving)
-        {
-            moving.DragEdit(p, Down(VIRTUAL_KEY.VK_SHIFT));
-            moving.EndEdit();
-            _captureOwner = null;
-            PInvoke.ReleaseCapture();
-            InvalidateAll();
-            return;
-        }
-        if (Editor is { Draft: not null, InPolyline: false } editor)
-        {
-            editor.UpdateDraft(p, Down(VIRTUAL_KEY.VK_SHIFT));
-            // A click without a drag with the line or arrow tool starts a polyline, which stays in the making.
-            editor.EndDraftDrag();
-            _captureOwner = null;
-            PInvoke.ReleaseCapture();
-            InvalidateAll();
-            return;
-        }
-        if (Model is null || Model.Drag == DragKind.None) return;
+        if (_canvas is not { } canvas) return;
         Cursor = p;
-        bool chosen = Model.Drag == DragKind.Create;
-        Model.DragTo(p, moveWhole: _spaceDown, square: Down(VIRTUAL_KEY.VK_SHIFT));
-        Model.EndDrag();
-        _captureOwner = null;
-        PInvoke.ReleaseCapture();
-
-        // A click without dragging takes the highlighted window (spec 01 §1.4).
-        if (!Model.HasSelection) Model.AdoptHover();
+        var drag = canvas.Release(p, Keys);
         InvalidateAll();
         // Before a scrolling capture a region chosen by key can be adjusted (spec 01 §1.15).
-        if (Model.HasSelection && (chosen || !_scrollPending)) OnRegionChosen();
-    }
-
-    /// <summary>Double-click inside the selection copies it (spec 01 §1.2).</summary>
-    public void OnLeftDoubleClick(PointI p)
-    {
-        if (Editor is { } editor)
-        {
-            // The double click ends the polyline; its first click has placed the last point.
-            if (editor.InPolyline)
-            {
-                editor.FinishPolyline();
-                InvalidateAll();
-                return;
-            }
-            // With the text tool, a double click on a text opens it for typing again.
-            if (editor.Tool == AnnotationKind.Text && Model?.Selection is { } area && area.Contains(p) && editor.BeginRetype(p) is { } text)
-            {
-                OpenTextBox(WindowAt(p), new PointI((int)text.Points[0].X - OverlayWindow.EditInsetX, (int)text.Points[0].Y - OverlayWindow.EditInsetY), text);
-                InvalidateAll();
-                return;
-            }
-        }
-        if (Model?.Selection is { } sel && sel.Contains(p)) Perform(AppSettings.Current.DoubleClickAction);
+        if (drag != DragKind.None && canvas.Model.HasSelection && (drag == DragKind.Create || !_scrollPending)) OnRegionChosen();
     }
 
     /// <summary>Middle-click inside the selection pins it (spec 01 §1.2).</summary>
     public void OnMiddleClick(PointI p)
     {
-        if (Model?.Selection is { } sel && sel.Contains(p)) Perform(AppSettings.Current.MiddleClickAction);
+        if (_canvas is not { } canvas) return;
+        if (canvas.Interrupt()) InvalidateAll();
+        else if (canvas.Model.Selection is { } sel && sel.Contains(p)) Perform(AppSettings.Current.MiddleClickAction);
     }
 
     /// <summary>Turns the text being typed into an annotation. Returns false if nothing was being typed.</summary>
@@ -696,7 +695,7 @@ internal sealed partial class CaptureSession
     private void OpenTextBox(OverlayWindow window, PointI p, Annotation? existing)
     {
         if (Editor is not { } editor || Model?.Selection is not { } sel) return;
-        int fontPx = existing is null ? editor.FontPx(MonitorAt(p).Scale) : Math.Max(1, (int)MathF.Round(existing.FontSize));
+        int fontPx = existing is null ? editor.Style.FontPx(MonitorAt(p).Scale) : Math.Max(1, (int)MathF.Round(existing.FontSize));
         var style = editor.Style;
         window.StartTextInput(p, fontPx, existing?.Color ?? editor.Color, sel.Intersect(window.Monitor.Bounds), existing?.Text,
             existing is null ? style.FontName : existing.FontName, existing?.Bold ?? style.Bold, existing?.Italic ?? style.Italic);
@@ -728,60 +727,31 @@ internal sealed partial class CaptureSession
         InvalidateAll();
     }
 
+    /// <summary>Another window took the mouse: the drag cannot go on.</summary>
     public void OnCaptureLost()
     {
-        if (Editor is { } editor)
-        {
-            // A polyline is laid out click by click, without the mouse being held.
-            if (!editor.InPolyline) editor.CancelDraft();
-            editor.CancelEdit();
-        }
-        _captureOwner = null;
-        _opacityDrag = false;
-        Model?.EndDrag();
+        _canvas?.Cancel();
+        InvalidateAll();
     }
 
     /// <summary>Right click: back to choosing when there is a selection, leave when there is none (spec 01 §1.3).</summary>
     public void OnRightClick()
     {
         _altTap = false;
-        if (Model is null) return;
-        if (Model.Drag != DragKind.None) return;
         // While annotating, a right click ends what is being edited, then the tool (spec 02 §2.1).
-        if (CommitText()) return;
-        if (Editor is { } editor)
-        {
-            // The shape in the making is finished first (spec 02 §2.1), a polyline above all.
-            if (editor.Draft is not null || editor.IsDragging)
-            {
-                editor.FinishPending();
-                InvalidateAll();
-                return;
-            }
-            if (editor.Tool is not null)
-            {
-                // The whiteboard keeps its tool: there a right click only lets go of what was picked up.
-                if (_whiteboard) editor.Deselect();
-                else editor.SelectTool(null);
-                InvalidateAll();
-                return;
-            }
-        }
-        // A right click does not leave the whiteboard (spec 01 §1.9).
-        if (_whiteboard) return;
-        if (_editingPin is not null)
-        {
-            Cancel("right click");
-        }
-        else if (Model.HasSelection)
-        {
-            Model.Clear();
-            UpdateHover();
-            InvalidateAll();
-        }
+        if (_canvas is not { } canvas || CommitText()) return;
+        var editor = canvas.Editor;
+        InvalidateAll();
+        if (canvas.Interrupt()) return;
+        if (editor.InPolyline) editor.FinishPending();
+        // The whiteboard keeps its tool: there a right click only lets go of what was picked up.
+        else if (canvas.Whiteboard) editor.Deselect();
+        else if (editor.Tool is not null) editor.SelectTool(null);
+        else if (canvas.FixedRegion || !canvas.Model.HasSelection) Cancel("right click");
         else
         {
-            Cancel("right click");
+            canvas.Model.Clear();
+            UpdateHover();
         }
     }
 
@@ -791,12 +761,17 @@ internal sealed partial class CaptureSession
         bool ctrl = Down(VIRTUAL_KEY.VK_CONTROL), shift = Down(VIRTUAL_KEY.VK_SHIFT);
         // Alt pressed and let go on its own toggles the cross lines; with another key it does not.
         _altTap = false;
+        _repeats = isRepeat ? _repeats + 1 : 0;
+        // Held down, the keys that move something get faster (spec 01 §1.4).
+        int step = KeyRepeat.Step(_repeats);
 
         switch (key)
         {
+            // Held a little too long, the press that ended typing or a polyline must not end the capture too.
+            case VIRTUAL_KEY.VK_ESCAPE or VIRTUAL_KEY.VK_RETURN when isRepeat: return;
             case VIRTUAL_KEY.VK_ESCAPE:
-                if (!EscapeLeaves()) return;
-                Cancel("Esc");
+                _canvas?.Cancel();
+                if (EscapeLeaves()) Cancel("Esc");
                 return;
             case VIRTUAL_KEY.VK_RETURN:
                 // Enter first ends a polyline being laid out (spec 02 §2.7); only then is it the output key.
@@ -827,10 +802,10 @@ internal sealed partial class CaptureSession
                     InvalidateAll();
                 }
                 return;
-            case VIRTUAL_KEY.VK_LEFT: Arrow(HitZone.Left, -1, 0, ctrl, shift); return;
-            case VIRTUAL_KEY.VK_RIGHT: Arrow(HitZone.Right, 1, 0, ctrl, shift); return;
-            case VIRTUAL_KEY.VK_UP: Arrow(HitZone.Top, 0, -1, ctrl, shift); return;
-            case VIRTUAL_KEY.VK_DOWN: Arrow(HitZone.Bottom, 0, 1, ctrl, shift); return;
+            case VIRTUAL_KEY.VK_LEFT: Arrow(HitZone.Left, -step, 0, ctrl, shift); return;
+            case VIRTUAL_KEY.VK_RIGHT: Arrow(HitZone.Right, step, 0, ctrl, shift); return;
+            case VIRTUAL_KEY.VK_UP: Arrow(HitZone.Top, 0, -step, ctrl, shift); return;
+            case VIRTUAL_KEY.VK_DOWN: Arrow(HitZone.Bottom, 0, step, ctrl, shift); return;
         }
 
         if (ctrl)
@@ -853,11 +828,11 @@ internal sealed partial class CaptureSession
 
         switch (scanCode)
         {
-            // W A S D move the pointer one pixel (spec 01 §1.4).
-            case ScanW: MovePointer(0, -1); break;
-            case ScanA: MovePointer(-1, 0); break;
-            case ScanS: MovePointer(0, 1); break;
-            case ScanD: MovePointer(1, 0); break;
+            // W A S D move the pointer (spec 01 §1.4).
+            case ScanW: MovePointer(0, -step); break;
+            case ScanA: MovePointer(-step, 0); break;
+            case ScanS: MovePointer(0, step); break;
+            case ScanD: MovePointer(step, 0); break;
             case ScanT when model.HasSelection: Press(ToolbarButton.Text); break;
             case ScanB when model.HasSelection: Press(ToolbarButton.Pen); break;
             case ScanE when model.HasSelection: Press(ToolbarButton.Eraser); break;
@@ -865,6 +840,10 @@ internal sealed partial class CaptureSession
             case ScanP: ShowPresetMenu(WindowAt(Cursor)); break;
             case ScanR: ReuseRegion(backward: shift); break;
             case ScanV: CopySelectionSize(); break;
+            case ScanH when !isRepeat:
+                _allKeys = !_allKeys;
+                InvalidateAll();
+                break;
             case ScanComma: StepHistory(older: true); break;
             case ScanPeriod: StepHistory(older: false); break;
             // ` and ! (Shift+1) show or hide the captured pointer (spec 01 §1.7).
@@ -883,9 +862,8 @@ internal sealed partial class CaptureSession
                 break;
             case ScanC when MagnifierVisible:
                 // C copies the colour under the pointer as text (spec 01 §1.6).
-                string text = FormatColor(ColorAt(Cursor));
+                if (!CopyText(FormatColor(ColorAt(Cursor)))) break;
                 Finish();
-                ClipboardText.Set(_windows[0].Handle, text);
                 Log.Info("Colour value copied");
                 break;
         }
@@ -897,7 +875,11 @@ internal sealed partial class CaptureSession
         // F5 takes the capture windows away for a moment, modal dialogs steal focus temporarily,
         // and a single-screen whiteboard leaves the other monitors usable.
         // A scrolling capture is meant to have another program in front.
-        if (!IsActive || _refreshing || _inDialog || _singleScreenWhiteboard) return;
+        if (!IsActive || _refreshing) return;
+        // Keys let go of from here on are reported to the other program.
+        _altDown = _altTap = _spaceDown = false;
+        InvalidateAll();
+        if (_inDialog || _singleScreenWhiteboard) return;
         if (AppSettings.Current.CancelOnDeactivate) Cancel("another program was activated");
     }
 
@@ -908,7 +890,7 @@ internal sealed partial class CaptureSession
         {
             id = PInvoke.IDC_ARROW;
         }
-        else if (Editor is { Tool: null } && !FixedRegion && Model is { HasSelection: true, Drag: DragKind.None } && SizeLabel is { } label && label.Contains(p))
+        else if (HasPresetLabel && SizeLabel is { } label && label.Contains(p))
         {
             id = PInvoke.IDC_HAND;
         }
@@ -929,7 +911,7 @@ internal sealed partial class CaptureSession
         {
             id = model.HitTest(p, GrabRadius(p)) switch
             {
-                _ when _whiteboard => PInvoke.IDC_CROSS,
+                _ when IsWhiteboard => PInvoke.IDC_CROSS,
                 _ when _editingPin is not null => Editor?.Tool is null ? PInvoke.IDC_ARROW : PInvoke.IDC_CROSS,
                 // The text tool shows where typing would start (spec 01 §1.13).
                 HitZone.Inside => Editor?.Tool is null ? PInvoke.IDC_SIZEALL : Editor.Tool == AnnotationKind.Text ? PInvoke.IDC_IBEAM : PInvoke.IDC_CROSS,
@@ -943,7 +925,6 @@ internal sealed partial class CaptureSession
         return PInvoke.LoadCursor(default, id);
     }
 
-    /// <summary>Repaints every monitor. The self-test also uses it after changing the selection.</summary>
     /// <summary>The interface language changed: every laid-out text is measured again (spec 05 §5.7).</summary>
     public void InvalidateTexts()
     {
@@ -951,10 +932,27 @@ internal sealed partial class CaptureSession
         Scroll?.Invalidate();
     }
 
+    /// <summary>Repaints every monitor. The self-test also uses it after changing the selection.</summary>
     public void InvalidateAll()
     {
         foreach (var w in _windows) w.Invalidate();
         Scroll?.Invalidate();
+    }
+
+    /// <summary>
+    /// The pointer moved: repaints the monitors it left and reached, and those with a part of the
+    /// selection as it was or is, or of what stands around it.
+    /// </summary>
+    private void InvalidateAround(PointI from, RectI? before)
+    {
+        foreach (var w in _windows)
+        {
+            var b = w.Monitor.Bounds;
+            int around = OverlayStyle.Px(100f, w.Monitor.Scale);
+            var reach = RectI.FromEdges(b.Left - around, b.Top - around, b.Right + around, b.Bottom + around);
+            bool Near(RectI? selection) => selection is { } s && !s.Intersect(reach).IsEmpty;
+            if (CrossLines || b.Contains(from) || b.Contains(Cursor) || Near(before) || Near(Model?.Shown)) w.Invalidate();
+        }
     }
 
     private static bool Down(VIRTUAL_KEY key) => (PInvoke.GetKeyState((int)key) & 0x8000) != 0;
@@ -969,13 +967,14 @@ internal sealed partial class CaptureSession
             return;
         }
         if (Model is not { HasSelection: true } model || FixedRegion) return;
-        if (ctrl) model.MoveEdge(edge, 1);
-        else if (shift) model.MoveEdge(edge, -1);
+        int step = Math.Abs(dx + dy);
+        if (ctrl) model.MoveEdge(edge, step);
+        else if (shift) model.MoveEdge(edge, -step);
         else model.Nudge(dx, dy);
         InvalidateAll();
     }
 
-    private void MovePointer(int dx, int dy)
+    private static void MovePointer(int dx, int dy)
     {
         PInvoke.GetCursorPos(out var pt);
         // Moving the real pointer raises a normal mouse message, which updates everything else.
@@ -999,33 +998,28 @@ internal sealed partial class CaptureSession
         model.SetHover(_elementMode && model is { HasSelection: false, Drag: DragKind.None } ? ElementUnderPointer(window, ask) : window);
     }
 
-    private AnnotationEditor NewEditor() => new() { ScaleAt = p => MonitorAt(p).Scale };
-
     private int GrabRadius(PointI p) => OverlayStyle.Px(OverlayStyle.GrabDip, Monitors.ScaleAt(_monitors, p));
 
     private void Finish()
     {
-        if (_captureOwner is not null)
-        {
-            _captureOwner = null;
-            PInvoke.ReleaseCapture();
-        }
+        _canvas?.Cancel();
+        // A dialog that is still open belongs to nothing any more.
+        if (!_dialogOwner.IsNull && PInvoke.GetLastActivePopup(_dialogOwner) is { IsNull: false } dialog && dialog != _dialogOwner)
+            PInvoke.PostMessage(dialog, PInvoke.WM_CLOSE, default, default);
         // Clear the state before hiding the windows: hiding raises a deactivation notice, and by
         // then the capture must no longer count as in progress.
         var frame = Frame;
         Frame = null;
-        Model = null;
-        Editor = null;
+        _canvas = null;
         _textOwner = null;
         _pendingOutputs = CaptureOutputs.None;
         _pendingFiles = [];
         _finder = null;
-        _altDown = false;
         ResetExtras();
         ResetTools();
-        AnnotationEditor.SaveStyles();
+        SavedStyles.Save();
         ReleasePointer();
-        ForgetHistoryFrame();
+        ForgetReplays();
         foreach (var w in _windows) w.Hide();
         frame?.Dispose();
         if (_editingPin is { } pin)

@@ -79,11 +79,11 @@ internal static unsafe partial class SelfTest
             Check("and undo brings it back", editor.Document.Items.Count == 1);
 
             // Options: a click on the cell, as the mouse would do it.
-            var styleBefore = AnnotationEditor.Styles[AnnotationKind.Rectangle];
+            var styleBefore = SavedStyles.Current[AnnotationKind.Rectangle];
             int filledCell = editor.Options.ToList().IndexOf(ToolOption.Filled);
             var cell = layout.Options[filledCell];
             Click(new PointI(cell.X + cell.Width / 2, cell.Y + cell.Height / 2));
-            Check("the filled option switches on with a click", AnnotationEditor.Styles[AnnotationKind.Rectangle].Filled);
+            Check("the filled option switches on with a click", SavedStyles.Current[AnnotationKind.Rectangle].Filled);
             editor.Deselect();
             Drag(At(300, 40), At(380, 100));
             var filled = editor.Document.Items[^1];
@@ -106,7 +106,7 @@ internal static unsafe partial class SelfTest
             Click(At(160, 300));
             session.OnMouseMove(At(260, 240));
             Click(At(260, 240));
-            session.OnLeftDoubleClick(At(260, 240));
+            session.OnLeftDown(window, At(260, 240), second: true);
             session.OnLeftUp(At(260, 240));
             var polyline = editor.Document.Items[^1];
             Check("clicks with the arrow tool lay out a polyline, a double click ends it",
@@ -137,7 +137,7 @@ internal static unsafe partial class SelfTest
             session.InvalidateAll();
             Pump(150);
             SaveScreen(Path.Combine(directory, "annotations-more.png"), bounds, out _);
-            byte[] composed = editor.Compose(session.Frame, selection, session.PrimaryScale);
+            byte[] composed = CapturePicture.Compose(session.Frame, selection, editor.Document.Items);
             int Offset(int x, int y) => (y * selection.Width + x) * 4;
             uint ink = filled.Color;
             bool Is(byte[] image, int offset, uint rgb) => image[offset] == (rgb & 0xFF) && image[offset + 1] == ((rgb >> 8) & 0xFF) && image[offset + 2] == ((rgb >> 16) & 0xFF);
@@ -147,10 +147,11 @@ internal static unsafe partial class SelfTest
 
             // A text is opened again by a double click with the text tool.
             session.Press(ToolbarButton.Text);
-            editor.AddText("self-test", At(60, 340), editor.FontPx(session.PrimaryScale));
+            editor.AddText("self-test", At(60, 340), editor.Style.FontPx(session.PrimaryScale));
             editor.Deselect();
             int withText = editor.Document.Items.Count;
-            session.OnLeftDoubleClick(At(70, 350));
+            Click(At(70, 350));
+            session.OnLeftDown(window, At(70, 350), second: true);
             bool typing = window.TypedText == "self-test";
             session.CommitText();
             Check("a double click with the text tool opens a text for typing again",
@@ -231,10 +232,6 @@ internal static unsafe partial class SelfTest
             session.OnAltKey(true);
             session.OnAltKey(false);
             Check("tapping Alt switches the cross lines on and off; Alt with another key does not", linesOn && stillOn && !session.CrossLines, $"on {linesOn}, kept {stillOn}, off {!session.CrossLines}");
-            settings.CrossLinesDisabled = true;
-            session.ToggleCrossLines();
-            Check("the cross lines can be turned off for good", !session.CrossLines);
-            settings.CrossLinesDisabled = false;
 
             session.InvalidateAll();
             Pump(150);
@@ -253,6 +250,12 @@ internal static unsafe partial class SelfTest
             session.InvalidateAll();
             Pump(150);
             Check("the key hints can be turned off", session.KeyTips is null);
+            session.OnKeyDown(default, 0x23);
+            Pump(150);
+            bool asked = session.KeyTips is not null;
+            session.OnKeyDown(default, 0x23);
+            Pump(150);
+            Check("H shows all keys and hides them again, also with the hints turned off", asked && session.KeyTips is null, $"{asked}, {session.KeyTips}");
             settings.ShowKeyTips = true;
 
             session.Model.Select(selection);
@@ -277,7 +280,7 @@ internal static unsafe partial class SelfTest
             RunElementCheck(session, bounds, report, check);
 
             // 15. The whiteboard.
-            AnnotationEditor.Styles[AnnotationKind.Pen] = ToolStyle.Default(AnnotationKind.Pen);
+            SavedStyles.Current[AnnotationKind.Pen] = ToolStyle.Default(AnnotationKind.Pen);
             Check("the whiteboard opens", session.StartWhiteboard());
             Pump(150);
             var board = session.Editor!;
@@ -305,7 +308,7 @@ internal static unsafe partial class SelfTest
             // 16. The tools' styles are kept between runs.
             string stylesFile = Path.Combine(directory, "toolstyles.json");
             File.Delete(stylesFile);
-            AnnotationEditor.StylesFile = stylesFile;
+            SavedStyles.File = stylesFile;
             Check("capture starts", session.Start(Stopwatch.GetTimestamp()));
             session.Model!.Select(selection);
             session.Press(ToolbarButton.Arrow);
@@ -313,21 +316,20 @@ internal static unsafe partial class SelfTest
             session.Editor.StepSize(4);
             session.Cancel("self-test");
             Pump(50);
-            AnnotationEditor.StylesFile = stylesFile;
-            var kept = AnnotationEditor.Styles[AnnotationKind.Arrow];
+            SavedStyles.File = stylesFile;
+            var kept = SavedStyles.Current[AnnotationKind.Arrow];
             Check("each tool's colour and size are saved when the capture ends and read back",
                 File.Exists(stylesFile) && kept.Color == 0x123456 && kept.LineWidth == ToolStyle.Default(AnnotationKind.Arrow).LineWidth + 4 &&
-                AnnotationEditor.Styles[AnnotationKind.Rectangle] == ToolStyle.Default(AnnotationKind.Rectangle),
+                SavedStyles.Current[AnnotationKind.Rectangle] == ToolStyle.Default(AnnotationKind.Rectangle),
                 $"{kept.Color:X6}, {kept.LineWidth}");
         }
         finally
         {
             if (session.IsActive) session.Cancel("self-test");
             SnipHistory.Directory = null;
-            AnnotationEditor.StylesFile = null;
+            SavedStyles.File = null;
             settings.RegionPresets = presetsBefore;
             settings.ShowKeyTips = true;
-            settings.CrossLinesDisabled = false;
             PinWindow.DestroyAll();
             Pump(50);
         }
@@ -421,11 +423,11 @@ internal static unsafe partial class SelfTest
         bool hints = PinHint.Enabled, silent = Dialogs.Silent;
         PinHint.Enabled = false;
         Dialogs.Silent = true;
-        AnnotationEditor.StylesFile = null;
+        SavedStyles.File = null;
         void WaitForOcr()
         {
             long start = Stopwatch.GetTimestamp();
-            while (session.OcrPending && Stopwatch.GetElapsedTime(start).TotalSeconds < 30) Pump(50);
+            while (TextCopier.Pending && Stopwatch.GetElapsedTime(start).TotalSeconds < 30) Pump(50);
         }
 
         try
@@ -451,16 +453,11 @@ internal static unsafe partial class SelfTest
             }
             ImageCodec.Save(Path.Combine(directory, "ocr-input.png"), textPicture, textWidth, textHeight);
 
-            bool language = false;
-            var asking = new Thread(() => language = TextRecognizer.HasLanguage());
-            asking.Start();
-            asking.Join(20000);
-            report.AppendLine($"Text recognition: a recognition language is {(language ? "installed" : "NOT installed")}");
-
             OcrResult? direct = null;
             TextRecognizer.RecognizeInBackground(textPicture, textWidth, textHeight, r => direct = r);
             long began = Stopwatch.GetTimestamp();
             while (direct is null && Stopwatch.GetElapsedTime(began).TotalSeconds < 30) Pump(50);
+            bool language = direct?.Outcome != OcrOutcome.NoLanguage;
             report.AppendLine($"Text recognition: {direct?.Outcome} \"{direct?.Text}\"");
             Check("the text in a picture is recognized on this machine",
                 direct is { } got && (language ? got.Outcome == OcrOutcome.Text && got.Text.Contains("2468") && got.Text.Contains("Capture", StringComparison.OrdinalIgnoreCase) : got.Outcome == OcrOutcome.NoLanguage),
@@ -529,12 +526,12 @@ internal static unsafe partial class SelfTest
             if (testClipboard)
             {
                 const string clipboardBefore = "ScreenShotX self-test: before recognition";
-                ClipboardText.Set(default, clipboardBefore);
-                session.Recognize(textPicture, textWidth, textHeight);
-                Check("recognition runs in the background and says so meanwhile", session.OcrPending && PinHint.LastText == Strings.OcrWorking);
+                Clipboard.SetText(default, clipboardBefore);
+                TextCopier.Start(textPicture, textWidth, textHeight);
+                Check("recognition runs in the background and says so meanwhile", TextCopier.Pending && PinHint.LastText == Strings.OcrWorking);
                 WaitForOcr();
-                var found = session.LastOcr;
-                string? copied = ClipboardText.TryGet(default);
+                var found = TextCopier.Last;
+                string? copied = OfferedContent.OnClipboard(default).Text;
                 if (language)
                 {
                     Check("the recognized text is copied, and a message says how much",
@@ -547,12 +544,12 @@ internal static unsafe partial class SelfTest
                         found is { Outcome: OcrOutcome.NoLanguage } && PinHint.LastText == Strings.OcrNoLanguage && copied == clipboardBefore, $"{found?.Outcome}, {PinHint.LastText}");
                 }
 
-                ClipboardText.Set(default, clipboardBefore);
-                session.Recognize(blank, textWidth, textHeight);
+                Clipboard.SetText(default, clipboardBefore);
+                TextCopier.Start(blank, textWidth, textHeight);
                 WaitForOcr();
                 Check("when no text is found the clipboard is left alone and a message says so",
-                    session.LastOcr is { Outcome: OcrOutcome.Nothing or OcrOutcome.NoLanguage } && ClipboardText.TryGet(default) == clipboardBefore &&
-                    PinHint.LastText == (language ? Strings.OcrNothing : Strings.OcrNoLanguage), $"{session.LastOcr?.Outcome}, {PinHint.LastText}");
+                    TextCopier.Last is { Outcome: OcrOutcome.Nothing or OcrOutcome.NoLanguage } && OfferedContent.OnClipboard(default).Text == clipboardBefore &&
+                    PinHint.LastText == (language ? Strings.OcrNothing : Strings.OcrNoLanguage), $"{TextCopier.Last?.Outcome}, {PinHint.LastText}");
             }
 
             // The toolbar button ends the capture and recognizes its selection.
@@ -561,15 +558,15 @@ internal static unsafe partial class SelfTest
             session.InvalidateAll();
             Pump(100);
             int ocrIndex = Array.IndexOf(AnnotationEditor.Buttons, ToolbarButton.Ocr);
-            Check("the toolbar has a text recognition button after cancel",
-                ocrIndex == Array.IndexOf(AnnotationEditor.Buttons, ToolbarButton.Cancel) + 1 &&
+            Check("the toolbar has a text recognition button after undo and redo",
+                ocrIndex == Array.IndexOf(AnnotationEditor.Buttons, ToolbarButton.Redo) + 1 &&
                 session.ToolbarLayout!.Buttons.Length == AnnotationEditor.Buttons.Length);
             if (testClipboard)
             {
                 session.Press(ToolbarButton.Ocr);
-                bool ended = !session.IsActive && session.OcrPending;
+                bool ended = !session.IsActive && TextCopier.Pending;
                 WaitForOcr();
-                Check("its button ends the capture and recognizes the selection", ended && !session.OcrPending && session.LastOcr is not null, $"{session.LastOcr?.Outcome}");
+                Check("its button ends the capture and recognizes the selection", ended && !TextCopier.Pending && TextCopier.Last is not null, $"{TextCopier.Last?.Outcome}");
             }
             else session.Cancel("self-test");
             Pump(50);
@@ -634,8 +631,8 @@ internal static unsafe partial class SelfTest
             Check("every button has a label", AnnotationEditor.Buttons.All(b => Strings.ToolbarTip(b).Length > 0));
 
             float scale = session.MonitorAt(At(0, 0)).Scale;
-            AnnotationEditor.Styles[AnnotationKind.Mosaic] = ToolStyle.Default(AnnotationKind.Mosaic);
-            AnnotationEditor.Styles[AnnotationKind.Blur] = ToolStyle.Default(AnnotationKind.Blur);
+            SavedStyles.Current[AnnotationKind.Mosaic] = ToolStyle.Default(AnnotationKind.Mosaic);
+            SavedStyles.Current[AnnotationKind.Blur] = ToolStyle.Default(AnnotationKind.Blur);
             session.Press(ToolbarButton.Mosaic);
             bool strengthShown = editor.SizeKind == SizeKind.Strength && editor.StrokeDip == ToolStyle.DefaultStrength;
             editor.StepSize(8);
@@ -645,8 +642,8 @@ internal static unsafe partial class SelfTest
             Drag(At(160, 20), At(280, 100));
             var fine = editor.Document.Items[^1];
             Check("the size of the mosaic tool is its strength, and each mosaic keeps the strength it was drawn with",
-                strengthShown && coarse.Strength == MathF.Round(20 * scale) && fine.Strength == MathF.Round(6 * scale) && editor.NeededSources().Count == 2 &&
-                AnnotationEditor.Styles[AnnotationKind.Mosaic].Strength == 6, $"{coarse.Strength}, {fine.Strength}, {editor.NeededSources().Count} sources");
+                strengthShown && coarse.Strength == MathF.Round(20 * scale) && fine.Strength == MathF.Round(6 * scale) && AnnotationRenderer.CopyOf(coarse) != AnnotationRenderer.CopyOf(fine) &&
+                SavedStyles.Current[AnnotationKind.Mosaic].Strength == 6, $"{coarse.Strength}, {fine.Strength}");
             layout = session.ToolbarLayout!;
             session.OnMouseMove(Centre(layout.Options[editor.Options.ToList().IndexOf(ToolOption.SizeValue)]));
             session.ShowTooltipNow();
@@ -661,11 +658,11 @@ internal static unsafe partial class SelfTest
             session.PressOption(ToolOption.Mode, window);
             Check("mosaic can be brushed on: the mode cell switches between rectangle and brush",
                 brush && AnnotationGeometry.IsStroke(mosaicStroke) && mosaicStroke.Points.Count >= 3 && mosaicStroke.Form == AnnotationForm.Stroke && !editor.ToolIsStroke &&
-                AnnotationEditor.Styles[AnnotationKind.Mosaic].Form == AnnotationForm.Auto, $"{mosaicStroke.Form}, {mosaicStroke.Points.Count} points");
+                SavedStyles.Current[AnnotationKind.Mosaic].Form == AnnotationForm.Auto, $"{mosaicStroke.Form}, {mosaicStroke.Points.Count} points");
 
-            AnnotationEditor.Styles[AnnotationKind.Rectangle] = ToolStyle.Default(AnnotationKind.Rectangle) with { Filled = true, Color = 0xE53935 };
-            AnnotationEditor.Styles[AnnotationKind.Eraser] = ToolStyle.Default(AnnotationKind.Eraser);
-            AnnotationEditor.Styles[AnnotationKind.Marker] = ToolStyle.Default(AnnotationKind.Marker);
+            SavedStyles.Current[AnnotationKind.Rectangle] = ToolStyle.Default(AnnotationKind.Rectangle) with { Filled = true, Color = 0xE53935 };
+            SavedStyles.Current[AnnotationKind.Eraser] = ToolStyle.Default(AnnotationKind.Eraser);
+            SavedStyles.Current[AnnotationKind.Marker] = ToolStyle.Default(AnnotationKind.Marker);
             session.Press(ToolbarButton.Rectangle);
             Drag(At(300, 20), At(420, 140));
             session.Press(ToolbarButton.Eraser);
@@ -677,7 +674,7 @@ internal static unsafe partial class SelfTest
             Drag(At(300, 160), At(420, 220));
             var markerBox = editor.Document.Items[^1];
             session.OnRightClick();
-            byte[] composed = editor.Compose(session.Frame!, selection, session.PrimaryScale);
+            byte[] composed = CapturePicture.Compose(session.Frame!, selection, editor.Document.Items);
             Check("the eraser in rectangle mode clears a box, the marker in rectangle mode tints one",
                 erased.Form == AnnotationForm.Box && erased.Points.Count == 2 && markerBox.Form == AnnotationForm.Box &&
                 Is(composed, In(310, 30), 0xE53935) && composed.AsSpan(In(360, 80), 3).SequenceEqual(plain.AsSpan(In(360, 80), 3)) &&
@@ -689,7 +686,7 @@ internal static unsafe partial class SelfTest
                 reread.Select(a => a.Form).SequenceEqual(editor.Document.Items.Select(a => a.Form)));
 
             // 21. Strokes: picked up, moved, made larger; drawn as a curve.
-            AnnotationEditor.Styles[AnnotationKind.Pen] = ToolStyle.Default(AnnotationKind.Pen) with { Color = 0x1E88E5, LineWidth = 4 };
+            SavedStyles.Current[AnnotationKind.Pen] = ToolStyle.Default(AnnotationKind.Pen) with { Color = 0x1E88E5, LineWidth = 4 };
             session.Press(ToolbarButton.Pen);
             session.OnLeftDown(window, At(40, 260));
             foreach (var (dx, dy) in ((int, int)[])[(60, 300), (80, 260), (100, 300), (120, 260)]) session.OnMouseMove(At(dx, dy));
@@ -697,8 +694,8 @@ internal static unsafe partial class SelfTest
             var stroke = editor.Document.Items[^1];
             bool notByPlainPress = editor.GripAt(At(50, 280)) is null && editor.SelectedId is null;
             bool taken = editor.BeginEdit(At(50, 280), any: true);
-            editor.DragEdit(At(80, 290), false);
-            editor.EndEdit();
+            session.OnMouseMove(At(80, 290));
+            session.OnLeftUp(At(80, 290));
             var moved = editor.Document.Find(stroke.Id)!;
             Check("with Ctrl a stroke is picked up and moved; a plain press with the pen still draws",
                 notByPlainPress && taken && editor.SelectedId == stroke.Id && moved.Points[0] == new PointF2(stroke.Points[0].X + 30, stroke.Points[0].Y + 10) && moved.Points.Count == stroke.Points.Count);
@@ -710,7 +707,7 @@ internal static unsafe partial class SelfTest
             editor.Undo();
             editor.Undo();
             editor.Deselect();
-            composed = editor.Compose(session.Frame!, selection, session.PrimaryScale);
+            composed = CapturePicture.Compose(session.Frame!, selection, editor.Document.Items);
             // The pen turned sharply at (60,300); the curve cuts that corner, so the corner itself is left bare.
             Check("a pen stroke is drawn as a smooth curve through its points",
                 composed.AsSpan(In(60, 300), 3).SequenceEqual(plain.AsSpan(In(60, 300), 3)) && Is(composed, In(70, 280), 0x1E88E5) && Is(composed, In(90, 280), 0x1E88E5),
@@ -719,7 +716,7 @@ internal static unsafe partial class SelfTest
             // 22. Opacity, Alt+C.
             layout = session.ToolbarLayout!;
             int opacityCell = editor.Options.ToList().IndexOf(ToolOption.Opacity);
-            var (trackLeft, trackRight) = CaptureSession.OpacityTrack(layout.Options[opacityCell]);
+            var (trackLeft, trackRight) = AnnotationEditor.OpacityTrack(layout.Options[opacityCell]);
             var middle = new PointI((trackLeft + trackRight) / 2, layout.Options[opacityCell].Y + layout.Options[opacityCell].Height / 2);
             session.OnLeftDown(window, middle);
             bool half = MathF.Abs(editor.Style.Opacity - 0.5f) < 0.051f;
@@ -734,7 +731,7 @@ internal static unsafe partial class SelfTest
             Check("Alt+C gives the tool the colour under the pointer", used && editor.Color == session.ColorAt(At(305, 25)) && !session.OnAltCombination(0x2D), $"{editor.Color:X6}");
 
             // 23. Text styles.
-            AnnotationEditor.Styles[AnnotationKind.Text] = ToolStyle.Default(AnnotationKind.Text) with { Color = 0x000000 };
+            SavedStyles.Current[AnnotationKind.Text] = ToolStyle.Default(AnnotationKind.Text) with { Color = 0x000000 };
             session.Press(ToolbarButton.Text);
             editor.AddText("Style", At(440, 30), 28);
             var regular = editor.Document.Items[^1];
@@ -751,10 +748,10 @@ internal static unsafe partial class SelfTest
                 styled is { Bold: true, Italic: true, Outline: true } && !regular.Bold && AnnotationRenderer.MeasureText(styled).Width > AnnotationRenderer.MeasureText(regular).Width,
                 $"{AnnotationRenderer.MeasureText(regular).Width} -> {AnnotationRenderer.MeasureText(styled).Width}");
             Check("the font comes from the system's font dialog",
-                asked && refonted is { FontName: "Consolas", Bold: true, Italic: false } && AnnotationEditor.Styles[AnnotationKind.Text].FontName == "Consolas" &&
+                asked && refonted is { FontName: "Consolas", Bold: true, Italic: false } && SavedStyles.Current[AnnotationKind.Text].FontName == "Consolas" &&
                 AnnotationRenderer.MeasureText(refonted).Width != AnnotationRenderer.MeasureText(styled).Width);
             editor.Deselect();
-            composed = editor.Compose(session.Frame!, selection, session.PrimaryScale);
+            composed = CapturePicture.Compose(session.Frame!, selection, editor.Document.Items);
             int dark = 0, light = 0;
             for (int y = 30; y < 70; y++)
             for (int x = 440; x < 540; x++)
@@ -827,20 +824,12 @@ internal static unsafe partial class SelfTest
             settings.ConfirmOnEscape = false;
             Pump(50);
 
-            // 26. The Windows key, and programs left out of detection.
-            settings.BlockWinKey = true;
-            bool idle = !WinKeyHook.Installed;
+            // 26. Programs left out of detection.
             Check("capture starts", session.Start(Stopwatch.GetTimestamp()));
-            bool watching = WinKeyHook.Installed;
-            session.Cancel("self-test");
-            Check("the Windows key is watched only while a capture is open, and only when the setting asks for it", idle && watching && !WinKeyHook.Installed);
-            settings.BlockWinKey = false;
-            Check("capture starts", session.Start(Stopwatch.GetTimestamp()));
-            bool unwatched = !WinKeyHook.Installed;
             string? own = ElementFinder.ProcessName(session.WindowAt(At(0, 0)).Handle);
             session.Cancel("self-test");
             Pump(50);
-            Check("a window's program is known by its file name", unwatched && own is not null && own.Equals(Path.GetFileName(Environment.ProcessPath), StringComparison.OrdinalIgnoreCase), $"{own}");
+            Check("a window's program is known by its file name", own is not null && own.Equals(Path.GetFileName(Environment.ProcessPath), StringComparison.OrdinalIgnoreCase), $"{own}");
 
             var card = PInvoke.CreateWindowEx(WINDOW_EX_STYLE.WS_EX_TOPMOST, "STATIC", "ScreenShotX self-test",
                 WINDOW_STYLE.WS_POPUP | WINDOW_STYLE.WS_VISIBLE | WINDOW_STYLE.WS_BORDER, bounds.Left + 140, bounds.Top + 140, 300, 200, default, default, default, null);
@@ -882,8 +871,8 @@ internal static unsafe partial class SelfTest
             PinHint.Enabled = hints;
             Dialogs.Silent = silent;
             Dialogs.Shown.Clear();
-            foreach (var kind in Enum.GetValues<AnnotationKind>()) AnnotationEditor.Styles[kind] = ToolStyle.Default(kind);
-            AnnotationEditor.StylesFile = null;
+            foreach (var kind in Enum.GetValues<AnnotationKind>()) SavedStyles.Current[kind] = ToolStyle.Default(kind);
+            SavedStyles.File = null;
             PinWindow.DestroyAll();
             Pump(50);
         }

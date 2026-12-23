@@ -160,7 +160,7 @@ internal sealed unsafe partial class PinWindow
             case MenuItem.FlipVertical: HandleKey(default, Scan4, false, false); break;
             case MenuItem.Grayscale: HandleKey(default, Scan5, false, false); break;
             case MenuItem.Invert: HandleKey(default, Scan6, false, false); break;
-            case MenuItem.Annotate: Annotate?.Invoke(this); break;
+            case MenuItem.Annotate: OpenAnnotation(); break;
             case MenuItem.Thumbnail: SetThumbnail(!_thumbnail, null); break;
             case MenuItem.ClickThrough:
                 bool through = !_clickThrough;
@@ -183,8 +183,12 @@ internal sealed unsafe partial class PinWindow
             case MenuItem.NewGroup:
                 // A new group for these pins: it is created without switching to it.
                 var moving = Targets();
-                if (PinTrayMenu.AskNewGroup(switchTo: false) is { } created)
-                    foreach (var pin in moving) pin.MoveToGroup(created);
+                PinTrayMenu.AskNewGroup(name =>
+                {
+                    if (!CreateGroup(name, switchTo: false)) return;
+                    // Some may have been closed while the name was typed.
+                    foreach (var pin in moving.Where(Open.Contains)) pin.MoveToGroup(PinManifest.NormalizeGroupName(name));
+                });
                 break;
             case MenuItem.Close: CloseTargets(); break;
             case MenuItem.Destroy: DiscardTargets(); break;

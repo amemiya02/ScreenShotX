@@ -28,7 +28,7 @@ internal static unsafe partial class SelfTest
 
     private static List<string> TrayMenuTexts()
     {
-        var menu = AppHost.BuildMenu(_ => null, hotkeysEnabled: true, availableUpdate: null);
+        var menu = AppHost.BuildMenu(_ => null, hotkeysEnabled: true, availableUpdate: null, updateInstallable: false);
         var texts = MenuTexts(menu);
         PInvoke.DestroyMenu(menu);
         return texts;
@@ -51,7 +51,7 @@ internal static unsafe partial class SelfTest
             $"{string.Join(", ", preferred)} -> {InterfaceLanguages.Code(Lang.SystemLanguage)}");
 
         int applied = 0;
-        SettingsWindow.Open(() => applied++);
+        SettingsWindow.Open(new SettingsHost(() => applied++, () => { }, _ => null));
         Pump(50);
         var window = SettingsWindow.Current;
         if (window is null)
@@ -59,7 +59,7 @@ internal static unsafe partial class SelfTest
             Check("language: the preferences window opens", false);
             return;
         }
-        var english = window.Texts();
+        var english = window.Texts().ToList();
         var englishTray = TrayMenuTexts();
         var chineseSeen = english.Concat(englishTray).Where(HasChineseBesidesItsName).ToList();
         Check("language: in English no text of the preferences window or the tray menu has Chinese in it",
@@ -69,13 +69,13 @@ internal static unsafe partial class SelfTest
         WriteLanguage(settingsFile, "zh-Hans");
         bool reloaded = AppSettings.ReloadIfChanged();
         Pump(50);
-        var chinese = window.Texts();
+        var chinese = window.Texts().ToList();
         var chineseTray = TrayMenuTexts();
         int changed = english.Zip(chinese).Count(p => p.First != p.Second);
         Check("language: switching while the preferences window is open changes its texts",
             reloaded && Lang.Current == InterfaceLanguage.SimplifiedChinese && ReferenceEquals(SettingsWindow.Current, window)
-            && chinese.Count == english.Count && chinese[0] == "ScreenShotX 首选项" && changed > english.Count / 2,
-            $"{changed} of {english.Count} changed, title {chinese.FirstOrDefault()}");
+            && chinese.Count == english.Count && chinese[^1] == "ScreenShotX 首选项" && changed > english.Count / 2,
+            $"{changed} of {english.Count} changed, title {chinese.LastOrDefault()}");
         Check("language: the tray menu is in the new language",
             chineseTray.Count == englishTray.Count && chineseTray[0] == "截图" && chineseTray.Count(HasChinese) == chineseTray.Count,
             string.Join(" | ", chineseTray));
@@ -84,7 +84,7 @@ internal static unsafe partial class SelfTest
         WriteLanguage(settingsFile, "ko-future");
         AppSettings.ReloadIfChanged();
         window.Enter("captureCursor", AppSettings.Current.CaptureCursor ? "false" : "true");
-        window.PressOk();
+        SettingsWindow.CloseIfOpen();
         Pump(30);
         string? kept = (string?)JsonNode.Parse(File.ReadAllText(settingsFile))!["language"];
         Check("language: an unknown value behaves as \"system\" and is kept when the settings are saved",

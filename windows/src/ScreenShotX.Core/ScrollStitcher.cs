@@ -98,6 +98,9 @@ public sealed class ScrollStitcher
     private readonly ulong[] _fixed;
     // Per cell of the last view, whether it was seen moving and has not changed since: certainly content.
     private readonly bool[] _content;
+    // The last view that fitted nowhere, since one that did.
+    private readonly ulong[] _refused;
+    private bool _anyRefused;
     // Fingerprints of the end of the picture, made when a view does not fit the last one.
     private readonly View[] _tail = new View[TailWindows];
     private bool _tailCurrent;
@@ -162,6 +165,7 @@ public sealed class ScrollStitcher
         _rowWeight = new float[viewHeight];
         _weightAbove = new float[viewHeight + 1];
         _fixed = new ulong[viewHeight * _cells];
+        _refused = new ulong[viewHeight * _cells];
         _content = new bool[viewHeight * _cells];
         _voter = new bool[viewHeight * _cells];
         _once = new bool[viewHeight * _cells];
@@ -179,8 +183,8 @@ public sealed class ScrollStitcher
     /// <summary>The picture row at the top of the last view that fitted. Negative when the content was scrolled up past the start.</summary>
     public int Position { get; private set; }
 
-    /// <summary>True when the last view that fitted shows the end of the picture.</summary>
-    public bool AtEnd => Position + ViewHeight >= Height;
+    // Once the picture is full, its size is the reason that a view cannot be joined, whatever the view shows.
+    private StitchResult Refused => Height >= _limit ? StitchResult.Full : StitchResult.Lost;
 
     /// <summary>How far the content moved between the last two views that fitted, in pixels; positive when it was scrolled down.</summary>
     public int LastMove { get; private set; }
@@ -204,6 +208,9 @@ public sealed class ScrollStitcher
             return StitchResult.Still;
         }
 
+        // While the user has not scrolled back yet, the same view would be searched for in vain fifteen times a second.
+        if (_anyRefused && _now.Hash.AsSpan().SequenceEqual(_refused)) return Refused;
+
         int move, top, bottom;
         if (Movement() is { } seen)
         {
@@ -223,7 +230,9 @@ public sealed class ScrollStitcher
         }
         else
         {
-            return StitchResult.Lost;
+            _now.Hash.CopyTo(_refused, 0);
+            _anyRefused = true;
+            return Refused;
         }
 
         if (move == 0)
@@ -252,7 +261,7 @@ public sealed class ScrollStitcher
         }
         // Of the picture's end, what is not a fixed footer must show below a fixed header; else
         // there are rows in between that were never seen.
-        if (Height - position - bottom <= top) return StitchResult.Lost;
+        if (Height - position - bottom <= top) return Refused;
         if (Height >= _limit) return StitchResult.Full;
 
         int seam = Math.Clamp(Math.Min(passed, Height - position - bottom), top, ViewHeight);
@@ -314,11 +323,15 @@ public sealed class ScrollStitcher
     }
 
     /// <summary>The whole picture as opaque top-down BGRA.</summary>
-    public byte[] ToImage()
+    public unsafe byte[] ToImage()
     {
-        var image = new byte[(long)Width * Height * 4];
-        for (int y = 0; y < Height; y++) Row(y).CopyTo(image.AsSpan((int)((long)y * Width * 4)));
-        foreach (ref uint pixel in MemoryMarshal.Cast<byte, uint>(image.AsSpan())) pixel |= 0xFF000000;
+        var image = GC.AllocateUninitializedArray<byte>(checked(Width * Height * 4));
+        Rows.Run(Height, Width, (from, to) =>
+        {
+            for (int y = from; y < to; y++)
+                fixed (byte* source = PictureRow(y), target = image.AsSpan(y * Width * 4))
+                    ImageOps.CopyOpaque((uint*)source, (uint*)target, Width);
+        });
         return image;
     }
 
@@ -347,28 +360,27 @@ public sealed class ScrollStitcher
         double first = Math.Max(0, Height - rows * step);
         // A few samples per pixel are enough for a picture this small.
         int samples = Math.Clamp((int)Math.Ceiling(step / 2), 1, 4);
+        var from = new int[columns * samples];
+        for (int i = 0; i < from.Length; i++) from[i] = Math.Min(Width - 1, (int)((i / samples + (i % samples + 0.5) / samples) * step));
+        // The three channels of a pixel side by side, with room to add up all its samples.
+        var sums = new ulong[columns];
+        uint n = (uint)(samples * samples);
         for (int y = 0; y < rows; y++)
         {
-            var line = target.Slice(y * targetWidth, targetWidth);
-            line.Clear();
-            for (int x = 0; x < columns; x++)
+            Array.Clear(sums);
+            for (int j = 0; j < samples; j++)
             {
-                uint r = 0, g = 0, b = 0;
-                for (int j = 0; j < samples; j++)
+                var row = MemoryMarshal.Cast<byte, uint>(Row(Math.Min(Height - 1, (int)(first + (y + (j + 0.5) / samples) * step))));
+                for (int i = 0; i < from.Length; i++)
                 {
-                    int sy = Math.Min(Height - 1, (int)(first + (y + (j + 0.5) / samples) * step));
-                    var row = MemoryMarshal.Cast<byte, uint>(Row(sy));
-                    for (int i = 0; i < samples; i++)
-                    {
-                        uint p = row[Math.Min(Width - 1, (int)((x + (i + 0.5) / samples) * step))];
-                        r += (p >> 16) & 0xFF;
-                        g += (p >> 8) & 0xFF;
-                        b += p & 0xFF;
-                    }
+                    ulong p = row[from[i]];
+                    sums[i / samples] += (p & 0xFF) | (p & 0xFF00) << 8 | (p & 0xFF0000) << 16;
                 }
-                uint n = (uint)(samples * samples);
-                line[x] = 0xFF000000 | (r / n << 16) | (g / n << 8) | (b / n);
             }
+            var line = target.Slice(y * targetWidth, targetWidth);
+            for (int x = 0; x < columns; x++)
+                line[x] = 0xFF000000 | (uint)(sums[x] >> 32 & 0xFFFF) / n << 16 | (uint)(sums[x] >> 16 & 0xFFFF) / n << 8 | (uint)(sums[x] & 0xFFFF) / n;
+            line[columns..].Clear();
         }
         return rows;
     }
@@ -394,7 +406,7 @@ public sealed class ScrollStitcher
     private void Keep(int move)
     {
         LastMove = move;
-        _tailCurrent = false;
+        _tailCurrent = _anyRefused = false;
         for (int y = 0; y < ViewHeight; y++)
         {
             int was = y + move;
@@ -545,7 +557,7 @@ public sealed class ScrollStitcher
     {
         if (!_tailCurrent)
         {
-            for (int i = 0; i < TailWindows; i++)
+            for (int i = 0; i < TailWindows && (i == 0 || TailStart(i) != TailStart(i - 1)); i++)
             {
                 if (_tail[i].Hash is null) _tail[i] = new View(ViewHeight, _cells);
                 for (int y = 0; y < ViewHeight; y++) DescribeRow(PictureRow(TailStart(i) + y), ref _tail[i], y);
@@ -554,7 +566,7 @@ public sealed class ScrollStitcher
         }
         // Before anything moved, rows that are as they were may be a header or a footer: no evidence.
         var (top, bottom) = _bars ?? (_top, _bottom);
-        for (int i = 0; i < TailWindows; i++)
+        for (int i = 0; i < TailWindows && (i == 0 || TailStart(i) != TailStart(i - 1)); i++)
             if (ExactMovement(_tail[i], changedOnly: false, top, bottom) is { } offset && !Relit(_tail[i], offset)) return TailStart(i) + offset;
         return null;
     }
@@ -578,7 +590,8 @@ public sealed class ScrollStitcher
             if (now > before) lighter++;
             else darker++;
         }
-        return Math.Max(lighter, darker) > (to - from) * Tones * 3 / 4;
+        // A narrow region has fewer cells than tones; the tones left over are always the same.
+        return Math.Max(lighter, darker) > (to - from) * Math.Min(_cells, Tones) * 3 / 4;
     }
 
     // The windows overlap by a quarter.

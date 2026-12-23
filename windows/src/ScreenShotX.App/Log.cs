@@ -16,6 +16,10 @@ internal static unsafe class Log
     private static readonly object Gate = new();
     private static HANDLE _handle;
 
+    // How much more this process may write before the size of the file is looked at again.
+    private static long _room;
+
+    /// <summary>The file, or null when there is no log.</summary>
     public static string? FilePath { get; private set; }
 
     public static void Init(string directory)
@@ -26,33 +30,44 @@ internal static unsafe class Log
             try
             {
                 Directory.CreateDirectory(directory);
-                string path = Path.Combine(directory, "screenshotx.log");
-                if (File.Exists(path) && new FileInfo(path).Length > RotateBytes)
-                {
-                    try { File.Move(path, path + ".1", overwrite: true); }
-                    catch (IOException) { /* Another process may be rotating; keep appending safely. */ }
-                }
-
-                fixed (char* name = path)
-                {
-                    var handle = PInvoke.CreateFile(
-                        name,
-                        FileAppendData | Synchronize,
-                        FILE_SHARE_MODE.FILE_SHARE_READ | FILE_SHARE_MODE.FILE_SHARE_WRITE | FILE_SHARE_MODE.FILE_SHARE_DELETE,
-                        null,
-                        FILE_CREATION_DISPOSITION.OPEN_ALWAYS,
-                        FILE_FLAGS_AND_ATTRIBUTES.FILE_ATTRIBUTE_NORMAL,
-                        default);
-                    if (handle.IsNull || (nint)handle.Value == -1) return;
-                    _handle = handle;
-                    FilePath = path;
-                }
+                Open(Path.Combine(directory, "screenshotx.log"));
             }
             catch (Exception)
             {
                 // If the log directory isn't writable the app runs as usual, just without a log.
-                Close();
             }
+        }
+    }
+
+    /// <summary>Opens the log, starting a new file when the one there has grown too long.</summary>
+    private static void Open(string path)
+    {
+        Close();
+        long length = File.Exists(path) ? new FileInfo(path).Length : 0;
+        if (length > RotateBytes)
+        {
+            try
+            {
+                File.Move(path, path + ".1", overwrite: true);
+                length = 0;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* Another process may be rotating; keep appending safely. */ }
+        }
+        _room = Math.Max(RotateBytes - length, RotateBytes / 16);
+
+        fixed (char* name = path)
+        {
+            var handle = PInvoke.CreateFile(
+                name,
+                FileAppendData | Synchronize,
+                FILE_SHARE_MODE.FILE_SHARE_READ | FILE_SHARE_MODE.FILE_SHARE_WRITE | FILE_SHARE_MODE.FILE_SHARE_DELETE,
+                null,
+                FILE_CREATION_DISPOSITION.OPEN_ALWAYS,
+                FILE_FLAGS_AND_ATTRIBUTES.FILE_ATTRIBUTE_NORMAL,
+                default);
+            if (handle.IsNull || (nint)handle.Value == -1) return;
+            _handle = handle;
+            FilePath = path;
         }
     }
 
@@ -77,6 +92,8 @@ internal static unsafe class Log
                     uint written = 0;
                     PInvoke.WriteFile(_handle, p, (uint)bytes.Length, &written, null);
                 }
+                _room -= bytes.Length;
+                if (_room < 0 && FilePath is { } path) Open(path);
             }
             catch (Exception)
             {
@@ -85,12 +102,13 @@ internal static unsafe class Log
         }
     }
 
-    private static void Close()
+    internal static void Close()
     {
-        if (!_handle.IsNull)
+        lock (Gate)
         {
-            PInvoke.CloseHandle(_handle);
+            if (!_handle.IsNull) PInvoke.CloseHandle(_handle);
             _handle = default;
+            FilePath = null;
         }
     }
 }

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Windows.Win32.UI.Input.KeyboardAndMouse;
 
 namespace ScreenShotX.App;
@@ -9,7 +10,11 @@ namespace ScreenShotX.App;
 internal static class AppSettings
 {
     private static FileSystemWatcher? _watcher;
-    private static string _lastText = "";
+
+    // What the file held when it was last read or written. With it, what this run changed and what
+    // somebody changed in the file are told apart, so neither is lost.
+    private const string NoSettings = "{}";
+    private static string _known = NoSettings;
 
     public static Settings Current { get; private set; } = new();
 
@@ -22,13 +27,16 @@ internal static class AppSettings
     public static bool IsCustomPath { get; private set; }
 
     /// <summary>
-    /// True while the file on disk cannot be parsed. It is then left alone, never replaced with
-    /// defaults (spec 05 §5.5), so nothing is saved until it has been fixed.
+    /// Why the file could not be read the last time, or null: a <see cref="JsonException"/> when it
+    /// was not understood. It is then left as it is (spec 05 §5.5) until it can be read again.
     /// </summary>
-    public static bool Unreadable { get; private set; }
+    public static Exception? ReadError { get; private set; }
 
-    /// <summary>Reads the settings file. A missing file means defaults; a broken one is reported and ignored.</summary>
-    /// <returns>False if the file exists but could not be understood.</returns>
+    /// <summary>A change somebody else made to the file was found while saving and is now in effect too.</summary>
+    public static event Action? TakenOver;
+
+    /// <summary>Reads the settings file at the start. No file means the defaults.</summary>
+    /// <returns>False if there is a file but it could not be read; <see cref="ReadError"/> says why.</returns>
     public static bool Load(string? path = null)
     {
         if (path is not null)
@@ -36,31 +44,114 @@ internal static class AppSettings
             FilePath = Path.GetFullPath(path);
             IsCustomPath = true;
         }
-        string text;
+        (_known, Current) = (NoSettings, new Settings());
+        ReloadIfChanged();
+        return ReadError is null;
+    }
+
+    /// <summary>
+    /// Takes over what changed in the file since it was last read or written; a change of this run
+    /// that could not be saved stays. Returns true if new settings are now in effect.
+    /// </summary>
+    public static bool ReloadIfChanged()
+    {
+        if (Read() is not { } file || file.Text == _known) return false;
+        Replace(Current.WithChanges(Settings.FromJson(_known), file.Settings));
+        _known = file.Text;
+        return true;
+    }
+
+    /// <summary>Writes the settings. Returns false if that is not possible; the caller must tell the user (spec 05 §5.1).</summary>
+    public static bool Save()
+    {
+        if (Read() is not { } file) return false;
+        bool foreign = file.Text != _known;
+        if (foreign)
+        {
+            Replace(file.Settings.WithChanges(Settings.FromJson(_known), Current));
+            _known = file.Text;
+        }
         try
         {
-            text = File.Exists(FilePath) ? File.ReadAllText(FilePath) : "";
-        }
-        catch (Exception ex)
-        {
-            Log.Error("The settings file could not be read", ex);
-            return false;
-        }
-        _lastText = text;
-        try
-        {
-            Current = text.Length == 0 ? new Settings() : Settings.FromJson(text);
-            Unreadable = false;
-            Lang.Apply(Current.Language);
+            string text = Current.ToJson();
+            Patiently(() =>
+            {
+                SafeFile.WriteText(FilePath, text);
+                return true;
+            });
+            _known = text;
             return true;
         }
         catch (Exception ex)
         {
-            // Keep whatever was in effect: a half-saved edit must not reset everything.
-            Log.Error("The settings file could not be parsed; it is left as it is", ex);
-            Unreadable = true;
+            Log.Error("The settings file could not be written", ex);
             return false;
         }
+        finally
+        {
+            if (foreign) TakenOver?.Invoke();
+        }
+    }
+
+    private static (string Text, Settings Settings)? Read()
+    {
+        try
+        {
+            var file = Patiently(() =>
+            {
+                string text = ReadText();
+                return (text, Settings.FromJson(text));
+            });
+            ReadError = null;
+            return file;
+        }
+        catch (Exception ex)
+        {
+            // Tried again every few seconds: said once.
+            if (ReadError?.GetType() != ex.GetType()) Log.Error("The settings file could not be read; it is left as it is", ex);
+            ReadError = ex;
+            return null;
+        }
+    }
+
+    /// <summary>A file that is gone says nothing new: its drive may be away, or an editor is replacing it.</summary>
+    private static string ReadText()
+    {
+        try
+        {
+            return File.ReadAllText(FilePath);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return _known;
+        }
+    }
+
+    /// <summary>
+    /// Another program may hold the file, or be half way through writing it: both pass in a
+    /// moment. When they did not the last time, one try is enough.
+    /// </summary>
+    private static T Patiently<T>(Func<T> work)
+    {
+        int most = ReadError is null ? 5 : 1;
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return work();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException && attempt < most)
+            {
+                Thread.Sleep(40);
+            }
+        }
+    }
+
+    /// <summary>Puts new settings into effect; the caller saves them.</summary>
+    public static void Replace(Settings settings)
+    {
+        Current = settings;
+        Lang.Apply(settings.Language);
     }
 
     /// <summary>The user's home folder, the meaning of "~" in folder settings.</summary>
@@ -79,63 +170,13 @@ internal static class AppSettings
             _ => null,
         } is { Length: > 0 } known ? known : null);
 
-    /// <summary>Puts new settings into effect; the caller saves them.</summary>
-    public static void Replace(Settings settings)
-    {
-        Current = settings;
-        Lang.Apply(settings.Language);
-    }
-
-    /// <summary>Re-reads the file if its content changed. Returns true if new settings are now in effect.</summary>
-    public static bool ReloadIfChanged()
-    {
-        try
-        {
-            string text = File.Exists(FilePath) ? File.ReadAllText(FilePath) : "";
-            if (text == _lastText) return false;
-        }
-        catch (IOException)
-        {
-            // Still being written; the next change notification will bring us back.
-            return false;
-        }
-        return Load();
-    }
-
-    /// <summary>Writes the settings. Returns false if the file is not writable; the caller must tell the user (spec 05 §5.1).</summary>
-    public static bool Save()
-    {
-        if (Unreadable)
-        {
-            Log.Warn("The settings file cannot be parsed; changes are not saved until it is fixed");
-            return false;
-        }
-        try
-        {
-            string text = Current.ToJson();
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            // Write beside the file and swap, so a crash cannot leave half a file.
-            string temporary = FilePath + ".tmp";
-            File.WriteAllText(temporary, text);
-            File.Move(temporary, FilePath, overwrite: true);
-            _lastText = text;
-            return true;
-        }
-        catch (Exception ex)
-        {
-            Log.Error("The settings file could not be written", ex);
-            try { File.Delete(FilePath + ".tmp"); } catch (Exception) { /* nothing more to do */ }
-            return false;
-        }
-    }
-
     /// <summary>
     /// Whether the settings file can be written right now, tried without changing it: the file
     /// may be read-only or sit in a folder that needs administrator rights (spec 06 §6.4).
     /// </summary>
     public static bool CanWrite()
     {
-        if (Unreadable) return false;
+        if (ReadError is not null) return false;
         try
         {
             string directory = Path.GetDirectoryName(FilePath)!;

@@ -1,0 +1,7 @@
+T:System.Runtime.Intrinsics.Vector256;The published program is compiled for every x64 processor, so this is never faster there and code behind IsHardwareAccelerated never runs. Use Vector128.
+T:System.Runtime.Intrinsics.Vector512;See Vector256.
+T:System.Runtime.Intrinsics.X86.Avx;Not supported in the published program: the branch would be dead. Use Vector128, Sse2, Ssse3 or Sse41.
+T:System.Runtime.Intrinsics.X86.Avx2;Not supported in the published program: the branch would be dead. Use Vector128, Sse2, Ssse3 or Sse41.
+M:System.IO.File.Create(System.String);Empties a file before the new content is there. Use SafeFile.
+M:System.IO.File.WriteAllText(System.String,System.String);Leaves half a file when it fails. Use SafeFile.WriteText.
+M:System.IO.File.WriteAllBytes(System.String,System.Byte[]);Leaves half a file when it fails. Use SafeFile.WriteBytes.

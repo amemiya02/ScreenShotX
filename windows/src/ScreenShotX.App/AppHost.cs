@@ -16,50 +16,50 @@ namespace ScreenShotX.App;
 /// </summary>
 internal sealed unsafe class AppHost : Win32Window
 {
-    public const string ClassName = "ScreenShotX.Host";
-
-    /// <summary>Tags our WM_COPYDATA payload so stray messages from other programs are ignored.</summary>
-    public const nuint CommandMagic = 0x53535832; // "SSX2"
-
     private const uint TrayMessage = PInvoke.WM_APP + 1;
     private const uint RunCommandsMessage = PInvoke.WM_APP + 2;
     private const uint SettingsTouchedMessage = PInvoke.WM_APP + 3;
     private const uint NotifyMessage = PInvoke.WM_APP + 4;
     private const uint UpdateResultMessage = PInvoke.WM_APP + 5;
     private const uint UpdateInstallMessage = PInvoke.WM_APP + 6;
-    private const uint BalloonClicked = PInvoke.WM_USER + 5; // NIN_BALLOONUSERCLICK
+    // NIN_BALLOONHIDE, NIN_BALLOONTIMEOUT and NIN_BALLOONUSERCLICK.
+    private const uint BalloonHidden = PInvoke.WM_USER + 3, BalloonTimedOut = PInvoke.WM_USER + 4, BalloonClicked = PInvoke.WM_USER + 5;
     private const uint TrayIconId = 1;
-    private const nuint SettingsTimer = 1, UpdateTimer = 2, CornerTimer = 3, UpdateInstallTimer = 4;
-    private const uint FirstUpdateCheckDelay = 8_000, UpdateCheckInterval = 3_600_000, CornerInterval = 100;
+    private const nuint SettingsTimer = 1, UpdateTimer = 2, CornerTimer = 3, UpdateInstallTimer = 4, TrayTimer = 5, CommandTimer = 6;
+    private const uint FirstUpdateCheckDelay = 8_000, UpdateCheckInterval = 3_600_000, CornerInterval = 100, SettingsRetryDelay = 5_000,
+        TrayInterval = 1_000, CommandInterval = 200;
     private const nuint FirstDelayTimer = 100;
     private const int MenuSnip = 1, MenuExit = 2, MenuPaste = 3, MenuTogglePins = 4, MenuDisableHotkeys = 5, MenuPreferences = 6,
         MenuSnipAndCopy = 7, MenuCustomCapture = 8, MenuClearHistory = 9, MenuHelp = 10, MenuCheckUpdates = 11, MenuDownloadUpdate = 12, MenuScrollCapture = 13;
     private const int ErrorHotkeyAlreadyRegistered = 1409;
 
-    /// <summary>Every global hotkey: where its key comes from in the settings, and the command it runs.</summary>
-    private static readonly (int Id, Func<string> Name, Func<HotkeySettings, string> Key, Command Command)[] HotkeyTable =
+    /// <summary>Every global hotkey: its name in the settings (<c>hotkeys.*</c>), and the command it runs.</summary>
+    private static readonly (int Id, Func<string> Name, string Action, Command Command)[] HotkeyTable =
     [
-        (1, () => Strings.MenuSnip, h => h.Capture, new CaptureCommand()),
-        (2, () => Strings.MenuPaste, h => h.Pin, new PinCommand()),
-        (3, () => Strings.MenuTogglePins, h => h.TogglePins, new PinsCommand(Toggle.Flip)),
-        (4, () => Strings.CommandSnipAndCopy, h => h.CaptureAndCopy, new CaptureCommand { Outputs = CaptureOutputs.Clipboard }),
-        (5, () => Strings.CommandClickThrough, h => h.ToggleClickThrough, new ClickThroughCommand()),
-        (6, () => Strings.MenuCustomCapture, h => h.CustomCapture, new CustomCaptureCommand()),
-        (7, () => Strings.CommandSwitchGroup, h => h.SwitchGroup, new GroupCommand(GroupAction.Next)),
-        (8, () => Strings.CommandPasteAsImage, h => h.PasteAsImage, new PasteConvertedCommand(AsImage: true)),
-        (9, () => Strings.CommandPasteAsText, h => h.PasteAsText, new PasteConvertedCommand(AsImage: false)),
-        (10, () => Strings.MenuScrollCapture, h => h.ScrollCapture, new CaptureCommand { Scroll = true }),
+        (1, () => Strings.MenuSnip, "capture", new CaptureCommand()),
+        (2, () => Strings.MenuPaste, "pin", new PinCommand()),
+        (3, () => Strings.MenuTogglePins, "togglePins", new PinsCommand(Toggle.Flip)),
+        (4, () => Strings.CommandSnipAndCopy, "captureAndCopy", new CaptureCommand { Outputs = CaptureOutputs.Clipboard }),
+        (5, () => Strings.CommandClickThrough, "toggleClickThrough", new ClickThroughCommand()),
+        (6, () => Strings.MenuCustomCapture, "customCapture", new CustomCaptureCommand()),
+        (7, () => Strings.CommandSwitchGroup, "switchGroup", new GroupCommand(GroupAction.Next)),
+        (10, () => Strings.MenuScrollCapture, "scrollCapture", new CaptureCommand { Scroll = true }),
     ];
 
     private readonly CaptureSession _session = new();
-    private readonly Queue<(string Directory, string[] Args)> _pendingCommands = new();
+    private readonly PendingCommands _commands = new();
     private readonly Dictionary<nuint, Command> _delayed = new();
     private readonly List<int> _registeredHotkeys = new();
+    /// <summary>Why the hotkey of an action does not work, for those that do not.</summary>
+    private readonly Dictionary<string, string> _hotkeyProblems = new();
+    // The settings the hotkeys and the corners were last set up from; null: not set up.
+    private string? _hotkeysFrom, _cornersFrom;
     private readonly HotCornerWatcher _corners = new();
-    private readonly ConcurrentQueue<(string Title, string Text, bool Warning, Action? Click)> _notifications = new();
+    // Notices of worker threads on their way to this one, and those that wait for their turn on the screen.
+    private readonly ConcurrentQueue<Notice> _posted = new();
+    private readonly NoticeQueue _notices = new();
     private List<RectI> _screens = new();
-    private int _cornerTicks;
-    private Action? _balloonClick;
+    private bool _settingsReported;
     private ReleaseInfo? _availableUpdate;
     private bool _availableUpdateInstallable;
     private volatile UpdateOutcome? _updateOutcome;
@@ -68,13 +68,14 @@ internal sealed unsafe class AppHost : Win32Window
     private readonly uint _taskbarCreated;
     private nuint _nextDelayTimer = FirstDelayTimer;
     private HICON _icon;
-    private bool _trayAdded;
+    private bool _trayAdded, _trayFailed;
+    private string _tip = "";
 
     public AppHost()
     {
         // A message-only window would not receive broadcasts (taskbar re-creation,
         // display changes), so this is an ordinary top-level window that is never shown.
-        Create(ClassName, Strings.AppName, WINDOW_STYLE.WS_POPUP, WINDOW_EX_STYLE.WS_EX_TOOLWINDOW, new RectI(0, 0, 0, 0));
+        Create(SingleInstance.WindowClass, Strings.AppName, WINDOW_STYLE.WS_POPUP, WINDOW_EX_STYLE.WS_EX_TOOLWINDOW, new RectI(0, 0, 0, 0));
         _taskbarCreated = PInvoke.RegisterWindowMessage("TaskbarCreated");
         // Started as administrator, the window would not get Explorer's broadcast otherwise, and
         // the tray icon would stay lost after Explorer restarts. Command lines from ordinary
@@ -84,28 +85,29 @@ internal sealed unsafe class AppHost : Win32Window
         SnipHistory.Directory = Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "snips");
         _session.RegionsFile = Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "regions.txt");
         // Each tool's colour and size, kept between runs (spec 02 §2.3); region presets are settings.
-        AnnotationEditor.StylesFile = Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "toolstyles.json");
+        SavedStyles.File = Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "toolstyles.json");
         _session.SettingsChanged = SaveSettings;
         _session.Prepare();
-        // Pins from the last run come back before anything else can add new ones (spec 06 §6.6).
-        // Beside the settings file, so a different settings file brings its own set of pins.
+        // The pins are kept beside the settings file, so a different settings file brings its own set of them.
         // With "auto backup" off nothing of the pins is written or read; what is on disk stays (spec 03 §3.7).
         PinStore.Directory = AppSettings.Current.AutoBackup ? Path.Combine(Path.GetDirectoryName(AppSettings.FilePath)!, "pins") : null;
-        PinWindow.Annotate = pin => _session.StartForPin(pin);
-        int restored = PinStore.Restore();
-        if (restored > 0) Log.Info($"{restored} pins restored");
-        AddTrayIcon();
-        ApplyHotkeys(reportFailures: true);
-        ApplyCorners(reportProblems: true);
-        ReportUnreadableSettings();
-
-        // Quick saves finish on worker threads; their notifications come back here.
+        PinWindow.Annotate = _session.StartForPin;
+        // Messages from worker threads come back here; one can be about the pins already.
         HWND host = Handle;
         Feedback.Notifier = (title, text, warning, click) =>
         {
-            _notifications.Enqueue((title, text, warning, click));
+            _posted.Enqueue(new Notice(title, text, warning, click));
             PInvoke.PostMessage(host, NotifyMessage, default, default);
         };
+        // The groups are there from here on; the pins of the last run appear while the program
+        // is in use already, below whatever is pinned meanwhile (spec 03 §3.7).
+        PinStore.Restore(UpdateTrayTip);
+        ServeTray();
+        ApplyHotkeys(reportFailures: true);
+        ApplyCorners(reportProblems: true);
+        ReportUnreadableSettings();
+        AppSettings.TakenOver += ApplySettings;
+
         // Installing an update: asked for by the user, never while a capture is open (spec 06 §6.7).
         _updateFlow = new UpdateFlow(Handle, UpdateInstallMessage, UpdateInstallTimer, () => _session.IsBusy, (title, text, warning, click) => Notify(title, text, warning, click), Destroy);
         // The quiet update check, a little after the start and then whenever a day has passed (spec 06 §6.7).
@@ -119,8 +121,7 @@ internal sealed unsafe class AppHost : Win32Window
                 ApplyHotkeys(reportFailures: false);
                 return;
             }
-            foreach (int id in _registeredHotkeys) PInvoke.UnregisterHotKey(Handle, id);
-            _registeredHotkeys.Clear();
+            ClearHotkeys();
         };
 
         // Hand edits to the settings file take effect without a restart.
@@ -128,7 +129,7 @@ internal sealed unsafe class AppHost : Win32Window
         AppSettings.Watch(() => PInvoke.PostMessage(handle, SettingsTouchedMessage, default, default));
 
         // A new interface language (spec 05 §5.7): the tray tip and an open capture show it at once;
-        // menus are built each time they open, and form windows follow by themselves.
+        // menus are built each time they open, and the preferences window follows by itself.
         Lang.Changed += OnLanguageChanged;
     }
 
@@ -138,14 +139,12 @@ internal sealed unsafe class AppHost : Win32Window
         if (_session.IsBusy) _session.InvalidateTexts();
     }
 
-    public int Run()
+    public static int Run()
     {
         while (PInvoke.GetMessage(out var msg, default, 0, 0).Value > 0)
         {
             // Keyboard navigation and accelerators of the WinUI windows, once WinUI is loaded.
             if (Fluent.XamlHost.PreTranslate(&msg)) continue;
-            // Tab, Enter and Esc in the custom capture window work the way they do in any dialog.
-            if (FormWindow.HandleDialogMessage(&msg)) continue;
             PInvoke.TranslateMessage(in msg);
             PInvoke.DispatchMessage(in msg);
         }
@@ -172,7 +171,7 @@ internal sealed unsafe class AppHost : Win32Window
                 return (LRESULT)(ReceiveCommands((COPYDATASTRUCT*)lParam.Value) ? 1 : 0);
 
             case RunCommandsMessage:
-                while (_pendingCommands.TryDequeue(out var pending)) RunCommand(pending.Args, pending.Directory);
+                RunPending();
                 return default;
 
             case SettingsTouchedMessage:
@@ -185,7 +184,8 @@ internal sealed unsafe class AppHost : Win32Window
                 return default;
 
             case NotifyMessage:
-                while (_notifications.TryDequeue(out var note)) Notify(note.Title, note.Text, note.Warning, note.Click);
+                while (_posted.TryDequeue(out var notice)) _notices.Add(notice);
+                ServeTray();
                 return default;
 
             case UpdateResultMessage:
@@ -200,6 +200,7 @@ internal sealed unsafe class AppHost : Win32Window
             case PInvoke.WM_DPICHANGED:
                 // Rebuild immediately so the next capture never uses stale monitor geometry (spec 06 §6.2).
                 _session.Prepare();
+                if (_corners.IsWatching) _screens = [.. Monitors.Enumerate().Select(m => m.Bounds)];
                 return default;
 
             case PInvoke.WM_SETTINGCHANGE:
@@ -230,7 +231,7 @@ internal sealed unsafe class AppHost : Win32Window
                 {
                     // Explorer restarted and dropped every tray icon.
                     _trayAdded = false;
-                    AddTrayIcon();
+                    ServeTray();
                     return default;
                 }
                 break;
@@ -254,14 +255,8 @@ internal sealed unsafe class AppHost : Win32Window
         PInvoke.KillTimer(Handle, id);
         if (id == SettingsTimer)
         {
-            if (!AppSettings.ReloadIfChanged())
-            {
-                ReportUnreadableSettings();
-                return;
-            }
-            Log.Info("Settings file changed, reloaded");
-            ApplyHotkeys(reportFailures: true);
-            ApplyCorners(reportProblems: true);
+            if (AppSettings.ReloadIfChanged()) ApplySettings();
+            ReportUnreadableSettings();
         }
         else if (id == UpdateTimer)
         {
@@ -269,32 +264,40 @@ internal sealed unsafe class AppHost : Win32Window
             if (AppSettings.Current.CheckForUpdates && UpdateCheck.IsDue(Updater.LastCheckUtc, DateTime.UtcNow))
                 CheckForUpdates(answer: false);
         }
-        else if (_delayed.Remove(id, out var command))
+        else if (id == TrayTimer)
         {
-            Execute(command, Stopwatch.GetTimestamp());
+            ServeTray();
+        }
+        else if (id == CommandTimer)
+        {
+            RunPending();
+        }
+        else if (_delayed.Remove(id, out var command) && _commands.Add(command))
+        {
+            RunPending();
         }
     }
 
     // ---- Commands ----
 
-    /// <summary>Runs a command line once the message loop is running; used for the launch that starts the app.</summary>
-    public void Enqueue(string baseDirectory, string[] args)
+    /// <summary>
+    /// Takes a command to be performed once the message loop gets to it: one from a command line, of
+    /// this launch or a later one. False when the app is leaving and will not perform it.
+    /// </summary>
+    public bool Enqueue(Command command)
     {
-        _pendingCommands.Enqueue((baseDirectory, args));
+        if (!_commands.Add(command)) return false;
         PInvoke.PostMessage(Handle, RunCommandsMessage, default, default);
+        return true;
     }
 
-    /// <summary>Runs a command given as words, the same form a command line takes (spec 04 §4.7).</summary>
-    public void RunCommand(string[] args, string baseDirectory)
+    /// <summary>Performs the commands whose turn has come. Those that wait for a capture to close are looked at again soon.</summary>
+    private void RunPending()
     {
-        // The sending process has checked the words already; this only fails for a stray message.
-        if (CommandLine.Parse(args, baseDirectory, out string? error) is not { Command: { } command })
-        {
-            if (error is not null) Log.Warn($"Command not understood: {error}");
-            return;
-        }
-        if (command is HelpCommand or VersionCommand) return;
-        Run(command);
+        // Told to exit: the open capture goes, and what was asked for before is still done.
+        if (_commands.Closed) _session.Cancel("exiting");
+        while (_commands.Next(_session.IsBusy) is { } command) Run(command);
+        if (_commands.Any) PInvoke.SetTimer(Handle, CommandTimer, CommandInterval, null);
     }
 
     /// <summary>Runs a command now, or after its delay when it is a capture that asks for one.</summary>
@@ -314,8 +317,8 @@ internal sealed unsafe class AppHost : Win32Window
     /// <summary>The single place every entry point ends up: hotkeys, tray, menu and command line.</summary>
     private void Execute(Command command, long trigger)
     {
-        // While a capture is in progress the app's own commands do nothing (spec 01 §1.12),
-        // except leaving.
+        // While a capture is in progress hotkeys and the like do nothing (spec 01 §1.12), except
+        // leaving. Commands of a command line do not get here before it has closed (RunPending).
         if (_session.IsBusy && command is not QuitCommand) return;
 
         switch (command)
@@ -352,10 +355,6 @@ internal sealed unsafe class AppHost : Win32Window
 
             case RestorePinsCommand:
                 PinTrayMenu.RestoreOffScreen();
-                break;
-
-            case PasteConvertedCommand paste:
-                PasteConverted.Run(paste.AsImage, Handle);
                 break;
 
             case ClearHistoryCommand:
@@ -405,30 +404,23 @@ internal sealed unsafe class AppHost : Win32Window
 
     private bool ReceiveCommands(COPYDATASTRUCT* data)
     {
-        if (data is null || data->dwData != CommandMagic || data->lpData is null) return false;
-        if (data->cbData < 2 * sizeof(char) || (data->cbData & 1) != 0 || data->cbData > 1024 * 1024) return false;
-
-        // The sender's working directory, for relative file paths, then the words, each ended by a
-        // NUL so that words containing line breaks (pin --text) arrive intact.
-        int chars = (int)(data->cbData / sizeof(char));
-        if (((char*)data->lpData)[chars - 1] != '\0') return false;
-        string text = new((char*)data->lpData, 0, chars);
-        string[] words = text.Split('\0');
-        if (words.Length < 2) return false;
-
-        // The sending process is blocked until we return, so only queue here and run afterwards.
-        Enqueue(words[0], words[1..^1]);
-        return true;
+        if (!SingleInstance.Unpack(data, out string directory, out string[] words)) return false;
+        // The sending process has checked the words already; this only fails for one of another version.
+        if (CommandLine.Parse(words, directory, out string? error) is not { } invocation)
+        {
+            Log.Warn($"Command not understood: {error}");
+            return false;
+        }
+        // The sending process is blocked until we return, so the command is only taken here and run
+        // afterwards. Without one the sender asks whether an instance is here to stay.
+        return invocation.Command is { } command ? Enqueue(command) : !_commands.Closed;
     }
 
-    // The window writes the settings itself and says so when it cannot.
-    private void OpenPreferences() => SettingsWindow.Open(
-        applied: () =>
-        {
-            ApplyHotkeys(reportFailures: true);
-            ApplyCorners(reportProblems: true);
-        },
-        checkUpdates: () => CheckForUpdates(answer: true));
+    // The window writes the settings itself. What is wrong with them it says beside the setting.
+    private void OpenPreferences() => SettingsWindow.Open(new SettingsHost(
+        Applied: () => ApplySettings(report: false),
+        CheckUpdates: () => CheckForUpdates(answer: true),
+        HotkeyProblem: action => _hotkeyProblems.GetValueOrDefault(action)));
 
     /// <summary>The custom capture dialog (spec 04 §4.7), starting from the region of the last capture.</summary>
     private void OpenCustomCapture()
@@ -449,24 +441,42 @@ internal sealed unsafe class AppHost : Win32Window
 
     // ---- Hot corners ----
 
+    /// <summary>New settings are in effect, from a file edited by hand.</summary>
+    private void ApplySettings()
+    {
+        Log.Info("New settings");
+        ApplySettings(report: true);
+        SettingsWindow.Current?.Refresh();
+    }
+
+    private void ApplySettings(bool report)
+    {
+        ApplyHotkeys(report);
+        ApplyCorners(report);
+    }
+
     /// <summary>Reads the corners' commands from the settings and watches the pointer only if there are any.</summary>
     private void ApplyCorners(bool reportProblems)
     {
-        var problems = _corners.Configure(AppSettings.Current);
+        var settings = AppSettings.Current;
+        string from = string.Join('\n', settings.HotCorners.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => $"{c.Key}={c.Value}").Prepend(settings.HotCornersEnabled.ToString()));
+        if (from == _cornersFrom) return;
+        _cornersFrom = from;
+        var problems = _corners.Configure(settings);
         PInvoke.KillTimer(Handle, CornerTimer);
-        if (_corners.IsWatching) PInvoke.SetTimer(Handle, CornerTimer, CornerInterval, null);
+        if (_corners.IsWatching)
+        {
+            _screens = [.. Monitors.Enumerate().Select(m => m.Bounds)];
+            PInvoke.SetTimer(Handle, CornerTimer, CornerInterval, null);
+        }
         if (reportProblems && problems.Count > 0) Notify(Strings.CornerProblemTitle, string.Join("\n", problems), warning: true);
     }
 
     private void OnCornerTick()
     {
-        // The screens rarely change; looking them up now and then is enough.
-        if (_cornerTicks++ % 20 == 0 || _screens.Count == 0) _screens = [.. Monitors.Enumerate().Select(m => m.Bounds)];
-
         // Never while a capture is open (spec 04 §4.7): the pointer then counts as being nowhere.
         PointI? pointer = !_session.IsBusy && PInvoke.GetCursorPos(out var pt) ? new PointI(pt.X, pt.Y) : null;
-        bool buttonDown = IsButtonDown(VIRTUAL_KEY.VK_LBUTTON) || IsButtonDown(VIRTUAL_KEY.VK_RBUTTON) || IsButtonDown(VIRTUAL_KEY.VK_MBUTTON);
-        if (_corners.Tick(pointer, buttonDown, _screens, Environment.TickCount64) is { } command)
+        if (_corners.Tick(pointer, () => IsButtonDown(VIRTUAL_KEY.VK_LBUTTON) || IsButtonDown(VIRTUAL_KEY.VK_RBUTTON) || IsButtonDown(VIRTUAL_KEY.VK_MBUTTON), _screens, Environment.TickCount64) is { } command)
         {
             Log.Info($"Hot corner: {command.GetType().Name}");
             Run(command);
@@ -504,26 +514,33 @@ internal sealed unsafe class AppHost : Win32Window
     private void OnUpdateResult()
     {
         bool answer = _updateAnswerWanted;
-        // The answer may be a message box; until it is closed no second check is started.
-        if (_updateOutcome is { } outcome && Updater.Present(outcome, answer, Updater.Version, Notify, _updateFlow.Offer) is { } changed)
+        try
         {
-            _availableUpdate = changed.Release;
-            _availableUpdateInstallable = changed.Release is { } release && UpdateInstaller.Obstacle(release, out _) == UpdateProblem.None;
+            // The answer may be a message box; until it is closed no second check is started.
+            if (_updateOutcome is { } outcome && Updater.Present(outcome, answer, Updater.Version, Notify, _updateFlow.Offer) is { } changed)
+                (_availableUpdate, _availableUpdateInstallable) = (changed.Release, changed.Installable);
         }
-        _checkingUpdates = false;
-        _updateAnswerWanted = false;
+        finally
+        {
+            _checkingUpdates = false;
+            _updateAnswerWanted = false;
+        }
     }
-
 
     // ---- Hotkeys ----
 
     /// <summary>Registers the hotkeys the settings ask for, replacing whatever was registered.</summary>
     private void ApplyHotkeys(bool reportFailures)
     {
-        foreach (int id in _registeredHotkeys) PInvoke.UnregisterHotKey(Handle, id);
-        _registeredHotkeys.Clear();
-
         var settings = AppSettings.Current;
+        string[] keys = [.. HotkeyTable.Select(h => (string)settings.Value("hotkeys." + h.Action)!)];
+        string from = string.Join('\n', [settings.HotkeysEnabled.ToString(), settings.AllowSimpleHotkeys.ToString(), .. keys]);
+        // Nothing to do for other settings, unless a key was taken that may be free by now.
+        if (from == _hotkeysFrom && _hotkeyProblems.Count == 0) return;
+        ClearHotkeys();
+        _hotkeysFrom = from;
+        var before = new Dictionary<string, string>(_hotkeyProblems);
+        _hotkeyProblems.Clear();
         if (!settings.HotkeysEnabled)
         {
             Log.Info("Global hotkeys are disabled");
@@ -531,20 +548,24 @@ internal sealed unsafe class AppHost : Win32Window
             return;
         }
 
-        var problems = new List<string>();
-        foreach (var (id, nameOf, keyOf, _) in HotkeyTable)
+        for (int i = 0; i < keys.Length; i++)
         {
-            string name = nameOf();
-            string text = keyOf(settings.Hotkeys);
+            var (id, name, action, text) = (HotkeyTable[i].Id, HotkeyTable[i].Name(), HotkeyTable[i].Action, keys[i]);
             if (string.IsNullOrWhiteSpace(text)) continue; // not set
+            int twin = Array.FindIndex(keys, 0, i, k => Hotkey.Same(k, text));
 
             if (!Hotkey.TryParse(text, out var hotkey) || !AppSettings.ToNative(hotkey, out var modifiers, out uint key))
             {
-                problems.Add(string.Format(Strings.HotkeyInvalid, name, text));
+                _hotkeyProblems[action] = string.Format(Strings.HotkeyInvalid, name, text);
+            }
+            else if (twin >= 0)
+            {
+                // The system would refuse it too, but as if another program had the key.
+                _hotkeyProblems[action] = string.Format(Strings.HotkeyTwice, name, hotkey.ToDisplayString(), HotkeyTable[twin].Name());
             }
             else if (hotkey.IsSimple && !settings.AllowSimpleHotkeys)
             {
-                problems.Add(string.Format(Strings.HotkeyTooSimple, name, hotkey.ToDisplayString()));
+                _hotkeyProblems[action] = string.Format(Strings.HotkeyTooSimple, name, hotkey.ToDisplayString());
             }
             else if (PInvoke.RegisterHotKey(Handle, id, modifiers | HOT_KEY_MODIFIERS.MOD_NOREPEAT, key))
             {
@@ -553,16 +574,24 @@ internal sealed unsafe class AppHost : Win32Window
             else
             {
                 int error = Marshal.GetLastPInvokeError();
-                problems.Add(string.Format(error == ErrorHotkeyAlreadyRegistered ? Strings.HotkeyInUse : Strings.HotkeyFailedOther, name, hotkey.ToDisplayString()));
+                _hotkeyProblems[action] = string.Format(error == ErrorHotkeyAlreadyRegistered ? Strings.HotkeyInUse : Strings.HotkeyFailedOther, name, hotkey.ToDisplayString());
                 Log.Warn($"Hotkey {hotkey} could not be registered, error {error}");
             }
         }
-        Log.Info($"{_registeredHotkeys.Count} global hotkeys registered, {problems.Count} problems");
+        Log.Info($"{_registeredHotkeys.Count} global hotkeys registered, {_hotkeyProblems.Count} problems");
 
         UpdateTrayTip();
         // A failed registration must be reported with its reason, never silently (spec 04 §4.2).
-        if (reportFailures && problems.Count > 0)
-            Notify(Strings.HotkeyFailedTitle, string.Join("\n", problems) + "\n" + Strings.HotkeyFailedHint, warning: true);
+        var added = _hotkeyProblems.Where(p => before.GetValueOrDefault(p.Key) != p.Value).Select(p => p.Value).ToList();
+        if (reportFailures && added.Count > 0)
+            Notify(Strings.HotkeyFailedTitle, string.Join("\n", added) + "\n" + Strings.HotkeyFailedHint, warning: true);
+    }
+
+    private void ClearHotkeys()
+    {
+        foreach (int id in _registeredHotkeys) PInvoke.UnregisterHotKey(Handle, id);
+        _registeredHotkeys.Clear();
+        _hotkeysFrom = null;
     }
 
     private void SetHotkeysEnabled(bool enabled)
@@ -571,11 +600,12 @@ internal sealed unsafe class AppHost : Win32Window
         AppSettings.Current.HotkeysEnabled = enabled;
         SaveSettings();
         ApplyHotkeys(reportFailures: enabled);
+        SettingsWindow.Current?.Refresh();
     }
 
     /// <summary>The key currently registered for a hotkey, or null.</summary>
     private string? ActiveKey(int id) =>
-        _registeredHotkeys.Contains(id) && Hotkey.TryParse(HotkeyTable.First(h => h.Id == id).Key(AppSettings.Current.Hotkeys), out var hotkey)
+        _registeredHotkeys.Contains(id) && Hotkey.TryParse((string?)AppSettings.Current.Value("hotkeys." + HotkeyTable.First(h => h.Id == id).Action), out var hotkey)
             ? hotkey.ToDisplayString()
             : null;
 
@@ -583,14 +613,20 @@ internal sealed unsafe class AppHost : Win32Window
     private void SaveSettings()
     {
         if (AppSettings.Save()) return;
-        if (AppSettings.Unreadable) ReportUnreadableSettings();
-        else Notify(Strings.SettingsNotWritableTitle, Strings.SettingsNotWritable, warning: true);
+        if (AppSettings.ReadError is not null) ReportUnreadableSettings(again: true);
+        else Notify(Strings.SettingsNotWritableTitle, string.Format(Strings.SettingsNotWritable, AppSettings.FilePath), warning: true);
     }
 
-    /// <summary>A settings file that cannot be parsed is reported, and left alone until it is fixed (spec 05 §5.5).</summary>
-    private void ReportUnreadableSettings()
+    /// <summary>
+    /// A settings file that cannot be read is reported, once, and left alone until it can be (spec
+    /// 05 §5.5). One that another program keeps to itself is tried again every few seconds.
+    /// </summary>
+    private void ReportUnreadableSettings(bool again = false)
     {
-        if (AppSettings.Unreadable) Notify(Strings.SettingsUnreadableTitle, Strings.SettingsUnreadable, warning: true);
+        var error = AppSettings.ReadError;
+        if (error is not null && (again || !_settingsReported)) Notify(Strings.SettingsUnreadableTitle, Strings.SettingsProblem(error), warning: true);
+        _settingsReported = error is not null;
+        if (error is not null and not System.Text.Json.JsonException) PInvoke.SetTimer(Handle, SettingsTimer, SettingsRetryDelay, null);
     }
 
     /// <summary>Reads the system's look again and, if it changed, redraws what the app draws itself (Theme).</summary>
@@ -603,6 +639,17 @@ internal sealed unsafe class AppHost : Win32Window
 
     // ---- Tray ----
 
+    /// <summary>
+    /// Puts the icon into the tray and shows the notices that wait. Tried again until both are done:
+    /// at sign-in the taskbar may not be ready yet, and one notice waits for the other to go.
+    /// </summary>
+    private void ServeTray()
+    {
+        if (!_trayAdded) AddTrayIcon();
+        if (_trayAdded) _notices.ShowNext(Environment.TickCount64, ShowNotice);
+        if (!_trayAdded || _notices.Any) PInvoke.SetTimer(Handle, TrayTimer, TrayInterval, null);
+    }
+
     private void AddTrayIcon()
     {
         if (_icon.IsNull)
@@ -612,17 +659,20 @@ internal sealed unsafe class AppHost : Win32Window
         data.uFlags = NOTIFY_ICON_DATA_FLAGS.NIF_MESSAGE | NOTIFY_ICON_DATA_FLAGS.NIF_ICON | NOTIFY_ICON_DATA_FLAGS.NIF_TIP;
         data.uCallbackMessage = TrayMessage;
         data.hIcon = _icon;
-        data.szTip = TipText();
+        data.szTip = _tip = TipText();
 
-        _trayAdded = PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_ADD, in data);
-        if (!_trayAdded) Log.Warn("Tray icon could not be added");
+        // A taskbar that answers too late may have added it all the same: then it can be changed.
+        bool again = _trayFailed;
+        _trayAdded = PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_ADD, in data) || PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_MODIFY, in data);
+        _trayFailed = !_trayAdded;
+        if (_trayFailed && !again) Log.Warn("The tray icon could not be added; trying again");
+        else if (_trayAdded && again) Log.Info("The tray icon is there now");
     }
 
     /// <summary>Version, the current capture and paste keys, and the number of pins (spec 04 §4.5).</summary>
     private string TipText()
     {
-        string version = typeof(AppHost).Assembly.GetName().Version?.ToString(3) ?? "";
-        string tip = $"{Strings.AppName} {version}\n" +
+        string tip = $"{Strings.AppName} {Updater.Version}\n" +
                      $"{Strings.MenuSnip}: {ActiveKey(1) ?? Strings.TipNoHotkey}\n" +
                      $"{Strings.MenuPaste}: {ActiveKey(2) ?? Strings.TipNoHotkey}\n" +
                      string.Format(Strings.TipPinCount, PinWindow.All.Count) +
@@ -632,24 +682,29 @@ internal sealed unsafe class AppHost : Win32Window
 
     private void UpdateTrayTip()
     {
-        if (!_trayAdded) return;
+        string tip = TipText();
+        if (!_trayAdded || tip == _tip) return;
         var data = NewIconData();
         data.uFlags = NOTIFY_ICON_DATA_FLAGS.NIF_TIP;
-        data.szTip = TipText();
+        data.szTip = _tip = tip;
         PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_MODIFY, in data);
     }
 
     /// <param name="click">What clicking the notification does.</param>
     private void Notify(string title, string text, bool warning, Action? click = null)
     {
-        _balloonClick = click;
-        if (!_trayAdded) return;
+        _notices.Add(new Notice(title, text, warning, click));
+        ServeTray();
+    }
+
+    private bool ShowNotice(Notice notice)
+    {
         var data = NewIconData();
         data.uFlags = NOTIFY_ICON_DATA_FLAGS.NIF_INFO;
-        data.dwInfoFlags = warning ? NOTIFY_ICON_INFOTIP_FLAGS.NIIF_WARNING : NOTIFY_ICON_INFOTIP_FLAGS.NIIF_INFO;
-        data.szInfoTitle = title.Length > 63 ? title[..63] : title;
-        data.szInfo = text.Length > 255 ? text[..255] : text;
-        PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_MODIFY, in data);
+        data.dwInfoFlags = notice.Warning ? NOTIFY_ICON_INFOTIP_FLAGS.NIIF_WARNING : NOTIFY_ICON_INFOTIP_FLAGS.NIIF_INFO;
+        data.szInfoTitle = notice.Title.Length > 63 ? notice.Title[..63] : notice.Title;
+        data.szInfo = notice.Text.Length > 255 ? notice.Text[..255] : notice.Text;
+        return PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_MODIFY, in data);
     }
 
     private NOTIFYICONDATAW NewIconData() => new()
@@ -681,9 +736,20 @@ internal sealed unsafe class AppHost : Win32Window
                 ShowMenu();
                 break;
 
+            case PInvoke.WM_MOUSEMOVE:
+                // The tip is about to be read. Pins come and go in many ways; this is when their number matters.
+                UpdateTrayTip();
+                break;
+
+            case BalloonHidden:
+            case BalloonTimedOut:
+                _notices.Gone();
+                ServeTray();
+                break;
+
             case BalloonClicked:
-                var click = _balloonClick;
-                _balloonClick = null;
+                var click = _notices.Clicked();
+                ServeTray();
                 click?.Invoke();
                 break;
         }
@@ -691,7 +757,7 @@ internal sealed unsafe class AppHost : Win32Window
 
     /// <summary>The tray menu, built anew each time it opens, so it is in the current language (spec 04 §4.5, 05 §5.7).</summary>
     /// <param name="activeKey">The key registered for a hotkey id, or null.</param>
-    internal static HMENU BuildMenu(Func<int, string?> activeKey, bool hotkeysEnabled, ReleaseInfo? availableUpdate, bool? updateInstallable = null)
+    internal static HMENU BuildMenu(Func<int, string?> activeKey, bool hotkeysEnabled, ReleaseInfo? availableUpdate, bool updateInstallable)
     {
         var menu = PInvoke.CreatePopupMenu();
         string Label(string text, int hotkeyId) => activeKey(hotkeyId) is { } key ? $"{text}\t{key}" : text;
@@ -712,9 +778,8 @@ internal sealed unsafe class AppHost : Win32Window
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuHelp, Strings.MenuHelp);
         if (availableUpdate is { } update)
         {
-            bool installable = updateInstallable ?? UpdateInstaller.Obstacle(update, out _) == UpdateProblem.None;
             PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuDownloadUpdate, string.Format(
-                installable ? Strings.MenuInstallUpdate : Strings.MenuDownloadUpdate, update.Version));
+                updateInstallable ? Strings.MenuInstallUpdate : Strings.MenuDownloadUpdate, update.Version));
         }
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_STRING, MenuCheckUpdates, Strings.MenuCheckUpdates);
         PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, (string?)null);
@@ -759,17 +824,19 @@ internal sealed unsafe class AppHost : Win32Window
     {
         if (_shutDown) return;
         _shutDown = true;
+        _commands.Close();
         Lang.Changed -= OnLanguageChanged;
+        AppSettings.TakenOver -= ApplySettings;
         _session.Cancel("exiting");
         SettingsWindow.CloseIfOpen();
         CustomCaptureWindow.CloseIfOpen();
         Feedback.Notifier = null;
-        _updateFlow.Abandon();
         PInvoke.KillTimer(Handle, UpdateTimer);
         PInvoke.KillTimer(Handle, CornerTimer);
         // Closed pins are destroyed; the rest stay on disk for the next start (spec 03 §3.4).
         PinWindow.ShutDown();
-        foreach (int id in _registeredHotkeys) PInvoke.UnregisterHotKey(Handle, id);
+        _updateFlow.Cancel();
+        ClearHotkeys();
 
         var data = NewIconData();
         PInvoke.Shell_NotifyIcon(NOTIFY_ICON_MESSAGE.NIM_DELETE, in data);

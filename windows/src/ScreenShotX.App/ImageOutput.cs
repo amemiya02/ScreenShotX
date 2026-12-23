@@ -25,23 +25,24 @@ internal static unsafe class ImageOutput
             bgra, width, height, "Auto-saved", unique: true, done: Reported(bgra, width, height));
     }
 
-    public static void QuickSave(byte[] bgra, int width, int height, string? windowTitle) =>
+    public static void QuickSave(byte[] bgra, int width, int height, string? windowTitle, bool keepAlpha = false) =>
         SaveInBackground(Path.Combine(QuickSaveDirectory, DefaultFileName(DateTime.Now, windowTitle)),
-            bgra, width, height, "Capture succeeded: quick-saved", unique: true, done: path => Feedback.QuickSaved(path, () => SaveElsewhere(bgra, width, height)));
+            bgra, width, height, "Capture succeeded: quick-saved", keepAlpha, unique: true,
+            done: path => Feedback.QuickSaved(path, () => SaveElsewhere(bgra, width, height, keepAlpha)));
 
     /// <summary>Saves where the user or a command said. A failure is reported.</summary>
-    public static void Save(string path, byte[] bgra, int width, int height, string what = "Capture succeeded: saved") =>
-        SaveInBackground(path, bgra, width, height, what, done: Reported(bgra, width, height));
+    public static void Save(string path, byte[] bgra, int width, int height, string what = "Capture succeeded: saved", bool keepAlpha = false) =>
+        SaveInBackground(path, bgra, width, height, what, keepAlpha, done: Reported(bgra, width, height, keepAlpha));
 
     // The message holds on to the picture: a click on it asks for another place.
-    private static Action<string?> Reported(byte[] bgra, int width, int height) => written =>
+    private static Action<string?> Reported(byte[] bgra, int width, int height, bool keepAlpha = false) => written =>
     {
-        if (written is null) Feedback.NotSaved(() => SaveElsewhere(bgra, width, height));
+        if (written is null) Feedback.NotSaved(() => SaveElsewhere(bgra, width, height, keepAlpha));
     };
 
-    public static void SaveElsewhere(byte[] bgra, int width, int height)
+    public static void SaveElsewhere(byte[] bgra, int width, int height, bool keepAlpha = false)
     {
-        if (AskSavePath(default, null) is { } path) Save(path, bgra, width, height);
+        if (AskSavePath(default, null) is { } path) Save(path, bgra, width, height, keepAlpha: keepAlpha);
     }
 
     /// <summary>Whether a file can be written there now. Leaves nothing behind but the folder.</summary>
@@ -61,18 +62,16 @@ internal static unsafe class ImageOutput
         }
     }
 
+    /// <param name="keepAlpha">The picture has transparency, to be kept where the format can.</param>
     /// <param name="unique">Add " (2)", " (3)" … instead of overwriting a file of the same name.</param>
     /// <param name="done">Called on the worker thread with the file written, or null when writing failed.</param>
-    public static void SaveInBackground(string path, byte[] bgra, int width, int height, string what, bool unique = false, Action<string?>? done = null)
+    public static void SaveInBackground(string path, byte[] bgra, int width, int height, string what, bool keepAlpha = false, bool unique = false, Action<string?>? done = null)
     {
         ThreadPool.QueueUserWorkItem(_ =>
         {
             try
             {
-                // A folder that does not exist yet is created when first used.
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                string target = unique ? FileNameTemplate.Unique(path, File.Exists) : path;
-                ImageCodec.Save(target, bgra, width, height, AppSettings.Current.ImageQuality);
+                string target = ImageCodec.Save(path, bgra, width, height, keepAlpha, AppSettings.Current.ImageQuality, unique);
                 // The path can contain the user name; the log only notes that a file was written.
                 Log.Info($"{what} {width}×{height}");
                 done?.Invoke(target);

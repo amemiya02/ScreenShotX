@@ -4,6 +4,8 @@
     <Project Path="src/ScreenShotX.Core/ScreenShotX.Core.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/ScreenShotX.App.Tests/ScreenShotX.App.Tests.csproj" />
+    <Project Path="tests/ScreenShotX.Benchmarks/ScreenShotX.Benchmarks.csproj" />
     <Project Path="tests/ScreenShotX.Core.Tests/ScreenShotX.Core.Tests.csproj" />
   </Folder>
 </Solution>

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Windows.Win32.System.WinRT;
 
 namespace ScreenShotX.App.Capture;
@@ -16,7 +17,8 @@ internal enum OcrOutcome
 }
 
 /// <param name="CodesOnly">The text comes from QR codes alone.</param>
-internal readonly record struct OcrResult(OcrOutcome Outcome, string Text, bool CodesOnly = false);
+/// <param name="Incomplete">Text may be missing: part of the picture, or all but its codes, could not be read.</param>
+internal readonly record struct OcrResult(OcrOutcome Outcome, string Text, bool CodesOnly = false, bool Incomplete = false);
 
 /// <summary>
 /// Reads the text in a picture with the recognizer that is part of Windows
@@ -33,6 +35,11 @@ internal readonly record struct OcrResult(OcrOutcome Outcome, string Text, bool 
 internal static unsafe class TextRecognizer
 {
     private const int BitmapPixelFormatBgra8 = 87;
+    private const double Enlarge = 1.5;
+    // A whole 1080p screen at a time; from about there on the recognizer takes far longer than twice as long for twice the picture.
+    private const int StripPixels = 2_100_000, MinStripRows = 200;
+    // How far a strip is read beyond its ends, for the lines that lie across them.
+    private const int StripMargin = 64;
     private const double TimeLimitMilliseconds = 60_000;
 
     private static readonly Guid OcrEngineStatics = new("5bffa85a-3384-3540-9940-699120d428a8");
@@ -81,8 +88,9 @@ internal static unsafe class TextRecognizer
             for (int y = area.Top; y < area.Bottom; y++) picture.AsSpan((y * width + area.Left) * 4, area.Width * 4).Fill(255);
         }
         // A code needs no language, so it counts even where Windows cannot read text.
-        string text = RecognizeText(picture, width, height).Text;
-        return new OcrResult(OcrOutcome.Text, OcrText.WithCodes(text, codes.Select(c => c.Text)), CodesOnly: text.Length == 0);
+        var text = RecognizeText(picture, width, height);
+        return new OcrResult(OcrOutcome.Text, OcrText.WithCodes(text.Text, codes.Select(c => c.Text)), CodesOnly: text.Text.Length == 0,
+            Incomplete: text.Incomplete || text.Outcome == OcrOutcome.Failed);
     }
 
     private static string? FromCodePage(int codePage, byte[] bytes)
@@ -113,29 +121,24 @@ internal static unsafe class TextRecognizer
                 return new OcrResult(OcrOutcome.Failed, "");
             }
 
-            // The languages the user reads first; else whatever recognizer is installed.
-            Call(statics, 10, &engine); // TryCreateFromUserProfileLanguages
-            if (engine is null && !FirstInstalledEngine(statics, &engine))
+            engine = CreateEngine(statics);
+            if (engine is null)
             {
                 Log.Warn("Text recognition: no recognition language is installed");
                 return new OcrResult(OcrOutcome.NoLanguage, "");
             }
 
-            uint limit = 0;
-            Call(statics, 6, &limit); // get_MaxImageDimension
-            if (limit == 0) limit = 2600;
+            uint side = 0;
+            Call(statics, 6, &side); // get_MaxImageDimension
+            int limit = side == 0 ? 2600 : (int)side;
 
-            // Making a scrolling capture small enough would make its text too small to read.
+            // One strip after another: reading several at a time was measured to be no faster.
             var lines = new List<string>();
-            var strips = TextStrips.Cut(bgra, width, height, (int)limit);
-            foreach (var (top, rows) in strips)
-            {
-                byte[] strip = strips.Count == 1 ? bgra : bgra.AsSpan((int)((long)top * width * 4), rows * width * 4).ToArray();
-                if (!Recognize(engine, strip, width, rows, (int)limit, lines)) return new OcrResult(OcrOutcome.Failed, "");
-            }
+            var strips = TextStrips.Cut(bgra, width, height, Math.Clamp(StripPixels / width, Math.Min(MinStripRows, limit / 2), limit / 2));
+            int failed = strips.Count(strip => !ReadStrip(engine, bgra, width, height, strip.Top, strip.Height, limit, start, lines));
             string text = OcrText.Join(lines);
-            Log.Info($"Text recognition: {text.Length} characters from {width}×{height} in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:0} ms");
-            return new OcrResult(text.Length > 0 ? OcrOutcome.Text : OcrOutcome.Nothing, text);
+            Log.Info($"Text recognition: {text.Length} characters from {width}×{height} in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:0} ms, {strips.Count} strips, {failed} failed");
+            return new OcrResult(text.Length > 0 ? OcrOutcome.Text : failed > 0 ? OcrOutcome.Failed : OcrOutcome.Nothing, text, Incomplete: failed > 0);
         }
         finally
         {
@@ -145,13 +148,27 @@ internal static unsafe class TextRecognizer
         }
     }
 
-    /// <summary>Reads one picture and adds its lines of text to the ones there are. False when that failed.</summary>
-    private static bool Recognize(void* engine, byte[] bgra, int width, int height, int limit, List<string> lines)
+    /// <summary>
+    /// Adds the lines of text whose middle is in some rows of a picture. False when they could
+    /// not be read. With text in columns there may be no row between two lines to cut at, so
+    /// more is read than asked for, and each line counts for one strip.
+    /// </summary>
+    private static bool ReadStrip(void* engine, byte[] bgra, int width, int height, int top, int rows, int limit, long start, List<string> lines)
     {
+        if (OutOfTime(start)) return false;
         void* bitmap = null, operation = null, result = null;
         try
         {
-            var (pixels, w, h) = Fit(bgra, width, height, limit);
+            // Text of ordinary screen size is at the lower end of what the recognizer was made for.
+            double scale = Math.Min(Enlarge, (double)limit / width);
+            int from = Math.Max(0, top - StripMargin), bottom = top + rows;
+            // In the enlarged picture; nothing is left out at the picture's own ends.
+            double first = top == 0 ? double.MinValue : (top - from) * scale, end = bottom == height ? double.MaxValue : (bottom - from) * scale;
+            rows = Math.Min(height, bottom + StripMargin) - from;
+            int w = Math.Max(1, (int)(width * scale)), h = Math.Max(1, (int)(rows * scale));
+            var pixels = new byte[w * h * 4];
+            AlphaImage.Render(bgra.AsSpan(from * width * 4, rows * width * 4), width, rows, new RectI(0, 0, width, rows),
+                MemoryMarshal.Cast<byte, uint>(pixels.AsSpan()), w, w, h, smooth: true, PinBackground.Transparent);
             bitmap = CreateBitmap(pixels, w, h);
             if (bitmap is null) return false;
 
@@ -162,9 +179,8 @@ internal static unsafe class TextRecognizer
                 Log.Warn($"Text recognition did not start 0x{hr.Value:X8}");
                 return false;
             }
-            if (!Wait(operation)) return false;
-            if (Call(operation, 8, &result).Failed || result is null) return false; // GetResults
-            lines.AddRange(Lines(result));
+            if (!Wait(operation, start) || Call(operation, 8, &result).Failed || result is null) return false; // GetResults
+            AddLines(result, first, end, lines);
             return true;
         }
         finally
@@ -175,22 +191,13 @@ internal static unsafe class TextRecognizer
         }
     }
 
-    /// <summary>True when Windows has at least one recognition language. May be called from any thread.</summary>
-    public static bool HasLanguage()
+    /// <summary>For the languages the user reads first, else for whatever recognizer is installed; null when there is none.</summary>
+    private static void* CreateEngine(void* statics)
     {
-        bool roInit = PInvoke.RoInitialize(RO_INIT_TYPE.RO_INIT_MULTITHREADED).Succeeded;
-        void* statics = null, engine = null;
-        try
-        {
-            if (Factory("Windows.Media.Ocr.OcrEngine", OcrEngineStatics, &statics).Failed || statics is null) return false;
-            return FirstInstalledEngine(statics, &engine);
-        }
-        finally
-        {
-            Release(engine);
-            Release(statics);
-            if (roInit) PInvoke.RoUninitialize();
-        }
+        void* engine = null;
+        Call(statics, 10, &engine); // TryCreateFromUserProfileLanguages
+        if (engine is null) FirstInstalledEngine(statics, &engine);
+        return engine;
     }
 
     private static bool FirstInstalledEngine(void* statics, void** engine)
@@ -255,15 +262,17 @@ internal static unsafe class TextRecognizer
         }
     }
 
+    private static bool OutOfTime(long start) => Stopwatch.GetElapsedTime(start).TotalMilliseconds > TimeLimitMilliseconds;
+
     /// <summary>Waits for an asynchronous operation. True when it completed; false when it failed or took too long.</summary>
-    private static bool Wait(void* operation)
+    /// <param name="start">When reading the picture began: the limit is for all of it.</param>
+    private static bool Wait(void* operation, long start)
     {
         void* info = null;
         Guid iid = AsyncInfo;
         if (((delegate* unmanaged[Stdcall]<void*, Guid*, void**, HRESULT>)(*(void***)operation)[0])(operation, &iid, &info).Failed || info is null) return false;
         try
         {
-            long start = Stopwatch.GetTimestamp();
             while (true)
             {
                 int status = 0; // 0 started, 1 completed, 2 canceled, 3 error
@@ -276,9 +285,10 @@ internal static unsafe class TextRecognizer
                     Log.Warn($"Text recognition ended with an error 0x{error:X8}");
                     return false;
                 }
-                if (Stopwatch.GetElapsedTime(start).TotalMilliseconds > TimeLimitMilliseconds)
+                if (OutOfTime(start))
                 {
                     Log.Warn("Text recognition did not finish in time");
+                    ((delegate* unmanaged[Stdcall]<void*, HRESULT>)(*(void***)info)[9])(info); // Cancel
                     return false;
                 }
                 Thread.Sleep(10);
@@ -290,12 +300,11 @@ internal static unsafe class TextRecognizer
         }
     }
 
-    /// <summary>The text of each line of a result, top to bottom.</summary>
-    private static List<string> Lines(void* result)
+    /// <summary>The text of each line of a result whose middle is between two heights, top to bottom.</summary>
+    private static void AddLines(void* result, double first, double end, List<string> lines)
     {
-        var lines = new List<string>();
         void* list = null;
-        if (Call(result, 6, &list).Failed || list is null) return lines; // IOcrResult.get_Lines
+        if (Call(result, 6, &list).Failed || list is null) return; // IOcrResult.get_Lines
         try
         {
             uint count = 0;
@@ -304,8 +313,9 @@ internal static unsafe class TextRecognizer
             {
                 void* line = null;
                 if (((delegate* unmanaged[Stdcall]<void*, uint, void**, HRESULT>)(*(void***)list)[6])(list, i, &line).Failed || line is null) continue;
+                double middle = Middle(line);
                 HSTRING text = default;
-                if (Call(line, 7, &text).Succeeded) // IOcrLine.get_Text
+                if (middle >= first && middle < end && Call(line, 7, &text).Succeeded) // IOcrLine.get_Text
                 {
                     uint length = 0;
                     char* characters = PInvoke.WindowsGetStringRawBuffer(text, &length).Value;
@@ -319,57 +329,28 @@ internal static unsafe class TextRecognizer
         {
             Release(list);
         }
-        return lines;
     }
 
-    /// <summary>
-    /// The picture in a size the recognizer takes and reads well: halved until it is within the
-    /// limit; doubled when it is small, because letters of ordinary screen size are below what
-    /// the recognizer was made for.
-    /// </summary>
-    internal static (byte[] Pixels, int Width, int Height) Fit(byte[] bgra, int width, int height, int limit)
+    /// <summary>The height a line of text is at.</summary>
+    private static double Middle(void* line)
     {
-        while (width > limit || height > limit)
+        void* words = null;
+        if (Call(line, 6, &words).Failed || words is null) return 0; // IOcrLine.get_Words
+        double top = double.MaxValue, bottom = double.MinValue;
+        uint count = 0;
+        Call(words, 7, &count);
+        for (uint i = 0; i < count; i++)
         {
-            int w = Math.Max(1, width / 2), h = Math.Max(1, height / 2);
-            var half = new byte[w * h * 4];
-            for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++)
-            {
-                int from = (y * 2 * width + x * 2) * 4, to = (y * w + x) * 4;
-                int right = x * 2 + 1 < width ? 4 : 0, down = y * 2 + 1 < height ? width * 4 : 0;
-                for (int c = 0; c < 4; c++)
-                    half[to + c] = (byte)((bgra[from + c] + bgra[from + right + c] + bgra[from + down + c] + bgra[from + down + right + c] + 2) / 4);
-            }
-            (bgra, width, height) = (half, w, h);
+            void* word = null;
+            if (((delegate* unmanaged[Stdcall]<void*, uint, void**, HRESULT>)(*(void***)words)[6])(words, i, &word).Failed || word is null) continue;
+            System.Drawing.RectangleF box = default;
+            Call(word, 6, &box); // IOcrWord.get_BoundingRect: x, y, width, height
+            Release(word);
+            top = Math.Min(top, box.Top);
+            bottom = Math.Max(bottom, box.Bottom);
         }
-        if (width * 2 <= limit && height * 2 <= limit && (long)width * height <= 2_000_000)
-        {
-            int w = width * 2, h = height * 2;
-            var twice = new byte[w * h * 4];
-            for (int y = 0; y < h; y++)
-            {
-                // Bilinear: each new pixel sits a quarter of an old pixel off the old grid.
-                float sy = Math.Clamp((y + 0.5f) / 2 - 0.5f, 0, height - 1);
-                int y0 = (int)sy, y1 = Math.Min(height - 1, y0 + 1);
-                int fy = (int)((sy - y0) * 256);
-                for (int x = 0; x < w; x++)
-                {
-                    float sx = Math.Clamp((x + 0.5f) / 2 - 0.5f, 0, width - 1);
-                    int x0 = (int)sx, x1 = Math.Min(width - 1, x0 + 1);
-                    int fx = (int)((sx - x0) * 256);
-                    int a = (y0 * width + x0) * 4, b = (y0 * width + x1) * 4, c = (y1 * width + x0) * 4, d = (y1 * width + x1) * 4, to = (y * w + x) * 4;
-                    for (int k = 0; k < 3; k++)
-                    {
-                        int top = bgra[a + k] * (256 - fx) + bgra[b + k] * fx, bottom = bgra[c + k] * (256 - fx) + bgra[d + k] * fx;
-                        twice[to + k] = (byte)((top * (256 - fy) + bottom * fy) >> 16);
-                    }
-                    twice[to + 3] = 255;
-                }
-            }
-            (bgra, width, height) = (twice, w, h);
-        }
-        return (bgra, width, height);
+        Release(words);
+        return (top + bottom) / 2;
     }
 
     private static HRESULT Factory(string className, Guid iid, void** factory)

@@ -52,25 +52,17 @@ public static class VersionNumber
     }
 
     /// <summary>
-    /// Whether a program file's version (the two halves of its fixed version resource) is exactly
-    /// the given plain version, parts that are not written counting as 0.
+    /// Whether a program file's version (its four numbers) is exactly the given plain version,
+    /// parts that are not written counting as 0.
     /// </summary>
-    public static bool IsFileVersion(string version, uint most, uint least)
-    {
-        if (Plain(version) is not { } parts) return false;
-        uint[] file = [most >> 16, most & 0xFFFF, least >> 16, least & 0xFFFF];
-        for (int i = 0; i < 4; i++)
-            if (file[i] != (i < parts.Length ? (uint)parts[i] : 0)) return false;
-        return true;
-    }
+    public static bool IsFileVersion(string version, params int[] file) =>
+        Plain(version) is { } parts && file.SequenceEqual(parts.Concat(new int[4 - parts.Length]));
 }
 
 /// <summary>A published release, as the project's release page describes it (spec 06 §6.7).</summary>
 public sealed record ReleaseInfo(string TagName, string? HtmlUrl, IReadOnlyList<ReleaseAsset> Assets)
 {
     public const string WindowsPlatform = "windows-x64";
-
-    public IReadOnlyList<string> AssetNames => [.. Assets.Select(a => a.Name)];
 
     /// <summary>The version the tag names, without the leading "v".</summary>
     public string Version
@@ -144,7 +136,8 @@ public enum UpdateResult
 }
 
 /// <summary>What a check found. <see cref="Release"/> is set for <see cref="UpdateResult.Newer"/>.</summary>
-public sealed record UpdateOutcome(UpdateResult Result, ReleaseInfo? Release = null, int Status = 0);
+/// <param name="Installable">Whether this copy can put the release in its own place; known once the outcome has been shown.</param>
+public sealed record UpdateOutcome(UpdateResult Result, ReleaseInfo? Release = null, int Status = 0, bool Installable = false);
 
 /// <summary>The update check (spec 06 §6.7): where to ask, when, and what the answer means.</summary>
 public static class UpdateCheck

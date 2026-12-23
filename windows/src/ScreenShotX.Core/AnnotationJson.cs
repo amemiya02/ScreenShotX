@@ -86,7 +86,8 @@ public static class AnnotationJson
         {
             return null;
         }
-        if (parsed is not JsonObject file || file["annotations"] is not JsonArray list) return null;
+        // A later version may mean something else by the same words (spec 02 §2.8).
+        if (parsed is not JsonObject file || (Json.Float(file["version"]) ?? CurrentVersion) != CurrentVersion || file["annotations"] is not JsonArray list) return null;
 
         var result = new List<Annotation>();
         foreach (var node in list)
@@ -179,7 +180,7 @@ public static class AnnotationJson
     }
 
     // Two decimals are plenty for a pixel position and keep the text short.
-    private static JsonNode Number(float value) => JsonValue.Create(float.IsFinite(value) ? Math.Round((double)value, 2) : 0.0);
+    private static JsonValue Number(float value) => JsonValue.Create(float.IsFinite(value) ? Math.Round((double)value, 2) : 0.0);
 }
 
 /// <summary>What a tool draws with: the <c>style</c> object of spec 02 §2.8.</summary>
@@ -242,6 +243,14 @@ public sealed record ToolStyle
 
     public ToolStyle WithStrengthStep(int steps) => this with { Strength = Math.Clamp(Strength + steps, MinStrength, MaxStrength) };
 
+    // What the sizes are in physical pixels on a screen with this scale factor.
+    public float LinePx(float scale) => MathF.Max(1f, MathF.Round(LineWidth * scale));
+
+    /// <summary>The side of a mosaic block, or twice the blur radius.</summary>
+    public float StrengthPx(float scale) => MathF.Max(2f, MathF.Round(Strength * scale));
+
+    public int FontPx(float scale) => Dip.Px(FontSize, scale);
+
     /// <summary>Opacity moves in steps of 5 % and never reaches nothing at all.</summary>
     public ToolStyle WithOpacity(float opacity) => this with { Opacity = float.IsFinite(opacity) ? Math.Clamp(MathF.Round(opacity * 20f) / 20f, MinOpacity, 1f) : Opacity };
 }
@@ -265,8 +274,16 @@ public sealed class ToolStyles
     public ToolStyle this[AnnotationKind kind]
     {
         get => _styles.TryGetValue(kind, out var style) ? style : ToolStyle.Default(kind);
-        set => _styles[kind] = value;
+        set
+        {
+            if (this[kind] == value) return;
+            _styles[kind] = value;
+            Changed = true;
+        }
     }
+
+    /// <summary>Whether a style is different from what was read or last written.</summary>
+    public bool Changed { get; set; }
 
     public string ToJson()
     {
@@ -293,6 +310,7 @@ public sealed class ToolStyles
         catch (JsonException)
         {
         }
+        result.Changed = false;
         return result;
     }
 }

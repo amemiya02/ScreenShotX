@@ -1,0 +1,20 @@
+root = true
+
+[*.cs]
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+charset = utf-8
+
+# Win32 drawing calls return values that say nothing useful; the ones that matter are checked where they are made.
+dotnet_diagnostic.CA1806.severity = none
+# An interface as a parameter or result is chosen for what it says, not for speed.
+dotnet_diagnostic.CA1859.severity = none
+
+# Fixtures of the self-test, in a folder made for it.
+[SelfTest*.cs]
+dotnet_diagnostic.RS0030.severity = none
+
+[tests/**.cs]
+# A constant array in a test costs nothing worth a field.
+dotnet_diagnostic.CA1861.severity = none

@@ -1,5 +1,11 @@
 namespace ScreenShotX.Core;
 
+public static class Dip
+{
+    /// <summary>A length in logical units as whole physical pixels, at least one.</summary>
+    public static int Px(float dip, float scale) => Math.Max(1, (int)MathF.Round(dip * scale));
+}
+
 /// <summary>
 /// Where the annotation toolbar and its buttons go (spec 02 §2.6): one row of buttons, and a
 /// second row with colour swatches and the tool's options while a tool is selected. Pure

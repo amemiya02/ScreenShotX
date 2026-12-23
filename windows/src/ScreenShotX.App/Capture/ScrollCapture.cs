@@ -109,9 +109,6 @@ internal sealed unsafe class ScrollCapture : IDisposable
 
     public bool AutoRunning => _auto is not null;
 
-    /// <summary>What came of the last look, for the self-test.</summary>
-    public StitchResult LastResult => _last;
-
     private ReadOnlySpan<byte> View => new(_view.Pixels, _view.Stride * _view.Height);
 
     /// <summary>The picture so far, top-down opaque BGRA, <see cref="Width"/> pixels wide.</summary>
@@ -230,6 +227,7 @@ internal sealed unsafe class ScrollCapture : IDisposable
             if (_last == StitchResult.Lost) return (Strings.ScrollLost, true);
             if (_autoEnd == AutoScrollEnd.Lost) return (Strings.ScrollAutoLost, true);
             if (_autoEnd == AutoScrollEnd.Content) return (Strings.ScrollAutoEnd, false);
+            if (_autoEnd == AutoScrollEnd.Unmoved) return (Strings.ScrollAutoUnmoved, false);
             return (HasGrown ? Strings.ScrollGoOn : Strings.ScrollStart, false);
         }
     }

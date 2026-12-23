@@ -4,7 +4,6 @@ namespace ScreenShotX.App;
 internal static partial class Strings
 {
     public static string CommandSwitchGroup => Lang.T("Switch pin group", "切换到下一个贴图分组");
-    public static string MenuNextGroup => Lang.T("Switch to the next pin group", "切换到下一个贴图分组");
     public static string MenuRestorePins => Lang.T("Restore off-screen pins", "找回屏幕外的贴图");
     public static string MenuGroups => Lang.T("Pin groups", "贴图分组");
     // {0} group name, {1} number of pins
@@ -12,8 +11,6 @@ internal static partial class Strings
     public static string MenuNewGroup => Lang.T("New pin group…", "新建贴图分组…");
     public static string MenuRenameGroup => Lang.T("Rename current group…", "重命名当前分组…");
     public static string MenuCloseGroup => Lang.T("Close current group…", "关闭当前分组…");
-    public static string MenuGroupRename => Lang.T("Rename…", "重命名…");
-    public static string MenuGroupClose => Lang.T("Close this group…", "关闭此分组…");
     public static string MenuClearGroup => Lang.T("Clear current group…", "清空当前分组…");
     // {0} group name
     public static string TipGroup => Lang.T(" [{0}]", " [{0}]");
@@ -27,7 +24,6 @@ internal static partial class Strings
     public static string ConfirmCloseGroup => Lang.T("Closing the pin group “{0}” destroys its {1} pins, and they cannot be brought back. Close it?", "关闭贴图分组“{0}”会销毁其中的 {1} 张贴图，且无法恢复。确定关闭吗？");
     // {0} number of pins
     public static string ConfirmClearGroup => Lang.T("All {0} pins of the current group will be destroyed and cannot be brought back. Continue?", "将销毁当前分组的全部 {0} 张贴图，且无法恢复。确定吗？");
-    public static string LastGroup => Lang.T("At least one pin group must remain.", "至少要保留一个贴图分组。");
 
     // {0} group name, {1} number of pins
     public static string HintGroup => Lang.T("Pin group: {0} ({1} pins)", "贴图分组：{0}（{1} 张）");
@@ -51,10 +47,9 @@ internal static partial class Strings
     // {0} number of selected pins
     public static string PinCloseSelected => Lang.T("Close {0} selected pins", "关闭选中的 {0} 张");
     public static string PinDestroySelected => Lang.T("Destroy {0} selected pins", "销毁选中的 {0} 张");
-    // {0} number of pins
-    public static string ConfirmClose => Lang.T("Close the {0} selected pins?", "确定关闭选中的 {0} 张贴图吗？");
     // {0} number of pins, {1} how many can be brought back
     public static string ConfirmCloseSomeLost => Lang.T("Close the {0} selected pins? Only the last {1} can be brought back; the rest are destroyed.", "确定关闭选中的 {0} 张贴图吗？关闭后只能恢复最近的 {1} 张，其余将被销毁。");
+    // {0} number of pins
     public static string ConfirmDestroy => Lang.T("Destroy the {0} selected pins? This cannot be undone.", "确定销毁选中的 {0} 张贴图吗？此操作无法恢复。");
 
     public static string PinShadow => Lang.T("Shadow", "阴影");
@@ -70,30 +65,27 @@ internal static partial class Strings
     // {0} number of pins put aside
     public static string HintSolo => Lang.T("Only the selected pins are shown; {0} others are hidden for now", "只显示所选贴图，其余 {0} 张已暂时隐藏");
     public static string HintNotAnImage => Lang.T("This file is not an image that can be read", "这个文件不是可以读取的图片");
-    public static string HintNoTextToPaste => Lang.T("The clipboard has no text to convert", "剪贴板里没有可以转换的文字");
-    public static string HintPasteKeysHeld => Lang.T("Clipboard converted; release the keys and paste yourself", "已转换剪贴板内容，请松开按键后自行粘贴");
+    public static string HintNoMemory => Lang.T("There is not enough memory for this pin", "内存不足，无法显示这张贴图");
+    public static string HintCannotAnnotate => Lang.T("This pin cannot be annotated: it is larger than the screen", "这张贴图比屏幕还大，无法标注");
+    public static string HintTextCut => Lang.T("The text is too long for one picture; the end is left out", "文字太长，图片中只包含前面的部分");
     public static string HintNoPreviousGroup => Lang.T("There is no previous pin group", "没有上一个贴图分组");
 
     public static string MenuEndSolo => Lang.T("Show all pins (end solo view)", "显示全部贴图（结束单独显示）");
     public static string MenuClickThroughOff => Lang.T("Turn off click-through for all pins", "关闭所有贴图的鼠标穿透");
-    public static string MenuPreviousGroup => Lang.T("Switch to the previous pin group", "切换到上一个贴图分组");
-    public static string MenuManageGroups => Lang.T("Manage pin groups…", "管理贴图分组…");
-    public static string MenuGroupSwitch => Lang.T("Switch to this group", "切换到此分组");
 
-    public static string GroupManagerTitle => Lang.T("Manage pin groups", "管理贴图分组");
-    public static string GroupManagerSwitch => Lang.T("Switch", "切换");
-    public static string GroupManagerNew => Lang.T("New…", "新建…");
-    public static string GroupManagerRename => Lang.T("Rename…", "重命名…");
-    public static string GroupManagerClose => Lang.T("Close…", "关闭…");
-    public static string GroupManagerUp => Lang.T("Move up", "上移");
-    public static string GroupManagerDown => Lang.T("Move down", "下移");
-    public static string GroupManagerDone => Lang.T("Done", "完成");
-    // {0} group name, {1} number of pins; the current group gets the mark in front
-    public static string GroupManagerEntry => Lang.T("{0} ({1} pins)", "{0}（{1} 张）");
-    public static string GroupManagerCurrent => Lang.T("● ", "● ");
-    public static string GroupManagerOther => Lang.T("    ", "    ");
+    // {0} number of files
+    public static string ConfirmPinMany => Lang.T("Pin {0} files at once?", "要一次贴出 {0} 个文件吗？");
 
-    public static string CommandPasteAsImage => Lang.T("Paste text as an image", "将文字作为图片粘贴");
-    public static string CommandPasteAsText => Lang.T("Paste as plain text", "粘贴为纯文本");
-    public static string SettingsPinAllDesktops => Lang.T("Show new pins on all virtual desktops", "新贴图显示在所有虚拟桌面");
+    public static string PinsNotSavedTitle => Lang.T("Pins are not being saved", "贴图未能保存");
+    public static string PinsNotSaved => Lang.T("The pins folder cannot be written to. The pins would be gone after a restart. Click here to open the folder.",
+        "无法写入贴图文件夹，重启后这些贴图会丢失。点击此处打开该文件夹。");
+    public static string PinsDamagedTitle => Lang.T("Some pins could not be restored", "部分贴图无法恢复");
+    public static string PinsDamaged => Lang.T("The list of pins is damaged. A copy of it and the pictures were kept. Click here to open the folder.",
+        "贴图列表已损坏。列表的副本和图片都已保留。点击此处打开所在文件夹。");
+    public static string PinsLateTitle => Lang.T("Your earlier pins were not brought back", "之前的贴图未能恢复");
+    public static string PinsLate => Lang.T("The list of pins was missing at the start. A copy of it and the pictures were kept. Click here to open the folder.",
+        "启动时找不到贴图列表。列表的副本和图片都已保留。点击此处打开所在文件夹。");
+    public static string PinsLockedTitle => Lang.T("Your pins cannot be read yet", "暂时无法读取贴图");
+    public static string PinsLocked => Lang.T("Another program is using the list of pins. They come back as soon as it can be read.", "贴图列表正被另一个程序占用，可以读取后贴图会自动恢复。");
+
 }

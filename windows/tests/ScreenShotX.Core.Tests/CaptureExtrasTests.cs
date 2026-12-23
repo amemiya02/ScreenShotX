@@ -200,21 +200,6 @@ public class CaptureExtrasTests
         Assert.Null(ElementSteps.Step([], button, 1));
     }
 
-    // ---- Windows key (spec 05 §5.1) ----
-
-    [Fact]
-    public void TheGuardAsksForAMaskOncePerPressOfTheWindowsKey()
-    {
-        var guard = new WinKeyGuard();
-        Assert.False(guard.OnKey(isWindowsKey: false, down: true));
-        Assert.True(guard.OnKey(true, true));
-        // Auto-repeat while it is held.
-        Assert.False(guard.OnKey(true, true));
-        Assert.False(guard.OnKey(false, true));
-        Assert.False(guard.OnKey(true, false));
-        Assert.True(guard.OnKey(true, true));
-    }
-
     // ---- Tooltip placement (spec 02 §2.7) ----
 
     [Fact]

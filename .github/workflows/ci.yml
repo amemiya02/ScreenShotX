@@ -34,5 +34,13 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 11.0.x
-      - name: Test
-        run: dotnet test windows/tests/ScreenShotX.Core.Tests
+      # The program, its tests and the benchmarks; warnings are errors (windows/Directory.Build.props).
+      - name: Build
+        run: dotnet build windows/ScreenShotX.slnx
+      # The self-test is not part of the ordinary build; it has to compile all the same.
+      - name: Build with the self-test
+        run: dotnet build windows/src/ScreenShotX.App -p:SelfTest=true
+      - name: Test the logic
+        run: dotnet test windows/tests/ScreenShotX.Core.Tests --no-build
+      - name: Test the program
+        run: dotnet test windows/tests/ScreenShotX.App.Tests --no-build

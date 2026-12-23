@@ -81,175 +81,185 @@ internal static unsafe partial class SelfTest
     private static void Preferences(string home, string settingsFile, string directory, Action<string, bool, string> check)
     {
         void Check(string name, bool ok, string detail = "") => check(name, ok, detail);
-        var autostartBefore = Autostart.Current;
+        var autostartBefore = Autostart.Read();
         int applied = 0;
+        var problems = new Dictionary<string, string>();
+        var host = new SettingsHost(() => applied++, () => { }, action => problems.GetValueOrDefault(action));
+        Settings Saved() => Settings.FromJson(File.ReadAllText(settingsFile));
 
-        SettingsWindow.Open(() => applied++);
-        Pump(100);
+        SettingsWindow.Open(host);
+        Pump(300);
         var window = SettingsWindow.Current;
         Check("preferences: the window opens", window is not null && PInvoke.IsWindowVisible(window.Handle));
         if (window is null) return;
+        for (int wait = 0; wait < 100 && autostartBefore is not null && window.Shown("@autostart") == ""; wait++) Pump(50);
 
-        // Every page: its rows are in view, the others are not, and every row has a setting behind it.
-        var keys = new List<string>();
-        var unbound = new List<string>();
-        bool pagesExclusive = true;
-        var misplaced = new List<string>();
-        for (int page = 0; page < window.PageCount; page++)
+        // Every page, in both themes, for looking at; and every setting on one page only.
+        void Photograph(string suffix)
         {
-            window.SelectPage(page);
-            Pump(150);
-            // A page with many cards takes a few frames more to be drawn the first time.
-            for (int wait = 0; wait < 20 && !window.PageReady; wait++) Pump(50);
-            Pump(100);
-            SaveWindow(Path.Combine(directory, $"preferences-{page + 1}.png"), window.Handle);
-            for (int other = 0; other < window.PageCount; other++)
-                foreach (string key in window.KeysOn(other))
-                    if (window.IsShown(key) != (other == page))
-                    {
-                        pagesExclusive = false;
-                        misplaced.Add($"{key} on page {page + 1}");
-                    }
-            foreach (string key in window.KeysOn(page))
+            for (int page = 0; page < window.PageCount; page++)
             {
-                keys.Add(key);
-                if (!window.IsBound(key)) unbound.Add(key);
+                window.SelectPage(page);
+                // A page with many rows takes a few frames more to be drawn the first time.
+                for (int wait = 0; wait < 20 && !window.PageReady; wait++) Pump(50);
+                window.OpenFolded();
+                Pump(250);
+                SaveWindow(Path.Combine(directory, $"preferences-{page + 1}{suffix}.png"), window.Handle);
+                if (!window.ScrollDown()) continue;
+                Pump(150);
+                SaveWindow(Path.Combine(directory, $"preferences-{page + 1}{suffix}-end.png"), window.Handle);
             }
         }
-        Check("preferences: seven pages, each showing only its own rows", window.PageCount == 7 && pagesExclusive, $"{window.PageCount} pages, {window.RowCount} rows; {string.Join(", ", misplaced.Take(8))}");
-
-        // The same pages in the dark theme, for looking at; then back to the system's theme.
+        // A window behind others is not drawn, and its list of pages opens with a movement.
+        SaveWindow(Path.Combine(directory, "preferences-1.png"), window.Handle);
+        Pump(400);
+        Photograph("");
         window.Theme = Microsoft.UI.Xaml.ElementTheme.Dark;
-        for (int page = 0; page < window.PageCount; page++)
-        {
-            window.SelectPage(page);
-            Pump(150);
-            // A page with many cards takes a few frames more to be drawn the first time.
-            for (int wait = 0; wait < 20 && !window.PageReady; wait++) Pump(50);
-            Pump(100);
-            SaveWindow(Path.Combine(directory, $"preferences-{page + 1}-dark.png"), window.Handle);
-        }
+        Photograph("-dark");
         window.Theme = Microsoft.UI.Xaml.ElementTheme.Default;
-        window.SelectPage(0);
-        Pump(50);
-        Check("preferences: every row is bound to a setting this build knows", unbound.Count == 0 && keys.Count >= 30 && keys.Distinct().Count() == keys.Count,
-            unbound.Count > 0 ? string.Join(", ", unbound) : $"{keys.Count} settings");
+        var keys = Enumerable.Range(0, window.PageCount).SelectMany(window.KeysOn).ToList();
+        var unbound = keys.Where(k => AppSettings.Current.Value(k) is null).ToList();
+        Check("preferences: every row stands for settings this build knows, each once", unbound.Count == 0 && keys.Count >= 30 && keys.Distinct().Count() == keys.Count,
+            unbound.Count > 0 ? string.Join(", ", unbound) : $"{keys.Count} settings on {window.PageCount} pages");
 
-        // The controls show what is in effect.
-        var wrong = new List<string>();
-        foreach (string key in keys)
-        {
-            // Shortcuts with the Windows key ("Meta+Shift+F8" here) are shown like any other.
-            string expected = AppSettings.Current.Value(key) is { } value ? (value.GetValueKind() == System.Text.Json.JsonValueKind.String ? value.GetValue<string>() : value.ToJsonString()) : "?";
-            if (window.Shown(key) != expected) wrong.Add($"{key}: {window.Shown(key)} instead of {expected}");
-        }
-        Check("preferences: every control shows the value in effect", wrong.Count == 0, string.Join("; ", wrong));
-        Check("preferences: the start-with-Windows boxes show the system's state",
-            window.Shown("@autostart") == (autostartBefore != AutostartMode.Off ? "true" : "false")
-            && window.Shown("@autostartAdmin") == (autostartBefore == AutostartMode.Elevated ? "true" : "false"), $"{autostartBefore}");
+        // Looking at every page changed nothing.
+        Check("preferences: opening the pages changes no setting", applied == 0, $"{applied}");
+        Check("preferences: the shortcut and the way of starting are shown as they are",
+            window.Shown("hotkeys.togglePins") == "Meta+Shift+F8" && window.Shown("@autostart") == (autostartBefore?.ToString() ?? ""), $"{window.Shown("hotkeys.togglePins")}, {window.Shown("@autostart")}");
 
-        // One change of every kind of control, then OK.
+        // One change of every kind of control: each in effect and saved at once.
         string quick = Path.Combine(home, "quick");
-        bool entered = window.Enter("detectWindows", "false") && window.Enter("maxHistoryRecords", "5000") && window.Enter("pinDefaultOpacity", "55")
-            && window.Enter("enterAction", "quickSave") && window.Enter("fileNameTemplate", "Shot_$yyyy$.jpg") && window.Enter("quickSaveFolder", quick)
-            && window.Enter("autoSaveFolder", "") && window.Enter("hotkeys.capture", "Mod+Alt+Shift+F7") && window.Enter("hotkeys.pin", "")
-            && window.Enter("hotCorners.topLeft", "toggle-pins") && window.Enter("hotCorners.bottomRight", " capture --screen -o clipboard ")
-            && window.Enter("hotCorners.topRight", "togle-pins") && window.Enter("checkForUpdates", "false") && window.Enter("playSoundOnQuickSave", "true");
-        Check("preferences: values can be entered into every kind of control", entered);
-
-        // A corner's command that cannot be understood keeps the window open and says why.
-        window.SelectPage(0);
-        Dialogs.Shown.Clear();
-        window.PressOk();
-        Pump(50);
-        Check("preferences: a corner command with a mistake is refused with a message, on its page",
-            SettingsWindow.Current is not null && applied == 0 && Dialogs.Shown.Count == 1 && Dialogs.Shown[0].Contains("togle-pins")
-            && window.IsShown("hotCorners.topRight") && AppSettings.Current.DetectWindows, string.Join(" | ", Dialogs.Shown));
-
-        window.Enter("hotCorners.topRight", "");
-        Dialogs.Shown.Clear();
-        window.PressOk();
-        Pump(50);
+        var wrong = new List<string>();
+        void Enter(string key, string typed, string? expected = null)
+        {
+            int before = applied;
+            window.Enter(key, typed);
+            string now = window.Shown(key) ?? "no such row";
+            if (now != (expected ?? typed) || applied != before + 1 || Saved().ToJson() != AppSettings.Current.ToJson())
+                wrong.Add($"{key}: {typed} became {now}, applied {applied - before} times");
+        }
+        Enter("detectElements", "false false");
+        Enter("captureCursor", "true");
+        Enter("maxHistoryRecords", "5000", "1000");
+        int before = applied;
+        window.Step("maxHistoryRecords", 999);
+        Check("preferences: a step of a number is in effect at once", AppSettings.Current.MaxHistoryRecords == 999 && Saved().MaxHistoryRecords == 999 && applied == before + 1,
+            $"{AppSettings.Current.MaxHistoryRecords}, applied {applied - before} times");
+        window.Step("maxHistoryRecords", 1000);
+        Enter("pinDefaultOpacity", "55");
+        Enter("enterAction", "quickSave");
+        Enter("fileNameTemplate", "Shot_$yyyy$.jpg");
+        Enter("quickSaveFolder", quick);
+        Enter("hotkeys.capture", "Mod+Alt+Shift+F7");
+        Enter("hotkeys.pin", "");
+        Enter("hotCorners.topLeft", "toggle-pins");
+        Enter("uppercaseHex", "true true");
+        Enter("imageQuality", "85");
+        Enter("playSoundOnQuickSave", "true");
         var now = AppSettings.Current;
-        Check("preferences: OK closes the window and puts the values into effect",
-            SettingsWindow.Current is null && applied == 1 && Dialogs.Shown.Count == 0
-            && !now.DetectWindows && now.MaxHistoryRecords == 1000 && now.PinDefaultOpacity == 55 && now.EnterAction == CaptureAction.QuickSave
-            && now.FileNameTemplate == "Shot_$yyyy$.jpg" && now.QuickSaveFolder == quick && now.AutoSaveFolder == new Settings().AutoSaveFolder
-            && now.Hotkeys.Capture == "Mod+Alt+Shift+F7" && now.Hotkeys.Pin == "" && !now.CheckForUpdates && now.PlaySoundOnQuickSave
-            && now.HotCorners.Count == 3 && now.HotCorners["topLeft"] == "toggle-pins" && now.HotCorners["bottomRight"] == "capture --screen -o clipboard"
-            && now.HotCorners["bottomLeft"] == "pin",
-            now.ToJson().ReplaceLineEndings(" "));
+        Check("preferences: a change of any control is in effect and in the file at once", wrong.Count == 0
+            && !now.DetectWindows && !now.DetectElements && now.CaptureCursor && now.MaxHistoryRecords == 1000 && now.PinDefaultOpacity == 55
+            && now.EnterAction == CaptureAction.QuickSave && now.FileNameTemplate == "Shot_$yyyy$.jpg" && now.QuickSaveFolder == quick
+            && now.Hotkeys.Capture == "Mod+Alt+Shift+F7" && now.Hotkeys.Pin == "" && now.HotCorners["topLeft"] == "toggle-pins"
+            && now.UppercaseHex && now.OmitHexHash && now.ImageQuality == 85 && now.PlaySoundOnQuickSave, string.Join("; ", wrong));
+        Enter("fileNameTemplate", "", new Settings().FileNameTemplate);
+        Enter("fileNameTemplate", "Shot_$yyyy$.jpg");
+        window.Enter("pinDefaultOpacity", "");
+        window.Enter("pinDefaultOpacity", "abc");
+        Check("preferences: an emptied file name is the default, and no number is no change", wrong.Count == 0 && AppSettings.Current.PinDefaultOpacity == 55
+            && window.Shown("pinDefaultOpacity") == "55", string.Join("; ", wrong) + window.Shown("pinDefaultOpacity"));
 
         var onDisk = JsonNode.Parse(File.ReadAllText(settingsFile))!.AsObject();
-        Check("preferences: the file is written, with what the window does not show left as it was",
-            onDisk["fromAnotherBuild"] is JsonArray && (string)onDisk["hotkeys"]!["laterAction"]! == "F7" && (string)onDisk["hotkeys"]!["togglePins"]! == "Meta+Shift+F8"
-            && (bool)onDisk["autoSave"]! && (int)onDisk["pinDefaultOpacity"]! == 55 && onDisk["autoSaveFolder"] is null
-            && Settings.FromJson(File.ReadAllText(settingsFile)).ToJson() == now.ToJson(), onDisk.ToJsonString());
-        Check("preferences: start with Windows is left alone when its boxes are not touched", Autostart.Current == autostartBefore);
+        Check("preferences: what the window does not show is left in the file as it was",
+            onDisk["fromAnotherBuild"] is JsonArray && (string)onDisk["hotkeys"]!["laterAction"]! == "F7" && (string)onDisk["hotkeys"]!["togglePins"]! == "Meta+Shift+F8", onDisk.ToJsonString());
+        Check("preferences: starting with Windows is left alone", Autostart.Read() == autostartBefore);
 
-        // Opened again: the new values, and the page it was closed on.
-        SettingsWindow.Open(() => applied++);
-        Pump(50);
-        window = SettingsWindow.Current!;
-        int cornersPage = Enumerable.Range(0, window.PageCount).First(p => window.KeysOn(p).Contains("hotCorners.topLeft"));
-        Check("preferences: opened again it shows the saved values on the page it was closed on",
-            window.CurrentPage == cornersPage && window.Shown("hotCorners.topLeft") == "toggle-pins" && window.Shown("hotkeys.capture") == "Mod+Alt+Shift+F7"
-            && window.Shown("hotkeys.pin") == "" && window.Shown("enterAction") == "quickSave" && window.Shown("maxHistoryRecords") == "1000"
-            && window.Shown("detectWindows") == "false",
-            $"page {window.CurrentPage}, {window.Shown("hotCorners.topLeft")}, {window.Shown("hotkeys.capture")}, {window.Shown("maxHistoryRecords")}");
+        // A shortcut that does not work says so beside its field.
+        problems["capture"] = "taken by a test";
+        window.Refresh();
+        Check("preferences: a shortcut that does not work says so in its row", window.Texts().Contains("taken by a test"));
+        problems.Clear();
 
-        // "Restore defaults" resets the page in view only, and only in the window.
+        // Defaults for the page in view, and back.
+        window.Enter("hotCorners.bottomRight", "group next");
+        string changed = AppSettings.Current.ToJson();
         window.PressDefaults();
-        Check("preferences: restore defaults resets the controls of the page in view, not the settings",
-            window.Shown("hotCorners.topLeft") == "" && window.Shown("hotCornersEnabled") == "true" && window.Shown("detectWindows") == "false"
-            && AppSettings.Current.HotCorners.Count == 3);
+        Pump(50);
+        bool reset = AppSettings.Current.HotCorners.Values.All(c => c == "") && AppSettings.Current.Hotkeys.Capture == new Settings().Hotkeys.Capture
+            && AppSettings.Current.PinDefaultOpacity == 55 && window.Notice == Strings.SettingsDefaultsDone;
+        SaveWindow(Path.Combine(directory, "preferences-defaults.png"), window.Handle);
+        window.PressUndo();
+        Pump(50);
+        bool Same(string json) => JsonNode.DeepEquals(JsonNode.Parse(json), JsonNode.Parse(changed));
+        Check("preferences: defaults are for the page in view only, and can be undone", reset && Same(AppSettings.Current.ToJson()) && Same(Saved().ToJson())
+            && window.Shown("hotCorners.bottomRight") == "group next" && window.Notice is null,
+            $"reset {reset}, notice {window.Notice}, corner {window.Shown("hotCorners.bottomRight")}, settings {Same(AppSettings.Current.ToJson())}, file {Same(Saved().ToJson())}");
+
+        window.Enter("textPinFontSize", "21");
+        window.PressDefaults();
+        Pump(50);
+        Check("preferences: defaults hold for numbers too", AppSettings.Current.TextPinFontSize == new Settings().TextPinFontSize && Saved().PinDefaultOpacity == new Settings().PinDefaultOpacity,
+            $"{AppSettings.Current.TextPinFontSize}, {Saved().PinDefaultOpacity}");
+        window.PressUndo();
+        Pump(50);
+
+        // A setting changed elsewhere is shown, and not put back by a change made here.
+        AppSettings.Replace(AppSettings.Current.With(new Dictionary<string, JsonNode?> { ["maxHistoryAreas"] = 33, ["hotCorners.topRight"] = "capture --full" }));
+        window.Refresh();
+        window.Enter("captureCursor", "false");
+        Check("preferences: a change made elsewhere is shown and kept", window.Shown("maxHistoryAreas") == "33" && AppSettings.Current.MaxHistoryAreas == 33
+            && window.Shown("hotCorners.topRight") == "capture --full" && AppSettings.Current.HotCorners["topRight"] == "capture --full");
+
+        // One window, which opens again on the page it was closed on.
+        SettingsWindow.Open(host);
+        Check("preferences: there is one window at most", ReferenceEquals(window, SettingsWindow.Current));
+        int page = window.CurrentPage;
         SettingsWindow.CloseIfOpen();
         Pump(30);
-        Check("preferences: closing without OK changes nothing", SettingsWindow.Current is null && applied == 1 && AppSettings.Current.HotCorners.Count == 3
-            && Settings.FromJson(File.ReadAllText(settingsFile)).HotCorners.Count == 3);
-
-        // A second "open" brings the one window forward instead of making another.
-        SettingsWindow.Open(() => applied++);
-        var first = SettingsWindow.Current;
-        SettingsWindow.Open(() => applied++);
-        Check("preferences: there is one window at most", ReferenceEquals(first, SettingsWindow.Current));
-        SettingsWindow.CloseIfOpen();
-
-        // A setting changed elsewhere while the window is open (the file edited by hand) is not put back by OK.
-        SettingsWindow.Open(() => applied++);
+        bool closed = SettingsWindow.Current is null;
+        SettingsWindow.Open(host);
         window = SettingsWindow.Current!;
-        AppSettings.Replace(AppSettings.Current.With(new Dictionary<string, JsonNode?> { ["maxHistoryAreas"] = 33, ["hotCorners.topLeft"] = "  pin " }));
-        window.Enter("captureCursor", "true");
-        window.PressOk();
-        Pump(30);
-        Check("preferences: OK writes only what was changed in the window", AppSettings.Current.MaxHistoryAreas == 33 && AppSettings.Current.CaptureCursor
-            && AppSettings.Current.HotCorners["topLeft"] == "pin" && applied == 2, $"{AppSettings.Current.MaxHistoryAreas}");
-        AppSettings.Replace(AppSettings.Current.With(new Dictionary<string, JsonNode?> { ["hotCorners.topLeft"] = "toggle-pins" }));
+        Check("preferences: opened again it shows the page it was closed on", closed && window.CurrentPage == page && page > 0, $"page {window.CurrentPage}");
 
-        // A settings file that cannot be written: said in the window, and again when OK is pressed.
-        string before = File.ReadAllText(settingsFile);
+        // A settings file that cannot be written: said in the window until a save succeeds, and nothing is lost meanwhile.
+        string file = File.ReadAllText(settingsFile);
         File.SetAttributes(settingsFile, FileAttributes.ReadOnly);
         try
         {
-            int rowsBefore = first!.RowCount;
-            SettingsWindow.Open(() => applied++);
-            window = SettingsWindow.Current!;
-            Check("preferences: a file that cannot be written is pointed out in the window", !AppSettings.CanWrite() && window.RowCount == rowsBefore + 1);
             window.Enter("pinDefaultOpacity", "70");
-            Dialogs.Shown.Clear();
-            window.PressOk();
-            Pump(30);
-            Check("preferences: when saving fails the user is told, and the change holds for this run",
-                Dialogs.Shown.Count == 1 && Dialogs.Shown[0].Contains(settingsFile) && AppSettings.Current.PinDefaultOpacity == 70
-                && File.ReadAllText(settingsFile) == before && applied == 3,
-                $"shown {Dialogs.Shown.Count}, opacity {AppSettings.Current.PinDefaultOpacity}, file kept {File.ReadAllText(settingsFile) == before}, applied {applied}: {string.Join(" | ", Dialogs.Shown).ReplaceLineEndings(" ")}");
+            Pump(50);
+            Check("preferences: a change that cannot be saved holds, and the window says it is not saved", window.Notice?.Contains(settingsFile) == true
+                && AppSettings.Current.PinDefaultOpacity == 70 && File.ReadAllText(settingsFile) == file, $"{window.Notice}");
+            SaveWindow(Path.Combine(directory, "preferences-not-saved.png"), window.Handle);
+            window.SelectPage(0);
+            Check("preferences: the message stays on every page", window.Notice is not null);
         }
         finally
         {
             File.SetAttributes(settingsFile, FileAttributes.Normal);
         }
-        Check("preferences: once the file can be written again it is saved", AppSettings.CanWrite() && AppSettings.Save()
-            && Settings.FromJson(File.ReadAllText(settingsFile)).PinDefaultOpacity == 70);
+        window.Enter("captureCursor", "true");
+        Check("preferences: once the file can be written everything is saved and the message goes", window.Notice is null && Saved().PinDefaultOpacity == 70 && Saved().CaptureCursor, $"{window.Notice}");
+
+        window.Enter("pinDefaultOpacity", "70.4");
+        Check("preferences: a number is shown as it was understood, also when nothing changes", window.Typed("pinDefaultOpacity") == "70", $"{window.Typed("pinDefaultOpacity")}");
+
+        // On a narrow window the controls go under their labels.
+        window.Resize(500, 700);
+        var cutOff = new List<string>();
+        for (int p = 0; p < window.PageCount; p++)
+        {
+            window.SelectPage(p);
+            Pump(300);
+            cutOff.AddRange(window.CutOff());
+        }
+        Check("preferences: nothing is cut off on a narrow window", cutOff.Count == 0, string.Join(", ", cutOff));
+        window.SelectPage(3);
+        Pump(300);
+        SaveWindow(Path.Combine(directory, "preferences-narrow.png"), window.Handle);
+        window.CloseWhileTyping("textPinMargin", "17");
+        Pump(50);
+        Check("preferences: a number still being typed counts when the window closes", SettingsWindow.Current is null && Saved().TextPinMargin == 17, $"{Saved().TextPinMargin}");
     }
 
     private static void CustomCaptureDialog(string directory, Action<string, bool, string> check)
@@ -260,29 +270,40 @@ internal static unsafe partial class SelfTest
         var region = new RectI(primary.X + 200, primary.Y + 150, 320, 240);
 
         CaptureCommand? asked = null;
-        CustomCaptureWindow.Open(new RectI(primary.X + 10, primary.Y + 20, 300, 200), command => asked = command);
-        Pump(100);
+        CustomCaptureWindow.Open(region, command => asked = command);
+        Pump(300);
         var dialog = CustomCaptureWindow.Current;
-        Check("custom capture: the dialog opens with the given region", dialog is not null && PInvoke.IsWindowVisible(dialog.Handle)
-            && dialog.Shown == ($"{primary.X + 10}", $"{primary.Y + 20}", "300", "200") && dialog.PositionEnabled && dialog.SizeEnabled);
+        Check("custom capture: the dialog opens", dialog is not null && PInvoke.IsWindowVisible(dialog.Handle));
         if (dialog is null) return;
         SaveWindow(Path.Combine(directory, "custom-capture.png"), dialog.Handle);
 
-        dialog.SelectRegion(CaptureRegion.Size);
-        bool sizeOnly = !dialog.PositionEnabled && dialog.SizeEnabled;
-        dialog.SelectRegion(CaptureRegion.Full);
-        bool neither = !dialog.PositionEnabled && !dialog.SizeEnabled;
-        dialog.SelectRegion(CaptureRegion.Area);
-        Check("custom capture: only the fields the chosen region needs can be typed in", sizeOnly && neither && dialog.PositionEnabled && dialog.SizeEnabled);
+        (bool, bool) Asks(CaptureRegion kind)
+        {
+            dialog.Fill(kind, region, 0, false);
+            return dialog.Asks;
+        }
+        Check("custom capture: only the numbers the chosen region needs are asked for",
+            Asks(CaptureRegion.Interactive) == (false, false) && Asks(CaptureRegion.Size) == (false, true) && Asks(CaptureRegion.Full) == (false, false) && Asks(CaptureRegion.Area) == (true, true));
+        Pump(150);
+        SaveWindow(Path.Combine(directory, "custom-capture-area.png"), dialog.Handle);
+        Check("custom capture: the window is as high as what it asks for", dialog.Overflow is <= 0 and > -2, $"{dialog.Overflow}");
 
-        Dialogs.Shown.Clear();
-        dialog.Fill($"{region.X}", $"{region.Y}", "0", $"{region.Height}", "1.5", false);
+        dialog.Fill(CaptureRegion.Area, region with { Width = 0 }, 1.5, false);
         dialog.PressOk();
-        Check("custom capture: a size of nothing is refused with a message", CustomCaptureWindow.Current is not null && asked is null && Dialogs.Shown.Count == 1);
+        Pump(150);
+        SaveWindow(Path.Combine(directory, "custom-capture-problem.png"), dialog.Handle);
+        Check("custom capture: a size of nothing is not taken, and the window says why", CustomCaptureWindow.Current is not null && asked is null && dialog.Problem == string.Format(Strings.CustomNumberProblem, 1, 100000)
+            && dialog.Overflow is <= 0 and > -2, $"{asked?.Area}, {dialog.Problem}, {dialog.Overflow}");
 
-        dialog.Fill($"{region.X}", $"{region.Y}", $"{region.Width}", $"{region.Height}", "1,5", false);
+        dialog.Fill(CaptureRegion.Area, region, 5000, false);
+        dialog.LeaveField();
         dialog.PressOk();
-        Pump(50);
+        Pump(100);
+        Check("custom capture: nor is a delay that is too long", CustomCaptureWindow.Current is not null && asked is null && dialog.Problem == string.Format(Strings.CustomNumberProblem, 0, 3600), $"{asked?.DelaySeconds}, {dialog.Problem}");
+
+        dialog.Fill(CaptureRegion.Area, region, 1.5, false);
+        dialog.PressOk();
+        Pump(100);
         Check("custom capture: OK closes the dialog and asks for that region after the delay",
             CustomCaptureWindow.Current is null && asked is { Region: CaptureRegion.Area, DelaySeconds: 1.5, Outputs: CaptureOutputs.None } && asked.Area == region,
             asked is null ? "nothing asked" : $"{asked.Region} {asked.Area} after {asked.DelaySeconds} s");
@@ -328,7 +349,11 @@ internal static unsafe partial class SelfTest
         var bottomRight = new PointI(primary.Right - 1, primary.Bottom - 1);
         var middle = new PointI(primary.X + primary.Width / 2, primary.Y + primary.Height / 2);
 
-        // The settings the preferences section left: top-left toggles the pins, bottom-right captures the screen.
+        // Top-left toggles the pins, bottom-right captures the screen.
+        AppSettings.Replace(AppSettings.Current.With(new Dictionary<string, JsonNode?>
+        {
+            ["hotCornersEnabled"] = true, ["hotCorners.topLeft"] = "toggle-pins", ["hotCorners.topRight"] = "", ["hotCorners.bottomLeft"] = "", ["hotCorners.bottomRight"] = "capture --screen -o clipboard",
+        }));
         var watcher = new HotCornerWatcher();
         var problems = watcher.Configure(AppSettings.Current);
         Check("hot corners: the commands from the settings are understood", problems.Count == 0 && watcher.IsWatching, string.Join("; ", problems));
@@ -339,7 +364,7 @@ internal static unsafe partial class SelfTest
         void Rest(PointI? at, bool button, int milliseconds)
         {
             for (int elapsed = 0; elapsed <= milliseconds; elapsed += 100, t += 100)
-                if (watcher.Tick(at, button, screens, t) is { } command) fired.Add(command);
+                if (watcher.Tick(at, () => button, screens, t) is { } command) fired.Add(command);
         }
         Rest(middle, false, 300);
         Rest(topLeft, false, 400);
@@ -544,7 +569,7 @@ internal static unsafe partial class SelfTest
         long Size(string name, int quality)
         {
             string file = Path.Combine(home, name);
-            ImageCodec.Save(file, pixels, width, height, quality);
+            ImageCodec.Save(file, pixels, width, height, quality: quality);
             return new FileInfo(file).Length;
         }
         long low = Size("quality-5.jpg", 5), high = Size("quality-100.jpg", 100), automatic = Size("quality-auto.jpg", -1);
@@ -569,13 +594,6 @@ internal static unsafe partial class SelfTest
         bool offIgnored = settings.LastExtension == "jpg";
         check("output: the format chosen at a manual save is remembered, unless that is turned off",
             kept && unknownIgnored && offIgnored && ImageOutput.SaveFormat(".PNG") == "png" && ImageOutput.SaveFormat("gif") is null, settings.LastExtension);
-        // A sound file of the user's own: played when it is a .wav file on this computer, the system's sound otherwise.
-        string wave = Path.Combine(home, "click.wav");
-        File.WriteAllBytes(wave, [.. "RIFF"u8, 36, 0, 0, 0, .. "WAVEfmt "u8, 16, 0, 0, 0, 1, 0, 1, 0, 0x40, 0x1F, 0, 0, 0x40, 0x1F, 0, 0, 1, 0, 8, 0, .. "data"u8, 0, 0, 0, 0]);
-        File.WriteAllText(Path.Combine(home, "click.txt"), "not a sound");
-        check("output: the sound file is used when it is a .wav file on this computer",
-            Feedback.ChosenSound(wave) == wave && Feedback.ChosenSound("") is null && Feedback.ChosenSound(Path.Combine(home, "click.txt")) is null
-            && Feedback.ChosenSound(Path.Combine(home, "missing.wav")) is null && Feedback.ChosenSound(@"\server.invalid\share\click.wav") is null && Feedback.ChosenSound("click.wav") is null, "");
         settings.RememberLastExtension = remember;
         settings.LastExtension = before;
         AppSettings.Save();

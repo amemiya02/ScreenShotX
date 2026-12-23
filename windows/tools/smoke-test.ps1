@@ -90,12 +90,12 @@ function Hotkey([byte]$vk) { [In]::Down(0x11); [In]::Down(0x12); [In]::Down(0x10
 function OverlayUp { [W]::VisibleCount('ScreenShotX.Overlay') -gt 0 }
 function OursInFront { [W]::ForegroundClass() -like 'ScreenShotX.*' }
 function StartCapture { Hotkey 0x78; $up = Wait { (OverlayUp) -and (OursInFront) }; if (-not $up) { Check 'capture UI came up with the hotkey and took the focus' $false ([W]::ForegroundClass()) }; $up }
-# The toolbar's buttons, in order, as the source declares them (ToolbarButton in AnnotationEditor.cs).
-$editorSource = Join-Path $PSScriptRoot '..\src\ScreenShotX.App\Capture\AnnotationEditor.cs'
+# The toolbar's buttons, in order, as the source declares them (ToolbarButton in the Core library).
+$editorSource = Join-Path $PSScriptRoot '..\src\ScreenShotX.Core\AnnotationEditor.cs'
 $script:ToolbarButtons = if ((Test-Path $editorSource) -and ((Get-Content $editorSource -Raw) -match '(?s)enum ToolbarButton\s*\{(.*?)\}')) {
     @($Matches[1] -split ',' | ForEach-Object { ($_ -replace '//.*', '').Trim() } | Where-Object { $_ })
 } else {
-    @('Rectangle', 'Ellipse', 'Line', 'Arrow', 'Pen', 'Marker', 'Mosaic', 'Blur', 'Text', 'Number', 'Eraser', 'Undo', 'Redo', 'Cancel', 'Ocr', 'Scroll', 'Pin', 'Save', 'Copy')
+    @('Rectangle', 'Ellipse', 'Line', 'Arrow', 'Pen', 'Marker', 'Mosaic', 'Blur', 'Text', 'Number', 'Eraser', 'Undo', 'Redo', 'Ocr', 'Scroll', 'Cancel', 'Pin', 'Save', 'Copy')
 }
 # Centre of a toolbar button for a selection whose bottom-right corner (exclusive) is at x, y, at
 # 100 % scale. As in ToolbarLayout.Compute: one row right-aligned under the selection, buttons of
@@ -110,7 +110,7 @@ function Drag([int]$x0, [int]$y0, [int]$x1, [int]$y1) { [In]::Move($x0, $y0); St
 
 Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $Dir | Out-Null
 $global:ObsDir = $Dir
-'{ "version": 1, "hotkeys": { "capture": "Mod+Alt+Shift+F9", "pin": "Mod+Alt+Shift+F10", "togglePins": "Mod+Alt+Shift+F11", "captureAndCopy": "", "customCapture": "", "switchGroup": "" }, "checkForUpdates": false, "blockWinKey": true, "quickSaveFolder": "QUICK", "quickSaveNotification": false }'.Replace('QUICK', "$Dir\quick".Replace('\', '\\')) | Set-Content "$Dir\settings.json"
+'{ "version": 1, "hotkeys": { "capture": "Mod+Alt+Shift+F9", "pin": "Mod+Alt+Shift+F10", "togglePins": "Mod+Alt+Shift+F11", "captureAndCopy": "", "customCapture": "", "switchGroup": "" }, "checkForUpdates": false, "quickSaveFolder": "QUICK", "quickSaveNotification": false }'.Replace('QUICK', "$Dir\quick".Replace('\', '\\')) | Set-Content "$Dir\settings.json"
 $log = "$env:APPDATA\ScreenShotX\logs\screenshotx.log"
 $logStart = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
 function NewLog { Get-Content $log | Select-Object -Skip $logStart }
@@ -225,7 +225,7 @@ try {
         Check 'and is left with Esc twice' (Wait { -not (OverlayUp) })
     } else { Check 'the whiteboard command takes a colour and a screen' $false ([W]::ForegroundClass()) }
 
-    # 4d. Toolbar labels, the Windows key, a pen stroke picked up with Ctrl, Shift+click on save.
+    # 4d. Toolbar labels, a pen stroke picked up with Ctrl, Shift+click on save.
     if (StartCapture) {
         Drag 700 400 1100 700
         $s = ToolbarButtonCentre 'Save' 1101 701
@@ -235,13 +235,6 @@ try {
         [In]::Move($s[0], $s[1]); Start-Sleep -Milliseconds 900
         Shot 'e2e-tooltip'; $labelled = Px 'e2e-tooltip' ($s[0] - 40) 765 80
         Check 'resting on a toolbar button shows its label under the toolbar' ((OverlayUp) -and ($labelled -ne $bare))
-
-        # A press of the Windows key on its own must not open the Start menu and take the capture away.
-        if (OursInFront) { [In]::Key(0x5B) }
-        Start-Sleep -Milliseconds 500
-        $kept = (OverlayUp) -and (OursInFront)
-        Check 'the Windows key on its own does nothing during a capture' $kept ([W]::ForegroundClass())
-        if (-not $kept) { [In]::Key(0x1B) }
     }
     if (OverlayUp) {
         $p = ToolbarButtonCentre 'Pen' 1101 701

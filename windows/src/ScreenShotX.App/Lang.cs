@@ -34,12 +34,11 @@ internal static unsafe partial class Lang
     /// <summary>The text in the current language. English is the source language.</summary>
     public static string T(string english, string simplifiedChinese)
     {
-        if (Recorded is { } recorded) recorded.Add((english, simplifiedChinese));
+        Record(english, simplifiedChinese);
         return Current == InterfaceLanguage.SimplifiedChinese ? simplifiedChinese : english;
     }
 
-    /// <summary>Set by the self-test: every pair of wordings asked for is collected here.</summary>
-    public static HashSet<(string English, string Chinese)>? Recorded { get; set; }
+    static partial void Record(string english, string simplifiedChinese);
 
     /// <summary>The user's preferred UI languages as BCP 47 tags, most preferred first.</summary>
     public static List<string> PreferredLanguages()

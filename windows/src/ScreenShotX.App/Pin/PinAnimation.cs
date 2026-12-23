@@ -1,5 +1,4 @@
 using Windows.Win32.Graphics.Imaging;
-using Windows.Win32.System.Com;
 using Windows.Win32.System.Com.StructuredStorage;
 
 namespace ScreenShotX.App.Pin;
@@ -11,7 +10,7 @@ internal delegate (byte[] Pixels, int Width, int Height) ImageChange(byte[] pixe
 /// An animated image a pin plays (spec 03 §3.2): every frame as a whole picture, how long each
 /// is shown, and the file it came from, which is kept beside the pin's PNG so the animation
 /// survives a restart (spec 03 §3.10). GIF is read, through the system's decoder; the frames
-/// are put together by <see cref="Animation.Compose"/>.
+/// are put together by <see cref="Animation"/>.
 /// </summary>
 internal sealed unsafe class PinAnimation
 {
@@ -22,7 +21,7 @@ internal sealed unsafe class PinAnimation
     private const int MaxFrames = 2000;
     private const ushort VtUi1 = 17, VtUi2 = 18, VtUi4 = 19, VtBool = 11;
 
-    private PinAnimation(byte[][] frames, int[] delays, int width, int height, byte[] first, int baseWidth, int baseHeight, byte[] file)
+    private PinAnimation(byte[][] frames, int[] delays, int width, int height, byte[] first, int baseWidth, int baseHeight, byte[] file, PinOrientation orientation = default)
     {
         Frames = frames;
         Delays = delays;
@@ -32,6 +31,7 @@ internal sealed unsafe class PinAnimation
         BaseWidth = baseWidth;
         BaseHeight = baseHeight;
         File = file;
+        Orientation = orientation;
         HasAlpha = frames.Any(f => AlphaImage.HasTransparency(f));
     }
 
@@ -52,19 +52,22 @@ internal sealed unsafe class PinAnimation
     public byte[] File { get; }
     public bool HasAlpha { get; }
 
-    /// <summary>Every frame changed the same way.</summary>
-    public PinAnimation Changed(ImageChange change)
+    /// <summary>How the frames are turned and mirrored against the file (spec 03 §3.10).</summary>
+    public PinOrientation Orientation { get; }
+
+    /// <summary>Every frame turned or mirrored the same way, which leaves them in this orientation.</summary>
+    public PinAnimation Changed(ImageChange change, PinOrientation orientation)
     {
         var frames = new byte[Frames.Length][];
         int width = Width, height = Height;
         for (int i = 0; i < frames.Length; i++) (frames[i], width, height) = change(Frames[i], Width, Height);
-        return new PinAnimation(frames, Delays, width, height, FirstFrame, BaseWidth, BaseHeight, File);
+        return new PinAnimation(frames, Delays, width, height, FirstFrame, BaseWidth, BaseHeight, File, orientation);
     }
 
-    /// <summary>The animation turned and mirrored as a pin's record says.</summary>
+    /// <summary>An animation as it is in its file, turned and mirrored as a pin's record says.</summary>
     public PinAnimation Oriented(PinOrientation orientation) => orientation.IsIdentity
         ? this
-        : Changed((pixels, width, height) => (orientation.Apply(pixels, ref width, ref height), width, height));
+        : Changed((pixels, width, height) => (orientation.Apply(pixels, ref width, ref height), width, height), orientation);
 
     /// <summary>Reads an animated GIF file. Null for anything else: a still image, another format, a file too large to play.</summary>
     public static PinAnimation? Load(string path)
@@ -92,20 +95,16 @@ internal sealed unsafe class PinAnimation
     public static PinAnimation? Load(byte[] file)
     {
         if (!IsGif(file)) return null;
+        using var com = new ImageCodec.ComScope();
         IWICImagingFactory* factory = null;
-        IWICStream* stream = null;
         IWICBitmapDecoder* decoder = null;
         IWICMetadataQueryReader* global = null;
         try
         {
-            Guid clsid = PInvoke.CLSID_WICImagingFactory, iid = IWICImagingFactory.IID_Guid;
-            PInvoke.CoCreateInstance(&clsid, null, CLSCTX.CLSCTX_INPROC_SERVER, &iid, (void**)&factory).ThrowOnFailure();
-            factory->CreateStream(&stream);
+            factory = ImageCodec.CreateFactory();
             fixed (byte* data = file)
             {
-                stream->InitializeFromMemory(data, (uint)file.Length);
-                decoder = factory->CreateDecoderFromStream((IStream*)stream, null, WICDecodeOptions.WICDecodeMetadataCacheOnDemand);
-
+                decoder = ImageCodec.Open(factory, data, (uint)file.Length);
                 uint count;
                 decoder->GetFrameCount(&count);
                 if (count < 2 || count > MaxFrames) return null;
@@ -113,27 +112,33 @@ internal sealed unsafe class PinAnimation
                 decoder->GetMetadataQueryReader(&global);
                 int canvasWidth = Read(global, "/logscrdesc/Width"), canvasHeight = Read(global, "/logscrdesc/Height");
 
-                var pieces = new List<AnimationPiece>((int)count);
+                var frames = new byte[count][];
                 var delays = new int[count];
+                Animation? canvas = null;
                 for (uint i = 0; i < count; i++)
                 {
                     var piece = ReadPiece(factory, decoder, i, out delays[i]);
                     if (piece is null) return null;
-                    pieces.Add(piece);
-                    // A file without a usable screen size is as large as its first frame.
-                    if (i == 0 && (canvasWidth < 1 || canvasHeight < 1)) (canvasWidth, canvasHeight) = (piece.Left + piece.Width, piece.Top + piece.Height);
-                    if ((long)canvasWidth * canvasHeight * 4 * count > MaxDecodedBytes)
+                    if (canvas is null)
                     {
-                        Log.Info("An animated image is too large to play and is pinned as a still picture");
-                        return null;
+                        // A file without a usable screen size is as large as its first frame.
+                        if (canvasWidth < 1 || canvasHeight < 1) (canvasWidth, canvasHeight) = (piece.Left + piece.Width, piece.Top + piece.Height);
+                        if ((long)canvasWidth * canvasHeight * 4 * count > MaxDecodedBytes)
+                        {
+                            Log.Info("An animated image is too large to play and is pinned as a still picture");
+                            return null;
+                        }
+                        canvas = new Animation(canvasWidth, canvasHeight);
                     }
+                    // Only whole frames are kept; the piece is gone again before the next is read.
+                    frames[i] = canvas.Next(piece);
                 }
-                var frames = Animation.Compose(canvasWidth, canvasHeight, pieces).ToArray();
-                Log.Info($"Animated image read: {frames.Length} frames, {canvasWidth}×{canvasHeight}");
+                Log.Info($"Animated image read: {count} frames, {canvasWidth}×{canvasHeight}");
                 return new PinAnimation(frames, delays, canvasWidth, canvasHeight, frames[0], canvasWidth, canvasHeight, file);
             }
         }
-        catch (Exception ex)
+        // Too little memory just now says nothing about the file.
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             Log.Warn($"An animated image could not be read: {ex.GetType().Name} 0x{ex.HResult:X8}");
             return null;
@@ -142,7 +147,6 @@ internal sealed unsafe class PinAnimation
         {
             if (global is not null) global->Release();
             if (decoder is not null) decoder->Release();
-            if (stream is not null) stream->Release();
             if (factory is not null) factory->Release();
         }
     }
@@ -151,7 +155,6 @@ internal sealed unsafe class PinAnimation
     {
         delay = 100;
         IWICBitmapFrameDecode* frame = null;
-        IWICFormatConverter* converter = null;
         IWICMetadataQueryReader* reader = null;
         try
         {
@@ -161,20 +164,14 @@ internal sealed unsafe class PinAnimation
             int disposal = Read(reader, "/grctlext/Disposal");
             delay = Animation.DelayMilliseconds(Read(reader, "/grctlext/Delay"));
 
-            factory->CreateFormatConverter(&converter);
-            Guid format = PInvoke.GUID_WICPixelFormat32bppBGRA;
-            converter->Initialize((IWICBitmapSource*)frame, &format, WICBitmapDitherType.WICBitmapDitherTypeNone, null, 0, WICBitmapPaletteType.WICBitmapPaletteTypeCustom);
-            uint w, h;
-            converter->GetSize(&w, &h);
-            if (w == 0 || h == 0 || w > 32767 || h > 32767) return null;
-            var pixels = new byte[w * h * 4];
-            fixed (byte* p = pixels) converter->CopyPixels(null, w * 4, (uint)pixels.Length, p);
-            return new AnimationPiece(left, top, (int)w, (int)h, pixels, disposal);
+            // A frame may be declared far larger than the image it is part of.
+            return ImageCodec.ReadFrame(factory, frame, MaxDecodedBytes / 4, out int width, out int height) is { } pixels
+                ? new AnimationPiece(left, top, width, height, pixels, disposal)
+                : null;
         }
         finally
         {
             if (reader is not null) reader->Release();
-            if (converter is not null) converter->Release();
             if (frame is not null) frame->Release();
         }
     }

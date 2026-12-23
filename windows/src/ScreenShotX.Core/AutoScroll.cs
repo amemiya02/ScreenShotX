@@ -6,6 +6,8 @@ public enum AutoScrollEnd
     None,
     /// <summary>Turning the wheel moves nothing any more: the end of the content.</summary>
     Content,
+    /// <summary>Turning the wheel has moved nothing at all: it is all in view, or the program does not take the wheel from us.</summary>
+    Unmoved,
     /// <summary>The steps cannot be joined, however small they are made.</summary>
     Lost,
     /// <summary>The picture has its largest size.</summary>
@@ -85,7 +87,8 @@ public sealed class AutoScroll(int viewHeight)
         }
         if (_quiet < Patience) return 0;
         // A program that ignores less than a notch has not come to its end by doing so.
-        if (++_idle >= IdleSteps) return Stop(_sent < Notch && !_parts ? AutoScrollEnd.Lost : AutoScrollEnd.Content);
+        if (++_idle >= IdleSteps)
+            return Stop(_sent < Notch && !_parts ? AutoScrollEnd.Lost : _perNotch == 0 ? AutoScrollEnd.Unmoved : AutoScrollEnd.Content);
         return Step();
     }
 

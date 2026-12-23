@@ -80,6 +80,9 @@ public readonly record struct Hotkey(HotkeyModifiers Modifiers, string Key)
         return true;
     }
 
+    /// <summary>Whether two texts name the same combination. Of two commands with one, the system would run only the first.</summary>
+    public static bool Same(string? one, string? other) => TryParse(one, out var a) && TryParse(other, out var b) && a == b;
+
     /// <summary>The settings file form, with "Mod" for Ctrl.</summary>
     public override string ToString() => Format("Mod");
 

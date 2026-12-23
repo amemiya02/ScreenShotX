@@ -43,11 +43,13 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
 
     private RectI Bounds => Monitor.Bounds;
 
-    /// <summary>Uploads this monitor's part of the frozen frame, shows the window and draws the first frame at once.</summary>
+    /// <summary>
+    /// Shows the window with this monitor's part of the frozen frame, drawn at once. When it is up
+    /// already, it takes the new frame, or the new pixels of the same one.
+    /// </summary>
     public void Show(Frame frame)
     {
-        // Whatever was made from an earlier frame (F5 shows a new one in place) is out of date.
-        ReleaseAnnotationResources();
+        ReleasePicture();
         UploadBitmap(frame);
         PInvoke.SetWindowPos(Handle, HWND.HWND_TOPMOST, Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height,
             SET_WINDOW_POS_FLAGS.SWP_SHOWWINDOW | SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE);
@@ -55,29 +57,13 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
         PInvoke.ValidateRect(Handle, (RECT*)null);
     }
 
-    /// <summary>The frozen frame changed under us: take its pixels again.</summary>
-    public void Refresh(Frame frame)
-    {
-        UploadBitmap(frame);
-        // The mosaic and the blurred copies were made from the old pixels.
-        ReleaseAnnotationResources();
-        ReleaseBackdrop(ref _toolbarBackdrop);
-        ReleaseBackdrop(ref _tipsBackdrop);
-        Invalidate();
-    }
-
     public void Hide()
     {
         EndTextInput();
         StopMotionTimer();
         PInvoke.ShowWindow(Handle, SHOW_WINDOW_CMD.SW_HIDE);
-        ReleaseBitmap();
-        // The blurred copies under the toolbar and the hints were made from this frame.
-        ReleaseBackdrop(ref _toolbarBackdrop);
-        ReleaseBackdrop(ref _tipsBackdrop);
+        ReleasePicture();
         _toolbarSince = _tooltipSince = 0;
-        // The mosaic source belongs to this capture's frame.
-        ReleaseAnnotationResources();
     }
 
     public void Invalidate() => PInvoke.InvalidateRect(Handle, (RECT*)null, false);
@@ -113,7 +99,7 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
                 return default;
 
             case PInvoke.WM_LBUTTONDBLCLK:
-                _session.OnLeftDoubleClick(ToScreen(lParam));
+                _session.OnLeftDown(this, ToScreen(lParam), second: true);
                 return default;
 
             case PInvoke.WM_MOUSEMOVE:
@@ -174,10 +160,6 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
                 // The character that follows a key used with Alt; nothing here has a menu.
                 return default;
 
-            case CaptureSession.OcrResultMessage:
-                _session.OnOcrResult();
-                return default;
-
             case CaptureSession.ElementResultMessage:
                 _session.OnElementResult((int)wParam.Value);
                 return default;
@@ -213,12 +195,33 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
 
     // ---- Drawing ----
 
+    /// <summary>
+    /// Paints the window. When that fails, as it does once the graphics device was lost, the
+    /// target takes everything made on it along, and all of it is made again for a second try.
+    /// </summary>
     private void Render()
     {
-        if (_session.Frame is not { } frame || _session.Model is not { } model) return;
-        if (_target is null) CreateTarget();
-        if (_bitmap is null) UploadBitmap(frame);
+        for (int attempt = 1; attempt <= 2; attempt++)
+        {
+            if (_session.Frame is not { } frame || _session.Model is not { } model) return;
+            try
+            {
+                if (_target is null) CreateTarget();
+                if (_bitmap is null) UploadBitmap(frame);
+                var hr = Paint(frame, model);
+                if (hr.Succeeded) return;
+                Log.Warn($"Capture window draw failed 0x{hr.Value:X8}");
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Capture window draw failed", ex);
+            }
+            ReleaseTarget();
+        }
+    }
 
+    private HRESULT Paint(Frame frame, SelectionModel model)
+    {
         var rt = _target;
         float w = Bounds.Width, h = Bounds.Height;
 
@@ -284,23 +287,9 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
         rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_ALIASED);
 
         var hr = rt->EndDraw();
-        // Flush deferred text cache eviction only after EndDraw() has finished using every layout.
-        if (_evictTexts)
-        {
-            _evictTexts = false;
-            ReleaseTexts();
-        }
-        if (hr == HRESULT.D2DERR_RECREATE_TARGET)
-        {
-            // The graphics device was lost: rebuild the target; the next paint re-uploads the frame.
-            ReleaseTarget();
-            CreateTarget();
-            Invalidate();
-        }
-        else if (hr.Failed)
-        {
-            Log.Warn($"Capture window draw failed 0x{hr.Value:X8}");
-        }
+        // Only now has every layout of this frame been used.
+        if (_evictTexts) ReleaseTexts();
+        return hr;
     }
 
     /// <summary>Round handles: white, with a ring in the accent colour and a faint dark halo so they read on any picture.</summary>
@@ -510,21 +499,11 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
         return _colourText;
     }
 
-    /// <summary>Lays out one line of text and reports its size; kept for the next frame, not to be released.</summary>
-    private IDWriteTextLayout* Layout(string text, string font, float size, out float width, out float height) =>
-        Text(text, font, size, false, out width, out height);
-
     // ---- Device resources ----
 
     private void CreateTarget()
     {
-        var props = new D2D1_RENDER_TARGET_PROPERTIES
-        {
-            type = D2D1_RENDER_TARGET_TYPE.D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            pixelFormat = OpaqueBgra,
-            dpiX = 96,
-            dpiY = 96,
-        };
+        var props = Graphics.OpaqueTarget();
         var hwndProps = new D2D1_HWND_RENDER_TARGET_PROPERTIES
         {
             hwnd = Handle,
@@ -548,11 +527,10 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
 
     private void UploadBitmap(Frame frame)
     {
-        ReleaseBitmap();
         if (Bounds.Intersect(frame.Bounds) != Bounds)
             throw new InvalidOperationException("The frozen frame does not cover this monitor");
-
-        var props = new D2D1_BITMAP_PROPERTIES { pixelFormat = OpaqueBgra, dpiX = 96, dpiY = 96 };
+        if (_target is null) CreateTarget();
+        var props = Graphics.OpaqueBitmap;
         var size = new D2D_SIZE_U { width = (uint)Bounds.Width, height = (uint)Bounds.Height };
         ID2D1Bitmap* bitmap;
         try
@@ -568,28 +546,21 @@ internal sealed unsafe partial class OverlayWindow : Win32Window
         _bitmap = bitmap;
     }
 
-    // Pixels grabbed from the screen have alpha 0; treat them as opaque.
-    private static D2D1_PIXEL_FORMAT OpaqueBgra => new()
+    /// <summary>Lets go of everything made from the frozen frame.</summary>
+    private void ReleasePicture()
     {
-        format = DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM,
-        alphaMode = D2D1_ALPHA_MODE.D2D1_ALPHA_MODE_IGNORE,
-    };
-
-    private void ReleaseBitmap()
-    {
+        _annotations?.Dispose();
+        _annotations = null;
+        ReleaseBackdrop(ref _toolbarBackdrop);
+        ReleaseBackdrop(ref _tipsBackdrop);
         if (_bitmap is not null) _bitmap->Release();
         _bitmap = null;
     }
 
     private void ReleaseTarget()
     {
-        ReleaseAnnotationResources();
-        ReleaseBitmap();
+        ReleasePicture();
         ReleaseChrome();
-        if (_sizeText is not null) _sizeText->Release();
-        _sizeText = null;
-        if (_colourText is not null) _colourText->Release();
-        _colourText = null;
         foreach (nint format in _formats.Values) ((IDWriteTextFormat*)format)->Release();
         _formats.Clear();
         if (_brush is not null) _brush->Release();

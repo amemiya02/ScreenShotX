@@ -2,11 +2,11 @@ using ScreenShotX.App.Capture;
 
 namespace ScreenShotX.App.Pin;
 
-// How a pin gets onto the screen. An opaque picture with the thin frame is painted with GDI
-// and the window's opacity is one value for the whole window. A picture with transparency, and
-// any pin with a shadow, is handed to the system as a premultiplied bitmap
-// (UpdateLayeredWindow), so what is behind shows through the shadow and the empty parts and,
-// in "transparent" mode, the mouse goes through the empty parts (spec 03 §3.3).
+// How a pin gets onto the screen: the picture and what is around it are drawn into a premultiplied
+// bitmap and handed to the system (UpdateLayeredWindow) together with the window's place and
+// size. The system keeps a copy, so ours is freed at once and nothing is painted again when
+// another window moves away. What is behind shows through the shadow and the empty parts of a
+// picture, and in "transparent" mode the mouse goes through the empty parts (spec 03 §3.3).
 internal sealed unsafe partial class PinWindow
 {
     private const float CheckerDip = 8f;
@@ -16,14 +16,11 @@ internal sealed unsafe partial class PinWindow
     private const int ShadowAlpha = 104;
 
     private bool _alpha;
-    // Which of the two ways the window is using now. A layered window cannot change from one
-    // to the other without having its layered style taken away and given back.
-    private bool _perPixel;
     private PinBackground _background = PinBackground.PseudoTransparent;
+    // Whether the system has a bitmap of the pin already.
+    private bool _drawn;
+    // Ours, kept only from one frame of an animation to the next.
     private Frame? _surface;
-    // The picture part of the surface, kept while only the frame or the opacity changes.
-    private byte[]? _rendered;
-    private (byte[] Pixels, RectI Area, int Width, int Height, bool Smooth, PinBackground Mode) _renderedFrom;
     private bool _flashing;
 
     /// <summary>True if the picture has an alpha channel that is in use.</summary>
@@ -37,56 +34,78 @@ internal sealed unsafe partial class PinWindow
         if (_background == mode) return;
         _background = mode;
         Refresh();
-        PinStore.SaveManifest();
+        PinStore.Save();
     }
 
     /// <summary>Makes the pin fade for a moment, to show which one is meant (spec 03 §3.5).</summary>
     public void Flash()
     {
         _flashing = true;
-        Refresh(content: false);
+        ShowOpacity();
         PInvoke.SetTimer(Handle, FlashTimer, FlashMilliseconds, null);
     }
 
     /// <summary>The system's accent colour or mode changed: frames and rings are drawn again in the new colour.</summary>
     public static void ApplyTheme()
     {
-        foreach (var pin in Open)
-            if (!pin.Handle.IsNull) pin.Refresh();
+        foreach (var pin in Open) pin.Refresh();
     }
 
     private uint FrameRgb => IsSelected ? SelectedFrameRgb : _active ? ActiveFrameRgb : InactiveFrameRgb;
 
     private byte WindowAlpha => (byte)Math.Round(_opacity * (_flashing ? FlashOpacity : 1) * 255);
 
-    /// <summary>Brings the window up to date. Without content only the opacity is applied again.</summary>
-    private void Refresh(bool content = true)
+    /// <summary>Draws the pin again where it is.</summary>
+    private void Refresh()
     {
-        if (Handle.IsNull) return;
-        if ((_alpha || _shadow) != _perPixel)
-        {
-            var style = PInvoke.GetWindowLong(Handle, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE);
-            PInvoke.SetWindowLong(Handle, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE, style & ~(int)WINDOW_EX_STYLE.WS_EX_LAYERED);
-            PInvoke.SetWindowLong(Handle, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE, style | (int)WINDOW_EX_STYLE.WS_EX_LAYERED);
-            _perPixel = _alpha || _shadow;
-            content = true;
-        }
+        if (_drawn) Draw(WindowBounds);
+    }
 
-        if (_perPixel)
+    /// <summary>Applies the opacity to what the system has; nothing is drawn.</summary>
+    private void ShowOpacity()
+    {
+        if (!_drawn) return;
+        var blend = new BLENDFUNCTION { BlendOp = AcSrcOver, SourceConstantAlpha = WindowAlpha, AlphaFormat = AcSrcAlpha };
+        PInvoke.UpdateLayeredWindow(Handle, default, null, null, default, null, default, &blend, UPDATE_LAYERED_WINDOW_FLAGS.ULW_ALPHA);
+    }
+
+    // Moves, resizes and draws the window in one step. False, with the window as it was, when
+    // there is no memory for a bitmap of this size.
+    private bool Draw(RectI bounds)
+    {
+        var surface = _surface;
+        _surface = null;
+        try
         {
-            Present(content);
+            if (surface is null || surface.Width != bounds.Width || surface.Height != bounds.Height)
+            {
+                surface?.Dispose();
+                surface = null;
+                surface = Frame.Create(new RectI(0, 0, bounds.Width, bounds.Height));
+            }
+            DrawInto(surface);
+
+            var blend = new BLENDFUNCTION { BlendOp = AcSrcOver, SourceConstantAlpha = WindowAlpha, AlphaFormat = AcSrcAlpha };
+            var place = new System.Drawing.Point(bounds.X, bounds.Y);
+            var size = new SIZE { cx = bounds.Width, cy = bounds.Height };
+            var origin = new System.Drawing.Point(0, 0);
+            if (PInvoke.UpdateLayeredWindow(Handle, default, &place, &size, surface.DC, &origin, default, &blend, UPDATE_LAYERED_WINDOW_FLAGS.ULW_ALPHA)) return true;
+            Log.Warn($"A pin of {bounds.Width}×{bounds.Height} could not be shown, error {System.Runtime.InteropServices.Marshal.GetLastPInvokeError()}");
+            return false;
         }
-        else
+        catch (InvalidOperationException ex)
         {
-            _rendered = null;
-            _surface?.Dispose();
-            _surface = null;
-            PInvoke.SetLayeredWindowAttributes(Handle, default, WindowAlpha, LAYERED_WINDOW_ATTRIBUTES_FLAGS.LWA_ALPHA);
-            if (content) PInvoke.InvalidateRect(Handle, (RECT*)null, false);
+            Log.Error("There is no memory to draw a pin", ex);
+            return false;
+        }
+        finally
+        {
+            if (_animation is null) surface?.Dispose();
+            else _surface = surface;
         }
     }
 
-    // The part of the original image that is visible: all of it, or the thumbnail's window onto it.
+    // The part of the original image that shows in a view of this size: all of it, or the thumbnail's window onto it.
     private RectI SourceArea(int viewWidth, int viewHeight)
     {
         if (!_thumbnail) return new RectI(0, 0, _width, _height);
@@ -97,89 +116,51 @@ internal sealed unsafe partial class PinWindow
             Math.Clamp((int)Math.Round(viewHeight / _zoom), 1, _height - sy));
     }
 
-    // ---- A picture with transparency, or with a shadow ----
-
-    private void Present(bool redraw)
+    /// <summary>The whole window as premultiplied pixels: the picture, and the frame or shadow around it.</summary>
+    internal void DrawInto(Frame surface)
     {
-        var bounds = WindowBounds;
-        int f = _frame, w = bounds.Width - f * 2, h = bounds.Height - f * 2;
-        if (w <= 0 || h <= 0) return;
+        int f = _frame, w = surface.Width - f * 2, h = surface.Height - f * 2;
+        uint* target = (uint*)surface.Pixels;
 
-        if (_surface is null || _surface.Width != bounds.Width || _surface.Height != bounds.Height)
+        // Around an opaque picture the frame or the shadow always shows. Around a cut-out one, whose
+        // background is transparent, it would only be a box: there it appears while the pin is
+        // active or selected.
+        bool chosen = _active || IsSelected;
+        bool show = chosen || !_alpha || _background is not (PinBackground.Transparent or PinBackground.PseudoTransparent);
+        if (_shadow) DrawShadow(target, surface.Width, surface.Height, f, show, chosen, FrameRgb, _line);
+        else FillBorder(target, surface.Width, surface.Height, f, show ? 0xFF000000 | FrameRgb : _background == PinBackground.PseudoTransparent ? 0x01000000u : 0u);
+
+        var area = SourceArea(w, h);
+        if (_alpha)
         {
-            _surface?.Dispose();
-            _surface = Frame.Create(new RectI(0, 0, bounds.Width, bounds.Height));
-            redraw = true;
+            AlphaImage.Render(_pixels, _width, _height, area, new Span<uint>(target + (long)f * surface.Width + f, surface.Width * (h - 1) + w), surface.Width,
+                w, h, _smoothScaling, _background, Math.Max(2, (int)MathF.Round(CheckerDip * _scale)));
+            return;
         }
-        if (redraw)
+        fixed (byte* pixels = _pixels)
         {
-            var from = (_pixels, SourceArea(w, h), w, h, _smoothScaling, _background);
-            if (!_alpha) _rendered = null;
-            else if (_rendered is null || !ReferenceEquals(from._pixels, _renderedFrom.Pixels) || from != _renderedFrom)
+            uint* source = (uint*)pixels;
+            if (w == area.Width && h == area.Height)
             {
-                _rendered = AlphaImage.Render(_pixels, _width, _height, from.Item2, w, h, _smoothScaling, _background,
-                    Math.Max(2, (int)MathF.Round(CheckerDip * _scale)));
-                _renderedFrom = from;
+                source += (long)area.Y * _width + area.X;
+                for (int y = 0; y < h; y++) ImageOps.CopyOpaque(source + (long)y * _width, target + (long)(y + f) * surface.Width + f, w);
+                return;
             }
 
-            // The frame shows which pin is active or selected. Around a picture that is meant to
-            // look cut out it would only be a box, so there it appears just for those two cases.
-            bool cutOut = _background is PinBackground.Transparent or PinBackground.PseudoTransparent;
-            bool showFrame = !cutOut || _active || IsSelected;
-            uint rgb = FrameRgb;
-            uint frame = showFrame
-                ? 0xFF000000 | rgb
-                : _background == PinBackground.PseudoTransparent ? 0x01000000u : 0u;
-
-            uint* target = (uint*)_surface.Pixels;
-            int stride = bounds.Width;
-            if (_shadow) DrawShadow(target, bounds.Width, bounds.Height, f, showFrame, _active || IsSelected, rgb, _line);
-            else FillBorder(target, bounds.Width, bounds.Height, f, frame);
-            if (_rendered is not null)
+            // Without smoothing each pixel becomes a block, which keeps enlarged text sharp.
+            PInvoke.SetStretchBltMode(surface.DC, _smoothScaling ? STRETCH_BLT_MODE.HALFTONE : STRETCH_BLT_MODE.COLORONCOLOR);
+            PInvoke.SetBrushOrgEx(surface.DC, 0, 0, null);
+            // The bitmap given begins with the area's first row: which end of a top-down bitmap a row number counts from is a trap.
+            var info = new BITMAPINFO { bmiHeader = { biSize = (uint)sizeof(BITMAPINFOHEADER), biWidth = _width, biHeight = -area.Height, biPlanes = 1, biBitCount = 32 } };
+            PInvoke.StretchDIBits(surface.DC, f, f, w, h, area.X, 0, area.Width, area.Height, source + (long)area.Y * _width, &info, DIB_USAGE.DIB_RGB_COLORS, ROP_CODE.SRCCOPY);
+            PInvoke.GdiFlush();
+            // GDI leaves the alpha bytes undefined.
+            for (int y = 0; y < h; y++)
             {
-                fixed (byte* source = _rendered)
-                {
-                    for (int y = 0; y < h; y++)
-                        Buffer.MemoryCopy(source + (long)y * w * 4, target + (long)(y + f) * stride + f, w * 4L, w * 4L);
-                }
-            }
-            else if (!_thumbnail && w == _width && h == _height)
-            {
-                // 1:1 opaque image: copy directly and stamp alpha = 255 without allocating a GDI DIB or flushing GDI.
-                fixed (byte* source = _pixels)
-                {
-                    uint* srcU = (uint*)source;
-                    for (int y = 0; y < h; y++)
-                    {
-                        uint* srcRow = srcU + (long)y * w;
-                        uint* dstRow = target + (long)(y + f) * stride + f;
-                        for (int x = 0; x < w; x++) dstRow[x] = srcRow[x] | 0xFF000000;
-                    }
-                }
-            }
-            else
-            {
-                // A scaled or thumbnail opaque picture is scaled by GDI, exactly as it is without a shadow;
-                // GDI leaves the alpha bytes undefined, so they are set afterwards.
-                var area = from.Item2;
-                var image = EnsureImage();
-                PInvoke.SetStretchBltMode(_surface.DC, _smoothScaling ? STRETCH_BLT_MODE.HALFTONE : STRETCH_BLT_MODE.COLORONCOLOR);
-                PInvoke.SetBrushOrgEx(_surface.DC, 0, 0, null);
-                PInvoke.StretchBlt(_surface.DC, f, f, w, h, image.DC, area.X, area.Y, area.Width, area.Height, ROP_CODE.SRCCOPY);
-                PInvoke.GdiFlush();
-                for (int y = 0; y < h; y++)
-                {
-                    uint* row = target + (long)(y + f) * stride + f;
-                    for (int x = 0; x < w; x++) row[x] |= 0xFF000000;
-                }
+                uint* row = target + (long)(y + f) * surface.Width + f;
+                ImageOps.CopyOpaque(row, row, w);
             }
         }
-
-        var blend = new BLENDFUNCTION { BlendOp = AcSrcOver, SourceConstantAlpha = WindowAlpha, AlphaFormat = AcSrcAlpha };
-        var size = new SIZE { cx = bounds.Width, cy = bounds.Height };
-        var origin = new System.Drawing.Point(0, 0);
-        if (!PInvoke.UpdateLayeredWindow(Handle, default, null, &size, _surface.DC, &origin, default, &blend, UPDATE_LAYERED_WINDOW_FLAGS.ULW_ALPHA))
-            Log.Warn($"A pin with transparency could not be drawn, error {System.Runtime.InteropServices.Marshal.GetLastPInvokeError()}");
     }
 
     private static void FillBorder(uint* target, int width, int height, int margin, uint value)
@@ -256,53 +237,5 @@ internal sealed unsafe partial class PinWindow
         }
         ShadowRamps[margin] = ramp;
         return ramp;
-    }
-
-    // ---- An opaque picture ----
-
-    private void Paint()
-    {
-        var dc = PInvoke.BeginPaint(Handle, out var ps);
-        try
-        {
-            // A picture with transparency is not painted here; the system has its bitmap.
-            if (_perPixel) return;
-
-            var bounds = WindowBounds;
-            int f = _frame, w = bounds.Width - f * 2, h = bounds.Height - f * 2;
-
-            uint rgb = FrameRgb;
-            // COLORREF byte order is 0x00BBGGRR.
-            var color = new COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF));
-            var brush = PInvoke.CreateSolidBrush(color);
-            Fill(dc, brush, 0, 0, w + f * 2, f);
-            Fill(dc, brush, 0, h + f, w + f * 2, f);
-            Fill(dc, brush, 0, f, f, h);
-            Fill(dc, brush, w + f, f, f, h);
-            PInvoke.DeleteObject(brush);
-
-            var image = EnsureImage();
-            if (!_thumbnail && w == _width && h == _height)
-            {
-                PInvoke.BitBlt(dc, f, f, w, h, image.DC, 0, 0, ROP_CODE.SRCCOPY);
-                return;
-            }
-
-            var source = SourceArea(w, h);
-            // Without smoothing each pixel becomes a block, which keeps enlarged text sharp.
-            PInvoke.SetStretchBltMode(dc, _smoothScaling ? STRETCH_BLT_MODE.HALFTONE : STRETCH_BLT_MODE.COLORONCOLOR);
-            PInvoke.SetBrushOrgEx(dc, 0, 0, null);
-            PInvoke.StretchBlt(dc, f, f, w, h, image.DC, source.X, source.Y, source.Width, source.Height, ROP_CODE.SRCCOPY);
-        }
-        finally
-        {
-            PInvoke.EndPaint(Handle, in ps);
-        }
-    }
-
-    private static void Fill(HDC dc, HBRUSH brush, int x, int y, int w, int h)
-    {
-        var r = new RECT { left = x, top = y, right = x + w, bottom = y + h };
-        PInvoke.FillRect(dc, &r, brush);
     }
 }
