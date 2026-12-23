@@ -30,7 +30,11 @@ Run("transparency test 1920x1080", 60, () => AlphaImage.HasTransparency(full));
 Run("fingerprint 1920x1080", 40, () => AlphaImage.Fingerprint(full, 1920, 1080));
 Run("over white 1920x1080", 40, () => AlphaImage.Flatten(full));
 var surface = new uint[2880 * 1620];
-Run("transparent pin at 150 %", 25, () => AlphaImage.Render(full, 1920, 1080, new RectI(0, 0, 1920, 1080), surface, 2880, 2880, 1620, true, PinBackground.LightCheckerboard, 8));
+Run("transparent pin at 150 %", 25, () =>
+{
+    AlphaImage.Render(full, 1920, 1080, new RectI(0, 0, 1920, 1080), surface, 2880, 2880, 1620, true, PinBackground.LightCheckerboard, 8);
+    return surface;
+});
 Run("qr, none on screen", 25, () => QrReader.Read(full, 1920, 1080));
 
 // Scrolling: a page 12 screens tall seen through a 1200 × 1000 region.
